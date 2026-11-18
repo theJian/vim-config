@@ -137,7 +137,7 @@ local function execute(opts)
 		if not view then
 			local repo, err = require('better_git.status').discover(start)
 			assert(repo, err)
-			view = { repo = repo }
+			view = { repo = repo, line = api.nvim_win_get_cursor(0)[1] }
 			local name = api.nvim_buf_get_name(0)
 			if vim.startswith(name, repo.root .. '/') then
 				view.path = name:sub(#repo.root + 2)

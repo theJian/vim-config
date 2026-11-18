@@ -114,6 +114,10 @@ local function operand(v, key, values)
 		return remote and ('remote.' .. remote .. '.fetch')
 	elseif key == 'pushkey' then
 		return 'branch.' .. r.branch .. '.pushRemote'
+	elseif key == 'range' then
+		local row = v.buf and v.buf == api.nvim_get_current_buf() and views.row(v)
+		local initial = row and (row.oid or row.entry and row.entry.code == '*' and row.entry.old) or v.rev
+		return jobs.input('Commit or range: ', initial or 'HEAD')
 	elseif key == 'path' then
 		local row = v.buf == api.nvim_get_current_buf() and views.row(v)
 		if v.path then
@@ -312,25 +316,16 @@ local function special(v, name)
 				require('better_git.revision').blob(repo, check_arg(rev), path)
 			end
 		else
-			local args = { 'blame', '-l' }
-			if name == 'blame-reverse' then
-				local range = jobs.input('Reverse blame range: ', 'HEAD~1..HEAD')
-				if not range then
+			local rev = v.rev ~= ':index' and v.rev or nil
+			local reverse = name == 'blame-reverse'
+			if reverse then
+				rev = jobs.input('Reverse blame range: ', 'HEAD~1..HEAD')
+				if not rev then
 					return
 				end
-				vim.list_extend(args, { '--reverse', check_arg(range) })
-			elseif v.rev and v.rev ~= ':index' then
-				table.insert(args, v.rev)
+				check_arg(rev)
 			end
-			vim.list_extend(args, { '--', path })
-			local raw = jobs.git(repo, args).stdout
-			local blame = views.text(repo, 'Blame', raw)
-			views.bind(blame, '<CR>', function()
-				local oid = api.nvim_get_current_line():match '^%^?(%x+)'
-				if oid then
-					require('better_git.revision').open(repo, oid)
-				end
-			end)
+			return require('better_git.blame').open(repo, path, rev, reverse, v.line)
 		end
 	end
 end
@@ -409,17 +404,25 @@ function M.run(v, name)
 	end
 	local args, values = {}, {}
 	for token in a[4]:gmatch '%S+' do
-		if token:sub(1, 1) == '$' then
-			local key = token:sub(2)
-			local value = operand(v, key, values)
-			if not value then
-				return
+		if token == '$range' and v.commits and (a[4]:match '^cherry%-pick' or a[4]:match '^revert') then
+			local selected = vim.list_slice(v.commits)
+			if a[4]:match '^cherry%-pick' then
+				selected = vim.fn.reverse(selected)
 			end
-			values[key] = value
-			-- A path following -- is always literal (including an initial dash).
-			token = (args[#args] == '--' or key == 'amendfix' or key == 'rewordfix') and value or check_arg(value)
+			vim.list_extend(args, selected)
+		else
+			if token:sub(1, 1) == '$' then
+				local key = token:sub(2)
+				local value = operand(v, key, values)
+				if not value then
+					return
+				end
+				values[key] = value
+				-- A path following -- is always literal (including an initial dash).
+				token = (args[#args] == '--' or key == 'amendfix' or key == 'rewordfix') and value or check_arg(value)
+			end
+			table.insert(args, token)
 		end
-		table.insert(args, token)
 	end
 	if name == 'file-unstage' and v.repo.oid == '' then
 		args = { 'rm', '--cached', '-f', '--', values.path }
@@ -507,14 +510,9 @@ function M.menu(v, family, parent)
 	local function draw()
 		rows, handlers =
 			{
-				(' %s   %s   %s'):format(
-					family and family[2] or 'Actions',
-					jobs.display(v.repo.branch),
-					jobs.display(v.repo.root)
-				),
+				(' %s   %s   %s'):format(family and family[2] or 'Actions', jobs.display(v.repo.branch), jobs.display(v.repo.root)),
 				'',
-			},
-			{}
+			}, {}
 		cell_width = nil
 		if family then
 			local selected = settings(v.repo, family)
@@ -644,6 +642,22 @@ function M.menu(v, family, parent)
 		end
 	end, { buffer = buf })
 	vim.keymap.set('n', 'q', close, { buffer = buf })
+end
+
+function M.commit_selection(v)
+	local a, b = vim.fn.line 'v', vim.fn.line '.'
+	if a > b then
+		a, b = b, a
+	end
+	local commits = {}
+	for i = a, b do
+		local r = v.rows[i]
+		local oid = r and (r.oid or (r.entry and r.entry.code == '*' and r.entry.old))
+		assert(oid, 'Select only commit rows')
+		table.insert(commits, oid)
+	end
+	vim.cmd.normal { vim.keycode '<Esc>', bang = true }
+	return setmetatable({ commits = commits }, { __index = v })
 end
 
 function M.bind(v)

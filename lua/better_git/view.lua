@@ -56,6 +56,13 @@ function M.open(repo, title, placement)
 	M.bind(view, '?', function()
 		require('better_git.commands').menu(view)
 	end)
+	for key, family in pairs { ['?'] = false, A = 'Cherry-pick' } do
+		M.bind(view, key, function()
+			local commands = require 'better_git.commands'
+			local selection = commands.commit_selection(view)
+			commands.menu(selection, family and commands.families[family] or nil)
+		end, 'x')
+	end
 	if title ~= 'Processes' then
 		M.bind(view, '$', function()
 			require('better_git.inspect').process(repo)
