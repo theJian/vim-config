@@ -6,6 +6,7 @@ local M = {}
 function M.log(repo, argv)
 	local v = view.open(repo, 'Log')
 	local rows, offset = {}, 0
+	local limit = require('better_git.config').page_size
 	local function more()
 		local count
 		if not argv or #argv == 0 then
@@ -14,8 +15,8 @@ function M.log(repo, argv)
 				'\0',
 				{ plain = true }
 			)
-			count = (#fields - 1) / 3
-			for i = 1, #fields - 1, 3 do
+			count = math.min(limit, (#fields - 1) / 3)
+			for i = 1, count * 3, 3 do
 				local oid, author, subject = fields[i], fields[i + 1], fields[i + 2]
 				table.insert(rows, {
 					text = jobs.display(oid:sub(1, 10) .. '  ' .. subject .. '  (' .. author .. ')'),
@@ -24,7 +25,7 @@ function M.log(repo, argv)
 				})
 			end
 		else
-			local args = { 'log', '--decorate=short', '--format=%H%x00%h %d %s', '-n100', '--skip=' .. offset }
+			local args = { 'log', '--decorate=short', '--format=%H%x00%h %d %s', '-n' .. limit, '--skip=' .. offset }
 			vim.list_extend(args, argv)
 			local lines = jobs.lines(jobs.git(repo, args).stdout)
 			count = #lines
@@ -37,8 +38,8 @@ function M.log(repo, argv)
 		end
 		offset = offset + count
 		local visible = vim.list_slice(rows)
-		if count == 100 then
-			table.insert(visible, { text = 'Load 100 more commits', more = true, hl = 'Title' })
+		if count == limit then
+			table.insert(visible, { text = 'Load ' .. limit .. ' more commits', more = true, hl = 'Title' })
 		end
 		view.render(v, visible)
 	end

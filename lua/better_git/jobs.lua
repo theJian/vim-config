@@ -23,16 +23,38 @@ function M.start(fn)
 	step()
 end
 
+local cancel_context = {}
+local cancelled = {}
+function M.prompt_scope(fn, on_cancel)
+	local co = coroutine.running()
+	cancel_context[co] = true
+	local ok, result = pcall(fn)
+	cancel_context[co] = nil
+	if not ok then
+		if result == cancelled then
+			return on_cancel()
+		end
+		error(result, 0)
+	end
+end
+
+local function answer(value)
+	if value == nil and cancel_context[coroutine.running()] then
+		error(cancelled, 0)
+	end
+	return value
+end
+
 function M.input(prompt, default)
-	return coroutine.yield(function(done)
+	return answer(coroutine.yield(function(done)
 		vim.ui.input({ prompt = prompt, default = default }, done)
-	end)
+	end))
 end
 
 function M.choose(prompt, items, format)
-	return coroutine.yield(function(done)
+	return answer(coroutine.yield(function(done)
 		vim.ui.select(items, { prompt = prompt, format_item = format }, done)
-	end)
+	end))
 end
 
 function M.history(repo)

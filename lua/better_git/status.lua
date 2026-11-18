@@ -4,7 +4,7 @@ local patch = require 'better_git.patch'
 local snapshot = require 'ffi.git_snapshot'
 local view = require 'better_git.view'
 local M = {}
-local layers = { 'Conflicts', 'Untracked', 'Unstaged', 'Staged', 'Stashes', 'Incoming', 'Outgoing', 'Recent commits' }
+local config = require 'better_git.config'
 
 function M.discover(dir)
 	return coroutine.yield(function(done)
@@ -46,7 +46,7 @@ local function render(v)
 		add('Stale: ' .. jobs.display(v.error) .. '   gr retry', { hl = 'DiagnosticError' })
 	end
 	local dirty = false
-	for _, layer in ipairs(layers) do
+	for _, layer in ipairs(config.sections) do
 		local group = entries(r, layer)
 		if #group > 0 then
 			dirty = dirty or (not revision(group[1]))
@@ -439,7 +439,10 @@ end
 
 function M.open(repo, placement)
 	local v = view.open(repo, 'Status', placement)
-	v.fold = { ['Recent commits'] = true, Incoming = true, Outgoing = true, Stashes = true }
+	v.fold = {}
+	for _, name in ipairs(config.folded) do
+		v.fold[name] = true
+	end
 	v.open, v.diffs, v.generation = {}, {}, 0
 	local function bind(key, fn)
 		view.bind(v, key, fn)
@@ -499,7 +502,7 @@ function M.open(repo, placement)
 	end
 	local function depth(level)
 		v.depth = level
-		for _, layer in ipairs(layers) do
+		for _, layer in ipairs(config.sections) do
 			v.fold[layer] = level == 1
 		end
 		for _, e in ipairs(v.repo.entries) do
@@ -548,7 +551,17 @@ function M.open(repo, placement)
 			end
 		end)
 	end
-	require('better_git.commands').bind(v)
+	local commands = require 'better_git.commands'
+	commands.bind(v)
+	for key, name in pairs(config.keys) do
+		if name == false then
+			pcall(vim.keymap.del, 'n', key, { buffer = v.buf })
+		else
+			bind(key, function()
+				commands.run(v, name)
+			end)
+		end
+	end
 	render(v)
 	M.refresh(v)
 	return v

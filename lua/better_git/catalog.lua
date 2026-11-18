@@ -2,6 +2,15 @@
 -- $name is one prompted argument. Options are inserted after the subcommand.
 return {
 	{
+		'',
+		'Selection',
+		{ 's', 'stage', 'selection' },
+		{ 'u', 'unstage', 'selection' },
+		{ 'x', 'discard', 'selection' },
+		{ 'a', 'apply', 'selection' },
+		{ 'R', 'reverse', 'selection' },
+	},
+	{
 		'c',
 		'Commit',
 		options = {

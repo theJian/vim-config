@@ -6,6 +6,13 @@ local status = require 'better_git.status'
 local views = require 'better_git.view'
 local M = { actions = {}, families = {} }
 local options = {}
+local function settings(repo, family)
+	local scope = repo.root .. '\0' .. family[2]
+	if not options[scope] then
+		options[scope] = require('better_git.config').options(repo.root, family[2])
+	end
+	return options[scope]
+end
 
 local function actions(family)
 	return vim.list_slice(family, 3)
@@ -277,6 +284,10 @@ end
 function M.run(v, name)
 	local entry = assert(M.actions[name], 'Unknown Better Git action: ' .. name)
 	local a, f = entry.action, entry.family
+	if a[3] == 'selection' then
+		assert(v.title == 'Status', 'Select a status row first')
+		return status.action(v, name)
+	end
 	local mode = a[3]
 	if mode == 'special' then
 		return special(v, name)
@@ -295,7 +306,7 @@ function M.run(v, name)
 		end
 		table.insert(args, token)
 	end
-	local selected = options[v.repo.root .. f[2]] or {}
+	local selected = settings(v.repo, f)
 	local pos = args[1] == 'stash' and 3 or 2
 	if
 		not (args[1] == 'stash' and args[2] ~= 'push')
@@ -329,7 +340,7 @@ function M.run(v, name)
 	end
 end
 
-function M.menu(v, family)
+function M.menu(v, family, parent)
 	local origin = api.nvim_get_current_win()
 	vim.cmd 'botright 12new'
 	local win = api.nvim_get_current_win()
@@ -357,38 +368,47 @@ function M.menu(v, family)
 	local function draw()
 		rows, handlers = { (' %s   %s'):format(family and family[2] or 'Actions', jobs.display(v.repo.root)), '' }, {}
 		if family then
-			local scope = v.repo.root .. family[2]
-			options[scope] = options[scope] or {}
+			local selected = settings(v.repo, family)
 			for _, opt in ipairs(family.options or {}) do
-				add(opt[1], (options[scope][opt[2]] and '[x] ' or '[ ] ') .. opt[2], function()
+				add(opt[1], (selected[opt[2]] and '[x] ' or '[ ] ') .. opt[2], function()
 					if opt[3] then
-						local value = jobs.input(opt[3] .. ' (empty to clear): ', options[scope][opt[2]] or '')
+						local value = jobs.input(opt[3] .. ' (empty to clear): ', selected[opt[2]] or '')
 						if value ~= nil then
-							options[scope][opt[2]] = value ~= '' and value or nil
+							selected[opt[2]] = value ~= '' and value or nil
 						end
 					else
-						options[scope][opt[2]] = not options[scope][opt[2]]
+						selected[opt[2]] = not selected[opt[2]]
 					end
 					draw()
 				end)
 			end
 			if vim.tbl_contains({ 'Fetch', 'Push', 'Pull', 'Commit', 'Tag', 'Remote' }, family[2]) then
-				add('-T', (options[scope].terminal and '[x]' or '[ ]') .. ' Use interactive Git terminal', function()
-					options[scope].terminal = not options[scope].terminal
+				add('-T', (selected.terminal and '[x]' or '[ ]') .. ' Use interactive Git terminal', function()
+					selected.terminal = not selected.terminal
 					draw()
+				end)
+			end
+			if family.options then
+				add('D', 'Save these options as defaults', function()
+					require('better_git.config').persist(v.repo.root, family[2], selected)
+					vim.notify('Saved defaults for ' .. family[2])
 				end)
 			end
 			for _, a in ipairs(actions(family)) do
 				add(a[1], a[2], function()
 					close()
-					M.run(v, a[2])
+					jobs.prompt_scope(function()
+						M.run(v, a[2])
+					end, function()
+						M.menu(v, family, parent)
+					end)
 				end)
 			end
 		else
 			for _, f in ipairs(catalog) do
 				add(f[1], f[2], function()
 					close()
-					M.menu(v, f)
+					M.menu(v, f, true)
 				end)
 			end
 		end
@@ -404,7 +424,12 @@ function M.menu(v, family)
 			jobs.start(fn)
 		end
 	end, { buffer = buf })
-	vim.keymap.set('n', '<Esc>', close, { buffer = buf })
+	vim.keymap.set('n', '<Esc>', function()
+		close()
+		if parent then
+			M.menu(v)
+		end
+	end, { buffer = buf })
 	vim.keymap.set('n', 'q', close, { buffer = buf })
 end
 

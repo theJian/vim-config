@@ -76,7 +76,8 @@ function M.open(dir, placement)
 		status.refresh(v)
 		return v
 	end
-	return status.open(repo, placement)
+	local place = placement or require('better_git.config').placement
+	return status.open(repo, place ~= 'current' and place or nil)
 end
 
 local function execute(opts)
@@ -122,8 +123,8 @@ end
 
 function M.setup(opts)
 	opts = opts or {}
-	if opts.executable then
-		require('better_git.jobs').executable = opts.executable
+	if next(opts) then
+		require('better_git.config').configure(opts)
 	end
 	api.nvim_create_user_command('BetterGit', execute, {
 		nargs = '*',
