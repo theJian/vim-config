@@ -29,18 +29,21 @@ function M.spin(repo, name, stay)
 	end)
 end
 
-function M.move(repo, source, target, range, finish)
+function M.move(repo, source, target, range, finish, create)
 	assert(source ~= target, 'Choose two different branches')
 	local source_tip = checked(repo, 'refs/heads/' .. source)
-	local target_tip = checked(repo, 'refs/heads/' .. target)
+	local target_tip = not create and checked(repo, 'refs/heads/' .. target)
 	local ids
-	if range:find('..', 1, true) then
+	if type(range) == 'table' then
+		ids = vim.fn.reverse(vim.list_slice(range))
+	elseif range:find('..', 1, true) then
 		ids = jobs.lines(jobs.git(repo, { 'rev-list', '--reverse', range, '--' }).stdout)
 	else
 		ids = { checked(repo, range) }
 	end
 	assert(#ids > 0, 'Empty commit selection')
 	local parent = checked(repo, ids[1] .. '^')
+	target_tip = target_tip or parent
 	local previous = parent
 	for _, id in ipairs(ids) do
 		local parents = vim.trim(jobs.git(repo, { 'show', '-s', '--format=%P', id }).stdout)
@@ -61,10 +64,10 @@ function M.move(repo, source, target, range, finish)
 	jobs.transaction(repo, function()
 		assert(
 			checked(repo, 'refs/heads/' .. source) == source_tip
-				and checked(repo, 'refs/heads/' .. target) == target_tip,
+				and (create or checked(repo, 'refs/heads/' .. target) == target_tip),
 			'Branch tips changed'
 		)
-		jobs.git(repo, { 'switch', target }, { write = true })
+		jobs.git(repo, create and { 'switch', '-c', target, target_tip } or { 'switch', target }, { write = true })
 		local copy = jobs.git(
 			repo,
 			vim.list_extend({ 'cherry-pick' }, ids),
@@ -84,6 +87,66 @@ function M.move(repo, source, target, range, finish)
 		if finish ~= source then
 			jobs.git(repo, { 'switch', finish }, { write = true })
 		end
+	end)
+end
+
+function M.merge_and_remove(repo, source, target)
+	assert(source ~= target, 'Choose two different branches')
+	local src, dest = 'refs/heads/' .. source, 'refs/heads/' .. target
+	local a, b = checked(repo, src), checked(repo, dest)
+	local current = vim.trim(jobs.git(repo, { 'symbolic-ref', 'HEAD' }).stdout)
+	assert(current == src or current == dest, 'Selected branch is no longer current')
+	local config = jobs.git(repo, { 'for-each-ref', '--format=%(push:remotename)%00%(push:remoteref)', src }).stdout
+	local remote, remote_ref = config:match '^(.-)%z(.-)\n$'
+	local lease
+	if remote and remote ~= '' and remote ~= '.' then
+		if remote_ref == '' then
+			remote_ref = src
+		end
+		local r = jobs.git(repo, { 'ls-remote', '--refs', '--', remote, remote_ref })
+		lease = r.stdout:match '^(%x+)%s'
+	end
+	local choices = { 'Cancel', 'Merge and delete locally' }
+	local prompt = ('Merge %s (%s) into %s (%s), then delete %s'):format(
+		source,
+		a:sub(1, 10),
+		target,
+		b:sub(1, 10),
+		source
+	)
+	if lease and lease ~= a then
+		prompt = prompt .. ('; %s %s is at %s'):format(jobs.redact(remote), remote_ref, lease)
+		table.insert(choices, 'Push with lease, merge and delete')
+	end
+	local choice = jobs.choose(prompt, choices)
+	if not choice or choice == choices[1] or not require('better_git.status').saved(repo) then
+		return
+	end
+	return jobs.transaction(repo, function()
+		assert(
+			checked(repo, src) == a
+				and checked(repo, dest) == b
+				and vim.trim(jobs.git(repo, { 'symbolic-ref', 'HEAD' }).stdout) == current,
+			'Branches changed during review'
+		)
+		if current == dest then
+			local checkout = jobs.git(repo, { 'for-each-ref', '--format=%(worktreepath)', src }).stdout
+			assert(vim.trim(checkout) == '', 'Source is checked out in another worktree')
+		else
+			jobs.git(repo, { 'switch', '--', target }, { write = true })
+		end
+		if choice == choices[3] then
+			jobs.git(
+				repo,
+				{ 'push', '--force-with-lease=' .. remote_ref .. ':' .. lease, '--', remote, a .. ':' .. remote_ref },
+				{ write = true }
+			)
+		end
+		assert(checked(repo, 'HEAD') == b, 'Target moved before merge')
+		jobs.git(repo, { 'merge', '--no-edit', a }, { write = true, editor = true })
+		jobs.git(repo, { 'merge-base', '--is-ancestor', a, 'HEAD' })
+		assert(checked(repo, src) == a, 'Source changed and has been retained')
+		jobs.git(repo, { 'branch', '-d', '--', source }, { write = true })
 	end)
 end
 

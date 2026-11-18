@@ -132,6 +132,16 @@ jobs.start(function()
 		assert(git(dir, 'symbolic-ref', '--short', 'HEAD') == 'main')
 		assert(git(dir, 'rev-parse', 'main') == base)
 		assert(git(dir, 'show', 'dest:src/a') == 'change')
+		run('merge-absorb', { 'refs/heads/dest', 'Merge and delete locally' })
+		assert(git(dir, 'branch', '--list', 'dest') == '' and git(dir, 'show', 'main:src/a') == 'change')
+		run('cherry-spinout', { 'split-changes', 'HEAD', 'Move commits' })
+		assert(git(dir, 'rev-parse', 'HEAD') == base and git(dir, 'show', 'split-changes:src/a') == 'change')
+		git(dir, 'switch', 'split-changes')
+		run('merge-dissolve', { 'refs/heads/main', 'Merge and delete locally' })
+		assert(
+			git(dir, 'branch', '--list', 'split-changes') == ''
+				and git(dir, 'symbolic-ref', '--short', 'HEAD') == 'main'
+		)
 		git(dir, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', root .. '/clone', 'module')
 		run 'submodule-list'
 		assert(table.concat(api.nvim_buf_get_lines(0, 0, -1, false), ' '):find('module', 1, true))

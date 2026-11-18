@@ -358,6 +358,37 @@ local function special(v, name)
 		if new and status.saved(repo) then
 			require('better_git.transfer').spin(repo, check_arg(new), name == 'branch-spinout')
 		end
+	elseif name == 'merge-absorb' or name == 'merge-dissolve' then
+		local other = ref(repo, 'other branch', 'branch')
+		if not other then
+			return
+		end
+		local current = vim.trim(jobs.git(repo, { 'symbolic-ref', '--short', 'HEAD' }).stdout)
+		local dissolve = name == 'merge-dissolve'
+		return require('better_git.transfer').merge_and_remove(
+			repo,
+			dissolve and current or other,
+			dissolve and other or current
+		)
+	elseif name == 'cherry-spinoff' or name == 'cherry-spinout' then
+		local name_new = jobs.input 'New branch: '
+		if not name_new then
+			return
+		end
+		jobs.git(repo, { 'check-ref-format', '--branch', check_arg(name_new) })
+		local range = v.commits or operand(v, 'range', {})
+		if not range or not status.saved(repo) then
+			return
+		end
+		local current = vim.trim(jobs.git(repo, { 'symbolic-ref', '--short', 'HEAD' }).stdout)
+		return require('better_git.transfer').move(
+			repo,
+			current,
+			name_new,
+			type(range) == 'string' and check_arg(range) or range,
+			name == 'cherry-spinoff' and name_new or current,
+			true
+		)
 	elseif name == 'cherry-donate' or name == 'cherry-harvest' then
 		local other = ref(repo, 'other branch', 'branch')
 		if not other then

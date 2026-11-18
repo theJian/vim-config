@@ -60,6 +60,8 @@ return {
 	{
 		'm',
 		'Merge',
+		{ 'A', 'merge-absorb', 'special' },
+		{ 'd', 'merge-dissolve', 'special' },
 		{ 's', 'merge-squash', 'write', 'merge --squash $revision' },
 		{ 'n', 'merge-nocommit', 'write', 'merge --no-commit $revision' },
 		{ 'e', 'merge-editmsg', 'editor', 'merge --edit $revision' },
@@ -91,6 +93,8 @@ return {
 	{
 		'A',
 		'Cherry-pick',
+		{ 'n', 'cherry-spinout', 'special' },
+		{ 'S', 'cherry-spinoff', 'special' },
 		{ 'd', 'cherry-donate', 'special' },
 		{ 'h', 'cherry-harvest', 'special' },
 		{ 'A', 'cherry-pick', 'editor', 'cherry-pick $range' },
