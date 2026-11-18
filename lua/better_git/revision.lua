@@ -14,7 +14,7 @@ end
 
 function M.blob(repo, rev, path, placement, line)
 	local raw = M.read(repo, 'blob', rev, path)
-	local v = view.text(repo, 'Blob', raw, placement)
+	local v = view.source(repo, 'Blob', raw, placement)
 	v.path, v.rev = path, rev
 	vim.wo.winbar = jobs.display(rev .. ':' .. path):gsub('%%', '%%%%')
 	api.nvim_win_set_cursor(0, { math.max(1, math.min(line or 1, api.nvim_buf_line_count(0))), 0 })
@@ -100,28 +100,22 @@ function M.open(repo, rev, placement)
 		end
 		table.insert(rows, { text = ('Files (%d)'):format(#files), hl = 'Title' })
 		for _, file in ipairs(files) do
-			table.insert(
-				rows,
-				{
-					text = ('  %s %s  %s'):format(file.open and 'v' or '>', file.code, jobs.display(file.path)),
-					file = file,
-					id = file.path,
-				}
-			)
+			table.insert(rows, {
+				text = ('  %s %s  %s'):format(file.open and 'v' or '>', file.code, jobs.display(file.path)),
+				file = file,
+				id = file.path,
+			})
 			if file.open then
 				for i, h in ipairs(file.hunks) do
 					table.insert(rows, { text = '    ' .. h.title, file = file, h = i, hl = 'Title' })
 					for j, l in ipairs(h.lines) do
-						table.insert(
-							rows,
-							{
-								text = '      ' .. jobs.display(l),
-								file = file,
-								h = i,
-								n = j,
-								hl = l:match '^%+' and 'DiffAdd' or l:match '^%-' and 'DiffDelete',
-							}
-						)
+						table.insert(rows, {
+							text = '      ' .. jobs.display(l),
+							file = file,
+							h = i,
+							n = j,
+							hl = l:match '^%+' and 'DiffAdd' or l:match '^%-' and 'DiffDelete',
+						})
 					end
 				end
 			end

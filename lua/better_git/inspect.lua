@@ -17,14 +17,11 @@ function M.log(repo, argv)
 			count = (#fields - 1) / 3
 			for i = 1, #fields - 1, 3 do
 				local oid, author, subject = fields[i], fields[i + 1], fields[i + 2]
-				table.insert(
-					rows,
-					{
-						text = jobs.display(oid:sub(1, 10) .. '  ' .. subject .. '  (' .. author .. ')'),
-						oid = oid,
-						id = oid,
-					}
-				)
+				table.insert(rows, {
+					text = jobs.display(oid:sub(1, 10) .. '  ' .. subject .. '  (' .. author .. ')'),
+					oid = oid,
+					id = oid,
+				})
 			end
 		else
 			local args = { 'log', '--decorate=short', '--format=%H%x00%h %d %s', '-n100', '--skip=' .. offset }
@@ -124,28 +121,97 @@ function M.process(repo)
 end
 
 function M.conflict(repo, path)
-	-- Read all index stages before switching windows.
 	local sides = {}
-	for i, name in ipairs { 'Base', 'Ours', 'Theirs' } do
+	local labels = repo.operation:match 'Rebase' and { 'Base', 'Onto', 'Replayed commit' }
+		or { 'Base', 'Ours', 'Theirs' }
+	for i, name in ipairs(labels) do
 		local r = jobs.git(repo, { 'show', ':' .. i .. ':' .. path }, { allow_failure = true })
-		sides[i] =
-			{ name = name .. ' (stage ' .. i .. ')', data = r.code == 0 and r.stdout or '', absent = r.code ~= 0 }
+		sides[i] = { name = name .. ' (stage ' .. i .. ')', data = r.stdout, absent = r.code ~= 0 }
 	end
+	local origin = api.nvim_get_current_win()
 	vim.cmd.tabnew()
-	local result = api.nvim_get_current_win()
+	local tab, result = api.nvim_get_current_tabpage(), api.nvim_get_current_win()
 	vim.cmd.edit(vim.fn.fnameescape(repo.root .. '/' .. path))
+	local buf = api.nvim_get_current_buf()
 	vim.cmd.diffthis()
 	local function side(i, place)
 		local s = sides[i]
-		local v = view.text(repo, s.name, s.data, place)
+		view.source(repo, s.name, s.data, place)
 		vim.wo.winbar = s.name .. (s.absent and ' [deleted]' or ' [read-only]')
 		vim.cmd.diffthis()
-		return v
 	end
 	side(2, 'split')
 	side(3, 'vsplit')
 	api.nvim_set_current_win(result)
-	vim.wo.winbar = 'Result   :write to save   :BetterGit to stage'
+	vim.wo.winbar = 'Result   :write save   :BetterGitResolve actions'
+	local function back()
+		if api.nvim_tabpage_is_valid(tab) then
+			api.nvim_set_current_tabpage(tab)
+			vim.cmd.tabclose()
+		end
+		if api.nvim_win_is_valid(origin) then
+			api.nvim_set_current_win(origin)
+		end
+	end
+	api.nvim_buf_create_user_command(buf, 'BetterGitResolve', function()
+		jobs.start(function()
+			local choices = {
+				'Show merge base',
+				'Take stage 2: ' .. labels[2],
+				'Take stage 3: ' .. labels[3],
+				'Stage result',
+				'Resolve as deleted',
+				'Return to status',
+			}
+			local choice = jobs.choose(jobs.display(path), choices)
+			if not choice then
+				return
+			end
+			if choice == choices[1] then
+				side(1, 'split')
+			elseif choice == choices[6] then
+				back()
+			elseif choice == choices[4] then
+				if vim.bo[buf].modified then
+					api.nvim_buf_call(buf, function()
+						vim.cmd.write()
+					end)
+				end
+				jobs.git(repo, { 'add', '-A', '--', path }, { write = true })
+				back()
+			else
+				local stage = choice == choices[2] and 2 or 3
+				local remove = choice == choices[5] or sides[stage].absent
+				local label = remove and 'Resolve as deleted' or 'Replace worktree with ' .. labels[stage]
+				if jobs.choose(label .. ': ' .. jobs.display(path), { 'Cancel', label }) ~= label then
+					return
+				end
+				if not require('better_git.status').saved(repo, { path }) then
+					return
+				end
+				local args = remove and { 'rm', '--', path }
+					or { 'checkout', stage == 2 and '--ours' or '--theirs', '--', path }
+				jobs.git(repo, args, { write = true })
+				if remove then
+					back()
+				else
+					api.nvim_buf_call(buf, function()
+						vim.cmd.edit { bang = true }
+					end)
+				end
+			end
+		end)
+	end, { force = true })
+	local tabnr = api.nvim_tabpage_get_number(tab)
+	api.nvim_create_autocmd('TabClosed', {
+		pattern = tostring(tabnr),
+		once = true,
+		callback = function()
+			if api.nvim_buf_is_valid(buf) then
+				pcall(api.nvim_buf_del_user_command, buf, 'BetterGitResolve')
+			end
+		end,
+	})
 end
 
 function M.compare(repo, path, left, right)
@@ -157,10 +223,10 @@ function M.compare(repo, path, left, right)
 		return jobs.git(repo, { 'show', at .. path }).stdout
 	end
 	local a, b = content(left), content(right)
-	view.text(repo, 'Old', a, 'split')
+	view.source(repo, 'Old', a, 'split')
 	vim.wo.winbar = jobs.display(left):gsub('%%', '%%%%')
 	vim.cmd.diffthis()
-	view.text(repo, 'New', b, 'vsplit')
+	view.source(repo, 'New', b, 'vsplit')
 	vim.wo.winbar = jobs.display(right):gsub('%%', '%%%%')
 	vim.cmd.diffthis()
 end

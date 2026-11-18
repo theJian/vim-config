@@ -95,6 +95,22 @@ function M.render(view, rows)
 	end
 end
 
+-- Diff windows need literal source lines so :diffget preserves indentation.
+function M.source(repo, title, raw, placement)
+	local v = M.open(repo, title, placement)
+	local rows = {}
+	if raw:find('\0', 1, true) then
+		rows[1] = { text = '(binary blob, ' .. #raw .. ' bytes)', hl = 'Comment' }
+	else
+		for _, line in ipairs(jobs.lines(raw)) do
+			table.insert(rows, { text = line:gsub('\r$', '') })
+		end
+	end
+	M.render(v, rows)
+	vim.bo[v.buf].readonly = true
+	return v
+end
+
 function M.text(repo, title, raw, placement)
 	local v = M.open(repo, title, placement)
 	local rows = {}
