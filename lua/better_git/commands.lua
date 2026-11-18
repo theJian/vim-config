@@ -77,6 +77,13 @@ local function operand(v, key, values)
 		end
 		return '--fixup=' .. (key == 'amendfix' and 'amend:' or 'reword:') .. rev
 	end
+	if key == 'term' then
+		local terms = {}
+		for _, flag in ipairs { '--term-good', '--term-bad' } do
+			table.insert(terms, vim.trim(jobs.git(r, { 'bisect', 'terms', flag }).stdout))
+		end
+		return jobs.choose('Mark current commit', terms)
+	end
 	if key == 'upstream' then
 		return '@{upstream}'
 	end
@@ -623,6 +630,9 @@ function M.run(v, name)
 		return status.action(v, name)
 	end
 	local mode = a[3]
+	if mode == 'submenu' then
+		return M.menu(v, f, true, name)
+	end
 	if a[2]:match '%-continue$' or a[2]:match '%-skip$' or a[2]:match '%-abort$' then
 		local current, err = status.discover(v.repo.root)
 		assert(current, err)
@@ -727,7 +737,7 @@ local columns = {
 	{ 'More', 'Tag', 'Notes', 'Worktree', 'Submodule', 'Subtree', 'Sparse', 'WIP', 'Process' },
 }
 
-function M.menu(v, family, parent)
+function M.menu(v, family, parent, subset)
 	if family and family[2] == 'Subtree' and subtree == nil then
 		local path = jobs.git(v.repo, { '--exec-path' }).stdout
 		subtree = vim.fn.executable(vim.fs.joinpath(vim.trim(path), 'git-subtree')) == 1
@@ -761,7 +771,7 @@ function M.menu(v, family, parent)
 	local function draw()
 		rows, handlers =
 			{
-				(' %s   %s   %s'):format(family and family[2] or 'Actions', jobs.display(v.repo.branch), jobs.display(v.repo.root)),
+				(' %s   %s   %s'):format(subset or family and family[2] or 'Actions', jobs.display(v.repo.branch or ''), jobs.display(v.repo.root)),
 				'',
 			}, {}
 		cell_width = nil
@@ -798,7 +808,13 @@ function M.menu(v, family, parent)
 					vim.notify('Saved defaults for ' .. family[2])
 				end)
 			end
-			for _, a in ipairs(actions(family)) do
+			local visible = actions(family)
+			if subset then
+				visible = vim.tbl_filter(function(a)
+					return vim.list_contains(names.submenus[subset], a[2])
+				end, visible)
+			end
+			for _, a in ipairs(visible) do
 				local reason = unavailable(v.repo, family, a)
 				add(a[1], a[2] .. (reason and '  [' .. reason .. ']' or ''), function()
 					if reason then
@@ -808,7 +824,7 @@ function M.menu(v, family, parent)
 					jobs.prompt_scope(function()
 						M.run(v, a[2])
 					end, function()
-						M.menu(v, family, parent)
+						M.menu(v, family, parent, subset)
 					end)
 				end)
 			end
@@ -888,7 +904,9 @@ function M.menu(v, family, parent)
 	end, { buffer = buf })
 	vim.keymap.set('n', '<Esc>', function()
 		close()
-		if parent then
+		if subset then
+			M.menu(v, family, true)
+		elseif parent then
 			M.menu(v)
 		end
 	end, { buffer = buf })

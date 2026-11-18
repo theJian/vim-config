@@ -55,6 +55,9 @@ keys 'c'
 assert(vim.bo.filetype == 'bettergitmenu' and line 'commit-create')
 keys '<Esc>'
 assert(vim.bo.filetype == 'bettergit')
+keys 'bC'
+assert(line 'branch-set-upstream' and not line 'branch-force-delete')
+keys '<Esc>q'
 keys '?'
 assert(line 'Worktree' and line 'Rebase')
 keys '<Esc>'

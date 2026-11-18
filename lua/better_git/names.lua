@@ -2,6 +2,9 @@
 -- a Neovim binding or a Better Git menu with different terminology.
 local M = {}
 M.alias = {
+	['stage-files'] = 'file-stage',
+	['unstage-files'] = 'file-unstage',
+	['display-repository-buffer'] = 'switch-to-repository-buffer',
 	['show-refs'] = 'show-refs-head',
 	['status-quick'] = 'status',
 	['status-here'] = 'status',
@@ -56,6 +59,17 @@ M.sections = {
 	'section-cycle-diffs',
 	'describe-section',
 	'describe-section-briefly',
+}
+M.submenus = {
+	['branch-configure'] = { 'branch-set-upstream', 'branch-set-push-remote', 'branch-edit-description' },
+	['remote-configure'] = {
+		'remote-set-url',
+		'remote-set-push-url',
+		'remote-add-fetch-refspec',
+		'remote-set-push-default',
+	},
+	['subtree-import'] = { 'subtree-add', 'subtree-add-commit', 'subtree-merge', 'subtree-pull' },
+	['subtree-export'] = { 'subtree-split', 'subtree-push' },
 }
 M.bindings = {
 	Repositories = {
