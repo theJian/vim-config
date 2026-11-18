@@ -18,7 +18,7 @@ for _, f in ipairs(catalog) do
 	end
 end
 
-local function ref(repo, label, kind)
+local function ref(repo, label, kind, initial)
 	local args = { 'for-each-ref', '--format=%(refname)' }
 	if kind == 'branch' then
 		table.insert(args, 'refs/heads')
@@ -30,8 +30,11 @@ local function ref(repo, label, kind)
 	if not kind then
 		table.insert(items, 2, 'HEAD')
 	end
+	if initial and initial ~= '' then
+		table.insert(items, 1, initial)
+	end
 	local value = jobs.choose('Choose ' .. label, items)
-	if value == items[1] then
+	if value == 'Enter ' .. label .. '...' then
 		return jobs.input(label .. ': ')
 	end
 	if value and kind == 'branch' then
@@ -61,7 +64,9 @@ local function operand(v, key, values)
 		return require('better_git.wip').ref(r)
 	end
 	if key == 'revision' or key == 'base' or key == 'good' or key == 'bad' then
-		return ref(r, key)
+		local row = v.buf and v.buf == api.nvim_get_current_buf() and views.row(v)
+		local initial = row and (row.oid or row.ref or (row.entry and row.entry.code == '*' and row.entry.old)) or v.rev
+		return ref(r, key, nil, initial)
 	elseif key == 'tag' or key == 'branch' then
 		return ref(r, key, key)
 	elseif key == 'stash' then
@@ -155,6 +160,61 @@ local function special(v, name)
 			local r = jobs.git(repo, args, { write = true, editor = true })
 			views.text(repo, 'Output', r.stdout .. r.stderr)
 		end
+	elseif name == 'branch-spinoff' or name == 'branch-spinout' then
+		local new = jobs.input 'New branch: '
+		if new and status.saved(repo) then
+			require('better_git.transfer').spin(repo, check_arg(new), name == 'branch-spinout')
+		end
+	elseif name == 'cherry-donate' or name == 'cherry-harvest' then
+		local other = ref(repo, 'other branch', 'branch')
+		if not other then
+			return
+		end
+		local range = jobs.input('Commit or contiguous range: ', 'HEAD')
+		if not range or not status.saved(repo) then
+			return
+		end
+		local source = name == 'cherry-donate' and repo.branch or other
+		local dest = source == other and repo.branch or other
+		return require('better_git.transfer').move(repo, source, dest, check_arg(range), repo.branch)
+	elseif name:match '^snapshot%-' or name == 'stash-worktree' then
+		local message = jobs.input('Stash message: ', name)
+		if message and status.saved(repo) then
+			require('better_git.transfer').snapshot(repo, name:match '%-(.+)$', message, name == 'stash-worktree')
+		end
+	elseif name == 'sparse-edit-patterns' then
+		local patterns = jobs.input('Non-cone patterns (JSON array): ', '[]')
+		if not patterns then
+			return
+		end
+		local values = vim.json.decode(patterns)
+		assert(vim.islist(values), 'Expected a pattern list')
+		for _, value in ipairs(values) do
+			assert(type(value) == 'string' and not value:find '[%z\n\r]', 'Invalid pattern')
+		end
+		if approve(repo, { 'sparse-checkout', 'set', '--no-cone', unpack(values) }) and status.saved(repo) then
+			jobs.git(
+				repo,
+				{ 'sparse-checkout', 'set', '--no-cone', '--stdin' },
+				{ stdin = table.concat(values, '\n') .. '\n', write = true }
+			)
+		end
+	elseif name == 'edit-ignore' or name == 'ignore' then
+		local path = repo.root .. '/.gitignore'
+		if name == 'edit-ignore' then
+			return vim.cmd.edit(vim.fn.fnameescape(path))
+		end
+		local rule = jobs.input('Ignore pattern: ', v.path)
+		if not rule then
+			return
+		end
+		assert(rule ~= '' and not rule:find '[%z\n\r]', 'Enter a single ignore rule')
+		if not status.saved(repo, { '.gitignore' }) then
+			return
+		end
+		assert(vim.fn.writefile({ rule }, path, 'a') == 0, 'Cannot append ignore rule')
+		vim.cmd 'silent! checktime'
+		vim.api.nvim_exec_autocmds('User', { pattern = 'BetterGitChanged', data = { common = repo.common } })
 	elseif name == 'wip-snapshot' then
 		local oid = require('better_git.wip').capture(repo, 'manual snapshot')
 		vim.notify(oid and 'Saved snapshot ' .. oid:sub(1, 10) or 'No new tracked state to snapshot')
@@ -191,7 +251,18 @@ local function special(v, name)
 				require('better_git.revision').blob(repo, check_arg(rev), path)
 			end
 		else
-			local raw = jobs.git(repo, { 'blame', '-l', '--', path }).stdout
+			local args = { 'blame', '-l' }
+			if name == 'blame-reverse' then
+				local range = jobs.input('Reverse blame range: ', 'HEAD~1..HEAD')
+				if not range then
+					return
+				end
+				vim.list_extend(args, { '--reverse', check_arg(range) })
+			elseif v.rev and v.rev ~= ':index' then
+				table.insert(args, v.rev)
+			end
+			vim.list_extend(args, { '--', path })
+			local raw = jobs.git(repo, args).stdout
 			local blame = views.text(repo, 'Blame', raw)
 			views.bind(blame, '<CR>', function()
 				local oid = api.nvim_get_current_line():match '^%^?(%x+)'
@@ -232,7 +303,7 @@ function M.run(v, name)
 	then
 		for _, opt in ipairs(f.options or {}) do
 			if selected[opt[2]] then
-				table.insert(args, pos, opt[2])
+				table.insert(args, pos, opt[3] and opt[2] .. '=' .. selected[opt[2]] or opt[2])
 			end
 		end
 	end
@@ -286,7 +357,14 @@ function M.menu(v, family)
 			options[scope] = options[scope] or {}
 			for _, opt in ipairs(family.options or {}) do
 				add(opt[1], (options[scope][opt[2]] and '[x] ' or '[ ] ') .. opt[2], function()
-					options[scope][opt[2]] = not options[scope][opt[2]]
+					if opt[3] then
+						local value = jobs.input(opt[3] .. ' (empty to clear): ', options[scope][opt[2]] or '')
+						if value ~= nil then
+							options[scope][opt[2]] = value ~= '' and value or nil
+						end
+					else
+						options[scope][opt[2]] = not options[scope][opt[2]]
+					end
 					draw()
 				end)
 			end
