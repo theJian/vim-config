@@ -1,6 +1,57 @@
 local api = vim.api
 local jobs = require 'better_git.jobs'
 local M = {}
+local trailers = {
+	ack = 'Acked-by',
+	review = 'Reviewed-by',
+	signoff = 'Signed-off-by',
+	test = 'Tested-by',
+	cc = 'Cc',
+	reported = 'Reported-by',
+	suggested = 'Suggested-by',
+}
+local todo_names = {
+	['move-line-up'] = 'Move up',
+	['move-line-down'] = 'Move down',
+	pick = 'pick',
+	reword = 'reword',
+	edit = 'edit',
+	squash = 'squash',
+	squish = 'fixup -c',
+	fixup = 'fixup',
+	alter = 'fixup -C',
+	['kill-line'] = 'Toggle comment',
+	exec = 'exec',
+	['break'] = 'break',
+	insert = 'insert',
+	label = 'label',
+	reset = 'reset',
+	merge = 'merge',
+	['merge-toggle-editmsg'] = 'Toggle merge message',
+	['show-commit'] = 'Show revision',
+	['show-or-scroll-up'] = 'Preview down',
+	['show-or-scroll-down'] = 'Preview up',
+	undo = 'Undo',
+	['backward-line'] = 'Previous line',
+}
+M.names = {
+	'forward-line',
+	'diff-while-committing',
+	'with-editor-finish',
+	'with-editor-cancel',
+	'git-commit-save-message',
+	'git-commit-prev-message',
+	'git-commit-next-message',
+	'git-commit-insert-pseudo-header',
+}
+for name in pairs(trailers) do
+	table.insert(M.names, 'git-commit-' .. name)
+end
+for name in pairs(todo_names) do
+	table.insert(M.names, 'git-rebase-' .. name)
+end
+local histories = {}
+
 local verbs = {
 	p = 'pick',
 	r = 'reword',
@@ -32,16 +83,68 @@ function M.validate(lines, comment)
 	end
 end
 
-function M.todo(buf)
-	local function menu()
-		local labels = { 'Move up', 'Move down', 'pick', 'reword', 'edit', 'squash', 'fixup', 'drop', 'exec', 'break' }
+function M.todo(buf, session)
+	local function menu(choice)
+		local labels = vim.tbl_values(todo_names)
+		table.sort(labels)
+		table.insert(labels, 'drop')
 		local row = api.nvim_win_get_cursor(0)[1]
-		local choice = jobs.choose('Edit sequence', labels)
+		choice = choice or jobs.choose('Edit sequence', labels)
 		if not choice then
 			return
 		end
 		local line = api.nvim_buf_get_lines(buf, row - 1, row, false)[1]
-		if choice == 'Move up' or choice == 'Move down' then
+		if choice == 'Show revision' or choice:match '^Preview' then
+			local oid = line:match '^%S+%s+%-%a%s+(%x+)' or line:match '^%S+%s+(%x+)'
+			assert(oid, 'Choose a commit instruction')
+			local origin = api.nvim_get_current_win()
+			if
+				session.preview_oid == oid
+				and session.preview
+				and #vim.fn.win_findbuf(session.preview) > 0
+				and choice:match '^Preview'
+			then
+				api.nvim_win_call(vim.fn.win_findbuf(session.preview)[1], function()
+					vim.cmd.normal { vim.keycode(choice == 'Preview down' and '<C-d>' or '<C-u>'), bang = true }
+				end)
+			else
+				local v = require('better_git.revision').open(session.repo, oid, 'split')
+				session.preview, session.preview_oid = v.buf, oid
+			end
+			if choice ~= 'Show revision' then
+				api.nvim_set_current_win(origin)
+			end
+		elseif choice == 'Undo' then
+			vim.cmd.undo()
+		elseif choice == 'Previous line' or choice == 'Next line' then
+			vim.cmd.normal { choice == 'Next line' and 'j' or 'k', bang = true }
+		elseif choice == 'Toggle comment' then
+			local mark = session.comment or '#'
+			line = vim.startswith(line, mark) and line:sub(#mark + 1):gsub('^ ', '') or mark .. ' ' .. line
+			api.nvim_buf_set_lines(buf, row - 1, row, false, { line })
+		elseif choice == 'Toggle merge message' then
+			assert(line:match '^merge %-([Cc]) ', 'Choose a merge instruction with a message')
+			api.nvim_buf_set_lines(
+				buf,
+				row - 1,
+				row,
+				false,
+				{ (line:gsub('^merge %-(%a)', function(c)
+					return c == 'C' and 'merge -c' or 'merge -C'
+				end)) }
+			)
+		elseif choice == 'insert' or choice == 'label' or choice == 'reset' or choice == 'merge' then
+			local arg = jobs.input(choice == 'insert' and 'Commit: ' or 'Label: ')
+			if arg and arg ~= '' then
+				if choice == 'insert' then
+					local oid = vim.trim(
+						jobs.git(session.repo, { 'rev-parse', '--verify', '--end-of-options', arg .. '^{commit}' }).stdout
+					)
+					arg, choice = oid, 'pick'
+				end
+				api.nvim_buf_set_lines(buf, row, row, false, { choice .. ' ' .. arg })
+			end
+		elseif choice == 'Move up' or choice == 'Move down' then
 			local dest = row + (choice == 'Move up' and -1 or 1)
 			if dest < 1 or dest > api.nvim_buf_line_count(buf) then
 				return
@@ -66,7 +169,7 @@ function M.todo(buf)
 			end
 			api.nvim_buf_set_lines(buf, row, row, false, { op })
 		else
-			local id, subject = line:match '^%S+%s+(%x+)(.*)$'
+			local id, subject = line:gsub('^fixup %-([cC]) ', 'fixup '):match '^%S+%s+(%x+)(.*)$'
 			assert(id, 'Select a commit instruction')
 			api.nvim_buf_set_lines(buf, row - 1, row, false, { choice .. ' ' .. id .. subject })
 		end
@@ -74,15 +177,24 @@ function M.todo(buf)
 	vim.keymap.set('n', '?', function()
 		jobs.start(menu)
 	end, { buffer = buf })
+	return function(name)
+		if name == 'forward-line' then
+			return menu 'Next line'
+		end
+		return menu(assert(todo_names[name:gsub('^git%-rebase%-', '')], 'Unavailable in sequence editor'))
+	end
 end
 
 function M.message(session, buf, win, previous)
-	local function menu()
+	local history = histories[session.repo.root] or {}
+	histories[session.repo.root] = history
+	local cursor = 0
+	local function menu(choice)
 		local items = { 'Preview staged changes', 'Insert previous message', 'Add trailer', 'Sign off' }
 		if previous then
 			table.insert(items, 1, 'Recover last draft')
 		end
-		local choice = jobs.choose('Commit message', items)
+		choice = choice or jobs.choose('Commit message', items)
 		if choice == 'Recover last draft' then
 			api.nvim_buf_set_lines(buf, 0, -1, false, previous)
 		elseif choice == 'Preview staged changes' then
@@ -120,5 +232,38 @@ function M.message(session, buf, win, previous)
 	vim.keymap.set('n', '?', function()
 		jobs.start(menu)
 	end, { buffer = buf })
+	return function(name)
+		if name == 'diff-while-committing' then
+			return menu 'Preview staged changes'
+		end
+		if name == 'git-commit-save-message' then
+			table.insert(history, 1, api.nvim_buf_get_lines(buf, 0, -1, false))
+			if #history > 30 then
+				table.remove(history)
+			end
+			cursor = 0
+		elseif name == 'git-commit-prev-message' or name == 'git-commit-next-message' then
+			if #history == 0 then
+				return menu 'Insert previous message'
+			end
+			cursor = 1 + ((cursor - 1 + (name == 'git-commit-prev-message' and 1 or -1)) % #history)
+			api.nvim_buf_set_lines(buf, 0, -1, false, history[cursor])
+		elseif name == 'git-commit-insert-pseudo-header' then
+			return menu 'Add trailer'
+		else
+			local tag = assert(trailers[name:gsub('^git%-commit%-', '')], 'Unavailable in commit editor')
+			local default = jobs.git(session.repo, { 'var', 'GIT_COMMITTER_IDENT' }).stdout:match '^(.- <.->)'
+			local identity = jobs.input(tag .. ': ', default)
+			if identity then
+				api.nvim_buf_set_lines(
+					buf,
+					api.nvim_win_get_cursor(win)[1],
+					api.nvim_win_get_cursor(win)[1],
+					false,
+					{ tag .. ': ' .. identity }
+				)
+			end
+		end
+	end
 end
 return M

@@ -414,12 +414,18 @@ function M.names()
 	} do
 		all[name] = true
 	end
+	for _, name in ipairs(require('better_git.compose').names) do
+		all[name] = true
+	end
 	local result = vim.tbl_keys(all)
 	table.sort(result)
 	return result
 end
 
 function M.run(v, name)
+	if v.editor and vim.list_contains(require('better_git.compose').names, name) then
+		return v.editor(name)
+	end
 	name = names.alias[name] or name
 	if name == 'init' or name == 'clone' or name:match '^clone%-' then
 		return require('better_git').create(name ~= 'init', name:match '^clone%-(.+)$')

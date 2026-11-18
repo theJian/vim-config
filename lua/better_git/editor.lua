@@ -57,10 +57,11 @@ function M.open(key, path, channel)
 	vim.bo[buf].modified = false
 	local todo = vim.bo[buf].filetype == 'gitrebase'
 	local compose = require 'better_git.compose'
+	local action
 	if todo then
-		compose.todo(buf)
+		action = compose.todo(buf, session)
 	else
-		compose.message(session, buf, win, drafts[session.repo.root])
+		action = compose.message(session, buf, win, drafts[session.repo.root])
 	end
 	vim.wo[win].winbar = 'Git editor   ? actions   <C-c><C-c> finish   <C-c><C-k> abort'
 	local function save()
@@ -102,6 +103,21 @@ function M.open(key, path, channel)
 			api.nvim_set_current_win(origin)
 		end
 	end
+	local views = require('better_git.view').buffers
+	views[buf] = {
+		repo = session.repo,
+		buf = buf,
+		title = todo and 'Sequence editor' or 'Commit editor',
+		editor = function(name)
+			if name == 'with-editor-finish' then
+				return finish(0)
+			end
+			if name == 'with-editor-cancel' then
+				return finish(1)
+			end
+			return action(name)
+		end,
+	}
 	session.abort = function()
 		finish(1)
 	end
@@ -111,6 +127,7 @@ function M.open(key, path, channel)
 		buffer = buf,
 		once = true,
 		callback = function()
+			views[buf] = nil
 			release(1)
 		end,
 	})
