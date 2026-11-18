@@ -70,11 +70,25 @@ pub(crate) fn snapshot(dir: &Path) -> Result<Vec<u8>, git2::Error> {
             .recurse_untracked_dirs(true)
             .renames_head_to_index(true)
             .renames_index_to_workdir(true);
+        let index = repo.index()?;
         for entry in repo.statuses(Some(&mut opts))?.iter() {
             if entry.status().is_conflicted() {
+                let path = std::ffi::CString::new(entry.path_bytes())
+                    .map_err(|_| git2::Error::from_str("Invalid index path"))?;
+                let path = super::filesystem_path(&path)?;
+                let stages = [1, 2, 3].map(|stage| index.get_path(path, stage).is_some());
+                let code: &[u8] = match stages {
+                    [false, true, true] => b"AA",
+                    [true, false, false] => b"DD",
+                    [true, true, false] => b"UD",
+                    [true, false, true] => b"DU",
+                    [false, true, false] => b"AU",
+                    [false, false, true] => b"UA",
+                    _ => b"UU",
+                };
                 for value in [
                     b"Conflicts".as_slice(),
-                    b"U",
+                    code,
                     entry.path_bytes(),
                     entry.path_bytes(),
                 ] {

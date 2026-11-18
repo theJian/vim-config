@@ -30,14 +30,17 @@ local function render(v)
 	local function add(text, opts)
 		table.insert(rows, vim.tbl_extend('force', { text = text }, opts or {}))
 	end
-	add('Worktree   ' .. jobs.display(r.root), { hl = 'Title' })
+	add((r.bare and 'Bare repo  ' or 'Worktree   ') .. jobs.display(r.root), { hl = 'Title' })
 	add('Head       ' .. jobs.display(r.branch) .. '  ' .. (r.oid == '' and '(no commits yet)' or r.oid:sub(1, 10)))
 	add('Upstream   ' .. (r.upstream ~= '' and jobs.display(r.upstream) .. '  ' .. r.divergence or '(none)'))
 	if r.push then
 		add('Push to    ' .. jobs.display(r.push))
 	end
 	if r.operation ~= 'Clean' then
-		add('Operation  ' .. r.operation, { hl = 'DiagnosticWarn' })
+		add('Operation  ' .. r.operation .. '   <CR> actions', { operation = true, hl = 'DiagnosticWarn' })
+		if r.progress then
+			add('           ' .. jobs.display(r.progress))
+		end
 	end
 	if v.error then
 		add('Stale: ' .. jobs.display(v.error) .. '   gr retry', { hl = 'DiagnosticError' })
@@ -124,6 +127,21 @@ function M.refresh(v)
 		v.error = err
 		render(v)
 		return
+	end
+	if repo.operation ~= 'Clean' then
+		local function first(file)
+			local p = repo.gitdir .. '/' .. file
+			if vim.fn.filereadable(p) == 1 then
+				return vim.fn.readfile(p, '', 1)[1]
+			end
+		end
+		local n = first 'rebase-merge/msgnum' or first 'rebase-apply/next'
+		local total = first 'rebase-merge/end' or first 'rebase-apply/last'
+		local oid = first 'rebase-merge/stopped-sha'
+			or first 'REVERT_HEAD'
+			or first 'CHERRY_PICK_HEAD'
+			or first 'MERGE_HEAD'
+		repo.progress = (n and total and n .. '/' .. total .. '  ' or '') .. (oid or '')
 	end
 	local function extra(layer, args)
 		local output = jobs.git(repo, args, { allow_failure = true })
@@ -351,6 +369,18 @@ local function visit(v, placement)
 	local row = view.row(v)
 	if not row then
 		return
+	end
+	if row.operation then
+		local families = {
+			Merge = 'Merge',
+			Revert = 'Revert',
+			CherryPick = 'Cherry-pick',
+			Bisect = 'Bisect',
+			ApplyMailbox = 'Patches',
+		}
+		local family = families[v.repo.operation] or (v.repo.operation:match 'Rebase' and 'Rebase')
+		local commands = require 'better_git.commands'
+		return commands.menu(v, commands.families[family])
 	end
 	if not row.entry then
 		return toggle(v, row)
