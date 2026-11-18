@@ -404,7 +404,7 @@ function M.action(v, action, visual)
 	return mutate(v, action, first, last, visual)
 end
 
-local function visit(v, placement)
+local function visit(v, placement, worktree)
 	local row = view.row(v)
 	if not row then
 		return
@@ -445,7 +445,11 @@ local function visit(v, placement)
 	end
 	local path = old and e.old or e.path
 	local blob = old and (e.layer == 'Staged' and 'HEAD:' or ':') or (e.layer == 'Staged' and ':')
-	if blob then
+	if worktree then
+		path = e.path
+		assert(vim.fn.filereadable(v.repo.root .. '/' .. path) == 1, 'File is absent from the worktree')
+	end
+	if blob and not worktree then
 		return require('better_git.revision').blob(v.repo, blob == ':' and ':index' or 'HEAD', path, placement, lineno)
 	else
 		vim.cmd[placement == 'tab' and 'tabedit' or placement or 'edit'] {
@@ -463,6 +467,9 @@ function M.open(repo, placement, layer)
 		v.fold[name] = true
 	end
 	v.open, v.diffs, v.generation = {}, {}, 0
+	v.visit_worktree = function(place)
+		return visit(v, place, true)
+	end
 	local function bind(key, fn)
 		view.bind(v, key, fn)
 	end
@@ -676,7 +683,11 @@ function M.open(repo, placement, layer)
 	bind('yy', function()
 		local row = view.row(v)
 		if row and row.entry then
-			vim.fn.setreg('"', revision(row.entry) and row.entry.old or row.entry.path)
+			if revision(row.entry) then
+				view.copy_revision(v.repo, row.entry.old)
+			else
+				vim.fn.setreg('"', row.entry.path)
+			end
 		end
 	end)
 	for key, step in pairs { [']s'] = 1, ['[s'] = -1, ['^'] = -1 } do

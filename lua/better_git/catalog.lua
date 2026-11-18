@@ -364,6 +364,8 @@ return {
 		{ 's', 'file-stage', 'write', 'add -- $path' },
 		{ 'u', 'file-unstage', 'write', 'restore --staged -- $path' },
 		{ 'd', 'file-diff', 'read', 'diff -- $path' },
+		{ 'o', 'find-file-other-window', 'special' },
+		{ 'O', 'find-file-other-frame', 'special' },
 		{ 'v', 'file-visit-revision', 'special' },
 		{ 'r', 'file-rename', 'confirm', 'mv -- $path $newpath' },
 		{ 'k', 'file-delete', 'confirm', 'rm -- $path' },
@@ -384,6 +386,7 @@ return {
 		'Process',
 		{ 'l', 'process-log', 'special' },
 		{ 'g', 'git-command', 'special' },
+		{ 'S', 'shell-command', 'special' },
 		{ 't', 'git-terminal', 'special' },
 	},
 	{

@@ -130,7 +130,7 @@ function M.log(repo, argv)
 	view.bind(v, 'yy', function()
 		local r = view.row(v)
 		if r and r.oid then
-			vim.fn.setreg('"', r.oid)
+			view.copy_revision(repo, r.oid)
 		end
 	end)
 	v.log = function(name)
@@ -140,7 +140,7 @@ function M.log(repo, argv)
 		elseif name == 'log-select-pick' then
 			local r = view.row(v)
 			if r and r.oid then
-				vim.fn.setreg('"', r.oid)
+				view.copy_revision(repo, r.oid)
 				return v.back()
 			end
 		elseif name == 'log-move-to-parent' or name == 'log-move-to-revision' then

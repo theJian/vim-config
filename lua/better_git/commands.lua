@@ -253,9 +253,12 @@ local function special(v, name)
 			return
 		end
 		assert(vim.fn.writefile(vim.split(data, '\n', { plain = true }), dest, 'b') == 0, 'Cannot write patch')
-	elseif name == 'git-terminal' then
+	elseif name == 'git-terminal' or name == 'shell-command' then
 		vim.cmd.botright 'new'
-		vim.fn.jobstart({ vim.o.shell }, { cwd = repo.root, term = true })
+		vim.fn.jobstart(
+			{ vim.o.shell },
+			{ cwd = name == 'shell-command' and vim.fn.getcwd() or repo.root, term = true }
+		)
 		vim.cmd.startinsert()
 	elseif name == 'git-command' then
 		local input = jobs.input('Git arguments (JSON array): ', '["status"]')
@@ -451,10 +454,13 @@ local function special(v, name)
 			local old = entry and entry.code == 'R' and entry.old or nil
 			return require('better_git.compare').open(repo, path, sides, name == 'ediff-stage', old)
 		end
-		if name == 'file-visit-revision' then
+		if name == 'file-visit-revision' or name:match '^find%-file%-other%-' then
 			local rev = ref(repo, 'revision')
 			if rev then
-				require('better_git.revision').blob(repo, check_arg(rev), path)
+				local place = name == 'find-file-other-frame' and 'tab'
+					or name == 'find-file-other-window' and 'split'
+					or nil
+				require('better_git.revision').blob(repo, check_arg(rev), path, place)
 			end
 		else
 			assert(name == 'blame' or name == 'blame-reverse', 'Unsupported action: ' .. name)
@@ -544,6 +550,20 @@ function M.names()
 		'show-commit',
 		'switch-to-repository-buffer',
 		'parent-status',
+		'go-backward',
+		'go-forward',
+		'pop-revision-stack',
+		'scroll-up',
+		'scroll-down',
+		'diff-visit-worktree-file',
+		'diff-visit-worktree-file-other-window',
+		'diff-visit-worktree-file-other-frame',
+		'diff-show-or-scroll-up',
+		'diff-show-or-scroll-down',
+		'diff-dwim',
+		'sequence-abort',
+		'sequence-skip',
+		'sequence-continue',
 	} do
 		all[name] = true
 	end
@@ -582,6 +602,63 @@ function M.run(v, name)
 	end
 	if require('better_git').creation_actions[name] then
 		return require('better_git').create(name)
+	end
+	if name == 'go-backward' or name == 'go-forward' then
+		return views.navigate(v, name == 'go-forward')
+	end
+	if name == 'pop-revision-stack' then
+		return views.pop_revision()
+	end
+	if name == 'scroll-up' or name == 'scroll-down' then
+		return vim.cmd.normal { vim.keycode(name == 'scroll-up' and '<C-f>' or '<C-b>'), bang = true }
+	end
+	if name:match '^diff%-visit%-worktree%-file' then
+		local place = name:match 'frame$' and 'tab' or name:match 'window$' and 'split' or nil
+		return assert(v.visit_worktree, 'Select a status or revision file row')(place)
+	end
+	if name:match '^sequence%-' then
+		local current = assert(status.discover(v.repo.root))
+		local family = current.operation:match 'CherryPick' and 'cherry-pick'
+			or current.operation:match 'Revert' and 'revert'
+		assert(family, 'No cherry-pick or revert in progress')
+		return M.run(v, family .. name:sub(9))
+	end
+	if name == 'diff-dwim' or name:match '^diff%-show%-or%-scroll%-' then
+		local row = v.buf == api.nvim_get_current_buf() and views.row(v)
+		local entry = row and row.entry
+		local rev = row and (row.oid or row.ref) or entry and entry.code == '*' and entry.old or v.rev
+		if name == 'diff-dwim' and not rev then
+			local args = { 'diff' }
+			if (row and row.layer or entry and entry.layer) == 'Staged' then
+				table.insert(args, '--cached')
+			end
+			local path = entry and entry.path or v.path
+			if path then
+				vim.list_extend(args, { '--', path })
+			end
+			return require('better_git.diff').open(v.repo, args)
+		end
+		rev = rev or operand(v, 'revision', {})
+		if not rev then
+			return
+		end
+		if name == 'diff-dwim' then
+			return require('better_git.revision').open(v.repo, check_arg(rev))
+		end
+		local origin = api.nvim_get_current_win()
+		for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+			local shown = views.buffers[api.nvim_win_get_buf(win)]
+			if shown and shown.title == 'Revision' and shown.rev == rev and shown.repo.root == v.repo.root then
+				return api.nvim_win_call(win, function()
+					vim.cmd.normal { vim.keycode(name:match 'up$' and '<C-f>' or '<C-b>'), bang = true }
+				end)
+			end
+		end
+		require('better_git.revision').open(v.repo, check_arg(rev), 'split')
+		if api.nvim_win_is_valid(origin) then
+			api.nvim_set_current_win(origin)
+		end
+		return
 	end
 	if name == 'status' then
 		return require('better_git').open(v.repo.root)

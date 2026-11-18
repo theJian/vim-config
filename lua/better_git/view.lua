@@ -25,7 +25,10 @@ function M.open(repo, title, placement)
 		vim.cmd.tabnew()
 	end
 	local buf = api.nvim_create_buf(false, true)
-	local view = { repo = repo, buf = buf, rows = {}, title = title }
+	local view = { repo = repo, buf = buf, rows = {}, title = title, from = origin, origin_pos = saved }
+	if M.buffers[origin] then
+		M.buffers[origin].forward = nil
+	end
 	M.buffers[buf] = view
 	api.nvim_buf_set_name(buf, ('better-git://%d/%s'):format(buf, title))
 	vim.bo[buf].bufhidden = 'hide'
@@ -73,6 +76,40 @@ function M.open(repo, title, placement)
 		end)
 	end
 	return view
+end
+
+function M.navigate(v, forward)
+	local destination = forward and v.forward or nil
+	if not forward then
+		local parent = M.buffers[v.from]
+		assert(parent, 'No earlier review view')
+		parent.forward = { buf = v.buf, pos = vim.fn.winsaveview() }
+		destination = { buf = v.from, pos = v.origin_pos }
+	end
+	assert(destination and api.nvim_buf_is_valid(destination.buf), 'No later review view')
+	api.nvim_win_set_buf(0, destination.buf)
+	vim.fn.winrestview(destination.pos)
+end
+
+local revisions = {}
+function M.copy_revision(repo, oid)
+	vim.fn.setreg('"', oid)
+	if oid:match '^0+$' then
+		return
+	end
+	table.insert(revisions, { repo = repo, oid = oid })
+end
+
+function M.pop_revision()
+	assert(vim.bo.modifiable, 'Choose an editable buffer')
+	local buf, pos = api.nvim_get_current_buf(), api.nvim_win_get_cursor(0)
+	local value = assert(revisions[#revisions], 'Copy a commit ID from a review view first')
+	local result = jobs.git(value.repo, { 'show', '-s', '--format=%h (%s)', value.oid })
+	if api.nvim_get_current_buf() ~= buf or revisions[#revisions] ~= value then
+		return
+	end
+	api.nvim_buf_set_text(buf, pos[1] - 1, pos[2], pos[1] - 1, pos[2], { vim.trim(result.stdout) })
+	table.remove(revisions)
 end
 
 function M.row(view)

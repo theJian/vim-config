@@ -104,7 +104,19 @@ keys '<CR>'
 wait(function()
 	return require('better_git.view').buffers[api.nvim_get_current_buf()].title == 'Revision'
 end, 'Ref tip did not open')
+local revision_buf = api.nvim_get_current_buf()
+keys 'yy'
+vim.cmd 'BetterGit do go-backward'
+assert(api.nvim_get_current_buf() == refs)
+vim.cmd 'BetterGit do go-forward'
+assert(api.nvim_get_current_buf() == revision_buf)
 keys 'qq'
+vim.cmd.enew()
+vim.cmd 'BetterGit do pop-revision-stack'
+wait(function()
+	return line '(base)'
+end, 'Copied revision did not insert into editable buffer')
+vim.bo.modified = false
 vim.cmd 'BetterGit repositories'
 wait(function()
 	return line(root) and line 'modified'

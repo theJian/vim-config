@@ -90,7 +90,7 @@ function M.open(repo, path, rev, reverse, position)
 		M.open(repo, r.old, r.previous, false, r.original)
 	end)
 	view.bind(v, 'yy', function()
-		vim.fn.setreg('"', current().oid)
+		view.copy_revision(repo, current().oid)
 	end)
 	view.bind(v, 'm', function()
 		details = not details

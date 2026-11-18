@@ -141,6 +141,9 @@ local function execute(opts)
 			return M.repositories()
 		end
 		local named = action == 'do' and opts.fargs[2] or action
+		if named == 'pop-revision-stack' then
+			return require('better_git.view').pop_revision()
+		end
 		if creation_actions[named] then
 			return M.create(named)
 		end
