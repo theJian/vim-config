@@ -92,7 +92,7 @@ local function run(repo, args, opts)
 		end
 	end)
 	if editor then
-		editor.close()
+		editor.close(result.code)
 	end
 	result.stdout, result.stderr = result.stdout or '', result.stderr or ''
 	if log then
