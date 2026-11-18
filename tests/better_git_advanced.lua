@@ -77,6 +77,19 @@ jobs.start(function()
 		assert(git(dir, 'show', 'stash@{0}:src/a') == 'staged')
 		run('stash-worktree', { 'unstaged only' })
 		assert(git(dir, 'show', ':src/a') == 'staged' and vim.fn.readfile(dir .. '/src/a')[1] == 'staged')
+		-- The ordinal selected by the user can change while confirmation is open.
+		local prior = git(dir, 'rev-parse', 'stash@{0}')
+		vim.ui.select = function(items, _, cb)
+			if type(items[1]) == 'table' then
+				cb(items[1])
+				return
+			end
+			git(dir, 'stash', 'store', '-m', 'external stash', git(dir, 'rev-parse', 'stash@{1}'))
+			cb 'Run'
+		end
+		local removed, reason = pcall(commands.run, v, 'stash-drop')
+		assert(not removed and tostring(reason):find('stash list changed', 1, true))
+		assert(git(dir, 'rev-parse', 'stash@{1}') == prior)
 		run 'wip-snapshot'
 		local ref = require('better_git.wip').ref(repo)
 		assert(git(dir, 'show', ref .. ':src/a') == 'staged')

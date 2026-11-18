@@ -102,9 +102,22 @@ local function operand(v, key, values)
 	elseif key == 'tag' or key == 'branch' then
 		return ref(r, key, key)
 	elseif key == 'stash' then
-		local items = jobs.lines(jobs.git(r, { 'stash', 'list', '--format=%gd %s' }).stdout)
-		local item = jobs.choose('Stash', items)
-		return item and item:match '^%S+'
+		local raw = jobs.git(r, { 'stash', 'list', '--format=%gd%x00%H%x00%s' }).stdout
+		local items = {}
+		for _, line in ipairs(jobs.lines(raw)) do
+			local selector, oid, subject = line:match '^(.-)%z(%x+)%z(.*)$'
+			if selector then
+				table.insert(items, { selector = selector, oid = oid, subject = subject })
+			end
+		end
+		local item = jobs.choose('Stash', items, function(value)
+			return jobs.display(value.selector .. '  ' .. value.oid:sub(1, 10) .. '  ' .. value.subject)
+		end)
+		if item then
+			values.stash_entry = item
+			return item.selector
+		end
+		return
 	elseif key == 'remote' then
 		return jobs.choose('Remote', jobs.lines(jobs.git(r, { 'remote' }).stdout))
 	elseif key == 'worktree' then
@@ -161,6 +174,11 @@ end
 local function approve(repo, args)
 	return jobs.choose(jobs.display(repo.root) .. '  ' .. jobs.redact(table.concat(args, ' ')), { 'Cancel', 'Run' })
 		== 'Run'
+end
+
+local function check_stash(repo, item)
+	local result = jobs.git(repo, { 'rev-parse', '--verify', item.selector }, { allow_failure = true })
+	assert(result.code == 0 and vim.trim(result.stdout) == item.oid, 'The stash list changed. Select the stash again.')
 end
 
 local function special(v, name)
@@ -308,6 +326,32 @@ local function special(v, name)
 		assert(ok and closed, err or close_err)
 		vim.cmd 'silent! checktime'
 		vim.api.nvim_exec_autocmds('User', { pattern = 'BetterGitChanged', data = { common = repo.common } })
+	elseif name == 'stash-branch-here' then
+		local selected = {}
+		if not operand(v, 'stash', selected) then
+			return
+		end
+		local item = selected.stash_entry
+		local branch_name = jobs.input 'New branch: '
+		if not branch_name then
+			return
+		end
+		jobs.git(repo, { 'check-ref-format', '--branch', check_arg(branch_name) })
+		local head = vim.trim(jobs.git(repo, { 'rev-parse', 'HEAD' }).stdout)
+		if
+			not approve(repo, { 'Create', branch_name, 'at', head, 'and apply', item.selector, item.oid })
+			or not status.saved(repo)
+		then
+			return
+		end
+		return jobs.transaction(repo, function()
+			check_stash(repo, item)
+			assert(vim.trim(jobs.git(repo, { 'rev-parse', 'HEAD' }).stdout) == head, 'HEAD changed')
+			jobs.git(repo, { 'switch', '-c', branch_name, head }, { write = true })
+			jobs.git(repo, { 'stash', 'apply', '--index', item.oid }, { write = true })
+			check_stash(repo, item)
+			jobs.git(repo, { 'stash', 'drop', item.selector }, { write = true })
+		end)
 	elseif name == 'wip-snapshot' then
 		local oid = require('better_git.wip').capture(repo, 'manual snapshot')
 		vim.notify(oid and 'Saved snapshot ' .. oid:sub(1, 10) or 'No new tracked state to snapshot')
@@ -371,7 +415,11 @@ local function special(v, name)
 				end
 				sides = { check_arg(a), check_arg(b) }
 			elseif name == 'ediff-show-commit' or name == 'ediff-show-stash' then
-				local rev = operand(v, name == 'ediff-show-stash' and 'stash' or 'revision', {})
+				local selected = {}
+				local rev = operand(v, name == 'ediff-show-stash' and 'stash' or 'revision', selected)
+				if selected.stash_entry then
+					rev = selected.stash_entry.oid
+				end
 				if not rev then
 					return
 				end
@@ -607,6 +655,9 @@ function M.run(v, name)
 				if not value then
 					return
 				end
+				if key == 'stash' and (mode == 'read' or name == 'stash-apply') then
+					value = values.stash_entry.oid
+				end
 				values[key] = value
 				-- A path following -- is always literal (including an initial dash).
 				token = (args[#args] == '--' or key == 'amendfix' or key == 'rewordfix') and value or check_arg(value)
@@ -652,11 +703,18 @@ function M.run(v, name)
 	if (mode == 'confirm' or mode == 'rewrite' or mode == 'publish') and not approve(v.repo, args) then
 		return
 	end
-	local res = jobs.git(
-		v.repo,
-		args,
-		{ write = true, terminal = selected.terminal, replay = true, editor = mode == 'editor' or mode == 'rewrite' }
-	)
+	local function execute()
+		if values.stash_entry then
+			check_stash(v.repo, values.stash_entry)
+		end
+		return jobs.git(v.repo, args, {
+			write = true,
+			terminal = selected.terminal,
+			replay = not values.stash_entry,
+			editor = mode == 'editor' or mode == 'rewrite',
+		})
+	end
+	local res = jobs.transaction(v.repo, execute)
 	if res.stdout ~= '' then
 		vim.notify(jobs.redact(vim.trim(res.stdout)):sub(1, 1000), vim.log.levels.INFO)
 	end

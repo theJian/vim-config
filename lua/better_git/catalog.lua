@@ -134,6 +134,7 @@ return {
 		{ 'p', 'stash-pop', 'confirm', 'stash pop --index $stash' },
 		{ 'k', 'stash-drop', 'confirm', 'stash drop $stash' },
 		{ 'K', 'stash-clear', 'confirm', 'stash clear' },
+		{ 'B', 'stash-branch-here', 'special' },
 		{ 'b', 'stash-branch', 'write', 'stash branch $name $stash' },
 	},
 	{
