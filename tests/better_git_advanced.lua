@@ -1,0 +1,111 @@
+vim.opt.rtp:prepend(vim.fn.getcwd())
+local commands = require 'better_git.commands'
+local jobs = require 'better_git.jobs'
+local status = require 'better_git.status'
+local api = vim.api
+local root = vim.fn.tempname()
+vim.fn.mkdir(root, 'p')
+local dir = root .. '/work'
+local function git(cwd, ...)
+	local r = vim.system({ 'git', '-C', cwd, ... }):wait()
+	assert(r.code == 0, r.stderr)
+	return vim.trim(r.stdout)
+end
+git(root, 'init', '-q', '-b', 'main', dir)
+git(dir, 'config', 'user.name', 'Tester')
+git(dir, 'config', 'user.email', 't@example.test')
+vim.fn.mkdir(dir .. '/src', 'p')
+vim.fn.writefile({ 'base' }, dir .. '/src/a')
+git(dir, 'add', '.')
+git(dir, 'commit', '-qm', 'base')
+local base = git(dir, 'rev-parse', 'HEAD')
+vim.fn.writefile({ 'change' }, dir .. '/src/a')
+git(dir, 'commit', '-qam', 'change')
+local tip = git(dir, 'rev-parse', 'HEAD')
+local done, failure
+jobs.start(function()
+	local ok, err = pcall(function()
+		local repo = assert(status.discover(dir))
+		local v = { repo = repo }
+		local function run(name, answers)
+			local pending = vim.list_slice(answers or {})
+			vim.ui.select = function(items, opts, cb)
+				local pick = table.remove(pending, 1)
+				assert(vim.list_contains(items, pick), opts.prompt .. ': ' .. vim.inspect { pick, items })
+				cb(pick)
+			end
+			vim.ui.input = function(opts, cb)
+				local answer = table.remove(pending, 1)
+				assert(answer, opts.prompt)
+				cb(answer)
+			end
+			commands.run(v, name)
+			assert(#pending == 0, 'unused answers for ' .. name)
+		end
+		local bundle = root .. '/demo.bundle'
+		run('bundle-create', { bundle, 'main' })
+		run('bundle-verify', { bundle })
+		run('bundle-list-heads', { bundle })
+		assert(api.nvim_get_current_line():find(tip, 1, true))
+		git(root, 'clone', '-q', bundle, 'clone')
+		assert(git(root .. '/clone', 'rev-parse', 'main') == tip)
+		run('worktree-create', { 'linked', root .. '/linked', 'HEAD' })
+		local linked = assert(status.discover(root .. '/linked'))
+		assert(linked.root ~= repo.root and linked.common == repo.common)
+		run('worktree-lock', { linked.root })
+		run('worktree-unlock', { linked.root })
+		run('worktree-remove', { linked.root, 'Run' })
+		run('tag-create', { 'v1', 'HEAD' })
+		assert(git(dir, 'rev-parse', 'v1') == tip)
+		run('format-patch', { root, base .. '..' .. tip })
+		local mail = vim.fn.glob(root .. '/*.patch')
+		git(dir, 'switch', '-qc', 'replay', base)
+		run('am-apply', { mail })
+		assert(git(dir, 'show', 'HEAD:src/a') == 'change')
+		git(dir, 'switch', '-q', 'main')
+		run('bisect-start', { 'Enter bad...', tip, 'Enter good...', base, 'Run' })
+		assert(git(dir, 'bisect', 'log'):find('good', 1, true))
+		run('bisect-reset', { 'Run' })
+
+		vim.fn.writefile({ 'staged' }, dir .. '/src/a')
+		git(dir, 'add', 'src/a')
+		vim.fn.writefile({ 'worktree' }, dir .. '/src/a')
+		run('snapshot-both', { 'both layers' })
+		assert(git(dir, 'show', 'stash@{0}:src/a') == 'worktree')
+		assert(git(dir, 'show', 'stash@{0}^2:src/a') == 'staged')
+		run('snapshot-index', { 'index snapshot' })
+		assert(git(dir, 'show', 'stash@{0}:src/a') == 'staged')
+		run('stash-worktree', { 'unstaged only' })
+		assert(git(dir, 'show', ':src/a') == 'staged' and vim.fn.readfile(dir .. '/src/a')[1] == 'staged')
+		run 'wip-snapshot'
+		local ref = require('better_git.wip').ref(repo)
+		assert(git(dir, 'show', ref .. ':src/a') == 'staged')
+		vim.fn.writefile({ 'later' }, dir .. '/src/a')
+		v.path = 'src/a'
+		run('wip-restore', { 'Run' })
+		assert(vim.fn.readfile(dir .. '/src/a')[1] == 'staged')
+		git(dir, 'reset', '--hard', 'HEAD')
+		run('sparse-set', { 'src', 'Run' })
+		assert(git(dir, 'sparse-checkout', 'list') == 'src')
+		run('sparse-disable', { 'Run' })
+		-- One branch donates its tip. Both resulting trees and HEAD matter.
+		git(dir, 'branch', 'dest', base)
+		run('cherry-donate', { 'refs/heads/dest', tip, 'Move commits' })
+		assert(git(dir, 'symbolic-ref', '--short', 'HEAD') == 'main')
+		assert(git(dir, 'rev-parse', 'main') == base)
+		assert(git(dir, 'show', 'dest:src/a') == 'change')
+		git(dir, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', root .. '/clone', 'module')
+		run 'submodule-list'
+		assert(table.concat(api.nvim_buf_get_lines(0, 0, -1, false), ' '):find('module', 1, true))
+	end)
+	done, failure = true, not ok and err
+end)
+assert(
+	vim.wait(30000, function()
+		return done
+	end),
+	'advanced Git operations timed out'
+)
+vim.fn.delete(root, 'rf')
+assert(not failure, failure)
+print 'Better Git bundles, worktrees, tagging, mail, bisect, stashes, WIP, sparse checkout, commit transfer and submodules passed'
