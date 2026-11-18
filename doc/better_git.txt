@@ -1,0 +1,110 @@
+*better_git.txt*  Git worktrees, status, patches and history
+
+BETTER GIT                                             *better-start-nvim-git*
+
+Open :BetterGit in a file buffer to inspect its worktree. Use <Tab> on a file
+to see its changes. Press s to stage the file or hunk under the cursor. To
+stage individual changed lines, select them with V and press s. Open c c to
+write a commit message. Finish with <C-c><C-c> or abort with <C-c><C-k>.
+
+Requires Neovim 0.13 with LuaJIT, Git and the release build of this checkout's
+Rust library. Run cargo build --release at the repository root. See
+|better-start-nvim-ffi-build| for the library location and loader override.
+
+Commands and discovery                               *better-start-nvim-git-ex*
+
+    :BetterGit                    Open status for the current worktree.
+    :BetterGit status [dir]       Discover a repository from a directory.
+    :BetterGit dispatch           Open the repository action menu.
+    :BetterGit file               Open file actions for the current buffer.
+    :BetterGit do {action}        Run a named action. Use <Tab> to complete.
+    :BetterGit repositories       Choose a visited worktree or known project.
+    :BetterGit init               Create a repository in a chosen directory.
+    :BetterGit clone              Choose a source, destination and options.
+
+Use :vertical BetterGit to open a split or :tab BetterGit for a new tab.
+Use <Plug>(better-git-status) and <Plug>(better-git-file) to set shortcuts.
+
+Status and revisions                              *better-start-nvim-git-keys*
+
+    <Tab>       Expand/collapse the current section, file or hunk.
+    1 2 3 4     Show section headings, files, hunk headings or patch lines.
+    <S-Tab>     Cycle through visibility levels.
+    s / u       Stage / unstage. S and U act across the worktree after review.
+    x           Discard the selection after confirmation.
+    a / R       Apply / reverse the selected staged patch in the worktree.
+    <CR>        Visit the file, old blob, revision or conflict at the cursor.
+    o / O       Visit in a split / new tab.
+    ]s / [s     Move forward / backward between sections.
+    ^           Move up a section.
+    yy          Copy a file path or full object ID.
+    gr          Refresh status.
+    ? / $       Open actions / process history.
+    q           Return to the invoking view.
+
+Staged and unstaged rows are independent. Unstaging keeps the edited file.
+A changed line in Normal mode acts on the whole hunk. In Visual mode the
+selection can cover changed lines of one hunk, complete sibling hunks or
+whole file rows from one section. Review stale changes before retrying.
+A binary file, symlink, mode change or rename can be staged as a whole file.
+
+Open l l to browse commits. <CR> opens the revision, o uses a split and O a
+tab. Select the last row to load another page. In a revision <Tab> expands
+a changed file, <CR> visits the corresponding blob and p chooses a comparison
+parent. Use a, R or Y to apply, reverse or copy a patch. In a blob, p and n
+visit earlier and later versions, w visits the worktree and ? opens file
+actions. In a blame view, ]c and [c move between attribution blocks, p
+follows earlier attribution, yy copies the commit ID and m toggles details.
+
+Actions and recovery                           *better-start-nvim-git-actions*
+
+Press ? for the complete menu. A prefix such as c, b, d, l, f, F or P opens
+its family directly. Choose an action with its displayed key or move to its
+row and press <CR>. Wide dispatch windows arrange families in columns. Use
+<Left>/<Right> to move between columns. <Esc> returns to the parent menu
+when entered through dispatch. q closes the menu.
+
+The menus cover commits, branches, history, tags, remotes, merge, rebase,
+cherry-pick, revert, stash, reset, bisect, patch files, mailboxes, submodules,
+subtrees, worktrees, sparse checkouts, notes and bundles. Git supplies hooks,
+filters, signing and transport. Select the interactive terminal option -T
+when a command needs terminal input. The process view shows the command,
+exit status and bounded output. Press gr to refresh, yy to copy, x to stop
+the running job or r to review and replay an eligible command.
+
+The commit editor supports :write to save a draft and ? for staged preview,
+message history, trailers and recovery of a previous failed commit draft.
+In the interactive rebase editor ? changes instructions and moves rows.
+The same finish and abort keys work in both editors.
+
+When a merge or rebase stops, open status and visit the conflicted file.
+The upper diff windows show index stages 2 and 3 and the result window
+edits the worktree file. :BetterGitResolve offers the base, either side,
+staging the edited result, resolving a deletion and returning to status.
+Visit the operation row in status to continue, skip or abort the sequence.
+
+Use :BetterGit do wip-toggle to enable snapshots of tracked changes in the
+current worktree. Snapshots run around Git writes and on file saves. The WIP
+menu shows history, compares against a snapshot and restores selected paths.
+
+Configuration                                   *better-start-nvim-git-setup*
+
+>lua
+    require('better_git').setup {
+        placement = 'current',
+        page_size = 50,
+        folded = { 'Recent commits', 'Stashes' },
+        keys = { gS = 'stage' },
+        defaults = { Fetch = { ['--prune'] = true } },
+    }
+<
+placement accepts current, split, vsplit or tab. page_size accepts 1 to 100.
+sections controls the order of status sections. folded lists sections that
+start collapsed. keys maps status-local keys to named actions, with false
+to remove a default binding. executable selects the Git executable.
+
+Menu options last for the session in each worktree. D saves a family's
+options under stdpath('state')/better-git for subsequent sessions.
+
+ vim:tw=78:ts=8:noet:ft=help:norl:
+

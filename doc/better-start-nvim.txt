@@ -106,6 +106,9 @@ Statusline and bars		|better-start-nvim-statusline|
 Package declarations		|better-start-nvim-prelude|
     Declare packages with vim.pack.use and run install or update builds.
 
+Git interface			|better-start-nvim-git|
+    Inspect worktrees, stage selected lines and edit commits on Neovim 0.13+.
+
 Rust native modules		|better-start-nvim-ffi|
     Build the shared library and request asynchronous Git branch and status data.
 

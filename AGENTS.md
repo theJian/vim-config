@@ -24,6 +24,7 @@ Read the relevant source before changing behavior or bindings; avoid duplicating
 - `doc/better_statusline.txt` - Native bars, refresh model, and verification
 - `doc/better_select.txt` - Picker behavior and verification
 - `doc/prelude.txt` - Common utilities and table package API
+- `doc/better_git.txt` - First-party Git interface for Neovim 0.13+
 - `doc/ffi.txt` - Rust library, Lua module API, build, and verification
 - `doc/projects-workspaces.txt` - Project and workspace bindings, settings, persistence, and verification
 
@@ -40,6 +41,7 @@ Read the relevant source before changing behavior or bindings; avoid duplicating
 - `lua/ui.lua` - UI options and colorscheme installation and setup
 - `lua/better_statusline.lua` - Cached native statusline, window bars, and tabline
 - `lua/better_select.lua` - Native ui2 picker
+- `lua/better_git/` - Git status, patch selection, jobs, editor bridge and action menus
 - `lua/projects.lua` - Project commands
 - `lua/workspaces.lua` - Named tab workspaces and session snapshots
 - `lua/workspace_store.lua` - JSON persistence and selection lists
@@ -60,6 +62,12 @@ and native Git tests. The workspace tests isolate persistence in temporary direc
 ```sh
 cargo build --release
 nvim --headless -u NONE -i NONE -l tests/ffi_git.lua
+nvim --headless -u NONE -i NONE -l tests/better_git.lua
+nvim --headless -u NONE -i NONE -l tests/better_git_patch.lua
+nvim --headless -u NONE -i NONE -l tests/better_git_editor.lua
+nvim --headless -u NONE -i NONE -l tests/better_git_operations.lua
+nvim --headless -u NONE -i NONE -l tests/better_git_advanced.lua
+nvim --headless -u NONE -i NONE -l tests/better_git_scale.lua
 nvim --headless -u NONE -i NONE -l tests/better_statusline.lua
 nvim --headless -u NONE -i NONE -l tests/prelude.lua
 nvim --headless -u NONE -i NONE -l tests/workspaces.lua
@@ -74,6 +82,7 @@ nvim --headless -u NONE -i NONE -l tests/fff.lua
 Run keyboard/UI tests in an attached terminal:
 
 ```sh
+nvim -u NONE -i NONE -c 'luafile tests/better_git_ui.lua'
 nvim -u NONE -i NONE -c 'luafile tests/workspaces_ui.lua'
 nvim -u NONE -i NONE -c 'luafile tests/better_select_ui.lua'
 ```
