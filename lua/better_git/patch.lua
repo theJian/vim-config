@@ -145,10 +145,18 @@ function M.discard_staged(repo, text)
 	end)
 end
 
-function M.apply(repo, entry, raw, index, first, last, action)
+function M.apply(repo, entry, raw, index, first, last, action, final_hunk)
 	assert(M.read(repo, entry) == raw, 'The diff changed. Refresh and select again.')
 	local reverse = action ~= 'stage' and action ~= 'apply'
 	local patch = M.select(raw, index, first, last, reverse)
+	if final_hunk then
+		local header, hunks = M.parse(raw)
+		for i = index, final_hunk do
+			table.insert(header, hunks[i].title)
+			vim.list_extend(header, hunks[i].lines)
+		end
+		patch = table.concat(header, '\n') .. '\n'
+	end
 	local args = { 'apply', '--whitespace=nowarn' }
 	if reverse then
 		table.insert(args, '--reverse')

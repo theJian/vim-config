@@ -276,7 +276,7 @@ local function mutate(v, action, first, last, visual)
 	)
 	if row.hunk then
 		local endrow = v.rows[last]
-		assert(endrow and endrow.entry == row.entry and endrow.hunk == row.hunk, 'Select lines from one hunk')
+		assert(endrow and endrow.entry == row.entry and endrow.hunk, 'Select hunks within one file')
 		local diff = assert(v.diffs[id(row.entry)], 'Refresh the hunk')
 		if not M.saved(repo, patch.paths(row.entry)) then
 			return
@@ -295,7 +295,15 @@ local function mutate(v, action, first, last, visual)
 				and not diff.raw:match 'index [^\n]+ 120000',
 			'Select the whole symlink or gitlink'
 		)
-		local partial = first ~= last or visual
+		if endrow.hunk ~= row.hunk then
+			assert(
+				not row.n and (not endrow.n or endrow.n == #diff.hunks[endrow.hunk].lines),
+				'Select complete hunks or lines within one hunk'
+			)
+			return patch.apply(repo, row.entry, diff.raw, row.hunk, nil, nil, action, endrow.hunk)
+		end
+		local partial = (first ~= last or visual) and row.n ~= nil
+		assert(row.n or not endrow.n or endrow.n == #diff.hunks[row.hunk].lines, 'Select changed lines inside the hunk')
 		if partial then
 			assert(row.n and endrow.n, 'Select changed lines inside one hunk')
 		end
@@ -532,6 +540,22 @@ function M.open(repo, placement, layer)
 	end
 	bind('<S-Tab>', function()
 		depth((v.depth or 2) % 4 + 1)
+	end)
+	bind('<LeftMouse>', function()
+		local m = vim.fn.getmousepos()
+		if not api.nvim_win_is_valid(m.winid) or api.nvim_win_get_buf(m.winid) ~= v.buf then
+			return
+		end
+		local row = v.rows[m.line]
+		if not row then
+			return
+		end
+		api.nvim_set_current_win(m.winid)
+		api.nvim_win_set_cursor(m.winid, { m.line, math.max(0, math.min(#row.text, m.column - 1)) })
+		local marker = row.text:find '[>v]'
+		if marker == m.column and (row.layer or row.entry) and not row.n then
+			toggle(v, row)
+		end
 	end)
 	bind('gr', function()
 		M.refresh(v)

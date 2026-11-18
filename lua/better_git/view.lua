@@ -12,6 +12,7 @@ end
 function M.open(repo, title, placement)
 	local origin = api.nvim_get_current_buf()
 	local originwin = api.nvim_get_current_win()
+	local saved = vim.fn.winsaveview()
 	if placement == 'split' then
 		vim.cmd.split()
 	elseif placement == 'vsplit' then
@@ -36,6 +37,7 @@ function M.open(repo, title, placement)
 			end
 		elseif api.nvim_buf_is_valid(origin) then
 			api.nvim_win_set_buf(0, origin)
+			vim.fn.winrestview(saved)
 		else
 			vim.cmd.enew()
 		end
@@ -70,11 +72,13 @@ function M.render(view, rows)
 	if not api.nvim_buf_is_valid(view.buf) then
 		return
 	end
+	local old = view.rows
 	local anchors = {}
 	for _, win in ipairs(vim.fn.win_findbuf(view.buf)) do
 		local pos = api.nvim_win_get_cursor(win)
 		local row = view.rows[pos[1]]
-		anchors[win] = { id = row and row.id, line = pos[1], col = pos[2] }
+		anchors[win] =
+			{ id = row and row.id, line = pos[1], col = pos[2], saved = api.nvim_win_call(win, vim.fn.winsaveview) }
 	end
 	local lines, ids = {}, {}
 	for i, row in ipairs(rows) do
@@ -98,8 +102,34 @@ function M.render(view, rows)
 	vim.bo[view.buf].modifiable = false
 	vim.bo[view.buf].modified = false
 	for win, anchor in pairs(anchors) do
-		local i = ids[anchor.id] or math.min(anchor.line, #lines)
-		api.nvim_win_set_cursor(win, { i, math.min(anchor.col, #lines[i]) })
+		local i = ids[anchor.id]
+		local current = old[anchor.line]
+		if not i and current and current.entry then
+			local layer = current.entry.layer
+			for _, step in ipairs { 1, -1 } do
+				for n = anchor.line + step, step == 1 and #old or 1, step do
+					local r = old[n]
+					if not r.entry or r.entry.layer ~= layer then
+						break
+					end
+					if ids[r.id] then
+						i = ids[r.id]
+						break
+					end
+				end
+				if i then
+					break
+				end
+			end
+			i = i or ids[layer]
+		end
+		i = i or math.min(anchor.line, #lines)
+		local saved = anchor.saved
+		saved.topline = math.max(1, saved.topline + i - anchor.line)
+		saved.lnum, saved.col = i, math.min(anchor.col, #lines[i])
+		api.nvim_win_call(win, function()
+			vim.fn.winrestview(saved)
+		end)
 	end
 end
 
