@@ -253,6 +253,55 @@ local function special(v, name)
 			return
 		end
 		assert(vim.fn.writefile(vim.split(data, '\n', { plain = true }), dest, 'b') == 0, 'Cannot write patch')
+	elseif name == 'show-commit-removing-file' then
+		local path = jobs.input('Removed path: ', v.path)
+		if not path then
+			return
+		end
+		local ids = jobs.lines(jobs.git(repo, { 'log', '--all', '--diff-filter=D', '--format=%H', '--', path }).stdout)
+		assert(#ids > 0, 'No deletion found for this path')
+		local id = #ids == 1 and ids[1] or jobs.choose('Deletion commit', ids)
+		if id then
+			return require('better_git.revision').open(repo, id)
+		end
+	elseif name == 'log-merged' then
+		local commit = operand(v, 'revision', {})
+		if not commit then
+			return
+		end
+		local branch = ref(repo, 'branch', 'branch')
+		if not branch then
+			return
+		end
+		local oid =
+			vim.trim(jobs.git(repo, { 'rev-parse', '--verify', '--end-of-options', commit .. '^{commit}' }).stdout)
+		jobs.git(repo, { 'merge-base', '--is-ancestor', oid, 'refs/heads/' .. branch })
+		local parent = jobs.git(repo, { 'rev-parse', '--verify', oid .. '^' }, { allow_failure = true })
+		local tip = 'refs/heads/' .. branch
+		return inspect.log(
+			repo,
+			parent.code == 0 and { '--ancestry-path=' .. oid, vim.trim(parent.stdout) .. '..' .. tip } or { tip }
+		)
+	elseif name == 'diff-paths' then
+		local left = jobs.input 'Left file: '
+		if not left then
+			return
+		end
+		local right = jobs.input 'Right file: '
+		if not right then
+			return
+		end
+		local output = jobs.git(
+			repo,
+			{ 'diff', '--no-index', '--no-ext-diff', '--no-color', '--', left, right },
+			{ allow_failure = true }
+		)
+		assert(output.code == 0 or output.code == 1, output.stderr)
+		return views.text(
+			repo,
+			'File comparison',
+			jobs.display(left) .. ' -> ' .. jobs.display(right) .. '\n' .. output.stdout
+		)
 	elseif name == 'git-terminal' or name == 'shell-command' then
 		vim.cmd.botright 'new'
 		vim.fn.jobstart(
@@ -397,9 +446,25 @@ local function special(v, name)
 			jobs.git(repo, args, { write = true })
 		end
 	else
-		local path = operand(v, 'path', {})
+		local line_action = name == 'edit-line-commit'
+			or name == 'diff-edit-hunk-commit'
+			or name:match 'trace%-definition$'
+		local located, number, revision
+		if line_action and v.location then
+			located, number, revision = v.location()
+		end
+		local path = located or operand(v, 'path', {})
 		if not path then
 			return
+		end
+		if name == 'blame-echo' then
+			return require('better_git.line').echo(repo, path)
+		end
+		if line_action then
+			local rev = revision or v.rev
+			local line = number or v.line or api.nvim_win_get_cursor(0)[1]
+			local action = name:match 'trace%-definition$' and 'trace' or 'edit'
+			return require('better_git.line')[action](v, path, line, rev)
 		end
 		if name == 'diff-side-by-side' or name:match '^ediff%-' then
 			local row = v.buf == api.nvim_get_current_buf() and views.row(v)

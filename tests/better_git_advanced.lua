@@ -42,6 +42,16 @@ jobs.start(function()
 			commands.run(v, name)
 			assert(#pending == 0, 'unused answers for ' .. name)
 		end
+		v.path, v.line = 'src/a', 1
+		run('log-trace-definition', { '1,1' })
+		local trace = require('better_git.view').buffers[api.nvim_get_current_buf()]
+		assert(trace.title == 'Log' and trace.rows[1].oid == tip)
+		trace.back()
+		run('log-merged', { 'Enter revision...', base, 'refs/heads/main' })
+		local merged = require('better_git.view').buffers[api.nvim_get_current_buf()]
+		assert(merged.rows[1].oid == tip and merged.rows[2].oid == base)
+		merged.back()
+		v.path, v.line = nil, nil
 		local bundle = root .. '/demo.bundle'
 		run('bundle-create', { bundle, 'main' })
 		run('bundle-verify', { bundle })

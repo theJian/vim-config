@@ -188,7 +188,7 @@ function M.open(repo, rev, placement)
 		end
 		draw()
 	end)
-	local function visit(place, worktree)
+	v.location = function()
 		local r = view.row(v)
 		if not r or not r.file then
 			return
@@ -204,13 +204,20 @@ function M.open(repo, rev, placement)
 				end
 			end
 		end
+		return old and r.file.old or r.file.path, line, old and parent or oid, r.file.path
+	end
+	local function visit(place, worktree)
+		local path, line, revision, new_path = v.location()
+		if not path then
+			return
+		end
 		if worktree then
-			local path = repo.root .. '/' .. r.file.path
+			local path = repo.root .. '/' .. new_path
 			assert(vim.fn.filereadable(path) == 1, 'File is absent from the worktree')
 			vim.cmd[place == 'tab' and 'tabedit' or place or 'edit'](vim.fn.fnameescape(path))
 			api.nvim_win_set_cursor(0, { math.max(1, math.min(line, api.nvim_buf_line_count(0))), 0 })
 		else
-			M.blob(repo, old and parent or oid, old and r.file.old or r.file.path, place, line)
+			M.blob(repo, revision, path, place, line)
 		end
 	end
 	v.visit_worktree = function(place)

@@ -404,6 +404,29 @@ function M.action(v, action, visual)
 	return mutate(v, action, first, last, visual)
 end
 
+local function location(v)
+	local row = view.row(v)
+	local e = row and row.entry
+	if not e or revision(e) then
+		return
+	end
+	local old = row.n and v.diffs[id(e)].hunks[row.hunk].lines[row.n]:sub(1, 1) == '-' or e.code == 'D'
+	local lineno = 1
+	if row.hunk then
+		local hunk = v.diffs[id(e)].hunks[row.hunk]
+		lineno = old and hunk.old or hunk.new
+		for i = 1, (row.n or 1) - 1 do
+			local k = hunk.lines[i]:sub(1, 1)
+			if k == ' ' or k == (old and '-' or '+') then
+				lineno = lineno + 1
+			end
+		end
+	end
+	local path = old and e.old or e.path
+	local blob = old and (e.layer == 'Staged' and 'HEAD' or ':index') or (e.layer == 'Staged' and ':index')
+	return path, math.max(1, lineno), blob
+end
+
 local function visit(v, placement, worktree)
 	local row = view.row(v)
 	if not row then
@@ -431,26 +454,13 @@ local function visit(v, placement, worktree)
 	if e.layer == 'Conflicts' then
 		return require('better_git.inspect').conflict(v.repo, e.path)
 	end
-	local old = row.n and v.diffs[id(e)].hunks[row.hunk].lines[row.n]:sub(1, 1) == '-' or e.code == 'D'
-	local lineno = 1
-	if row.hunk then
-		local hunk = v.diffs[id(e)].hunks[row.hunk]
-		lineno = old and hunk.old or hunk.new
-		for i = 1, (row.n or 1) - 1 do
-			local k = hunk.lines[i]:sub(1, 1)
-			if k == ' ' or k == (old and '-' or '+') then
-				lineno = lineno + 1
-			end
-		end
-	end
-	local path = old and e.old or e.path
-	local blob = old and (e.layer == 'Staged' and 'HEAD:' or ':') or (e.layer == 'Staged' and ':')
+	local path, lineno, blob = v.location()
 	if worktree then
 		path = e.path
 		assert(vim.fn.filereadable(v.repo.root .. '/' .. path) == 1, 'File is absent from the worktree')
 	end
 	if blob and not worktree then
-		return require('better_git.revision').blob(v.repo, blob == ':' and ':index' or 'HEAD', path, placement, lineno)
+		return require('better_git.revision').blob(v.repo, blob, path, placement, lineno)
 	else
 		vim.cmd[placement == 'tab' and 'tabedit' or placement or 'edit'] {
 			args = { vim.fn.fnameescape(v.repo.root .. '/' .. path) },
@@ -467,6 +477,9 @@ function M.open(repo, placement, layer)
 		v.fold[name] = true
 	end
 	v.open, v.diffs, v.generation = {}, {}, 0
+	v.location = function()
+		return location(v)
+	end
 	v.visit_worktree = function(place)
 		return visit(v, place, true)
 	end
