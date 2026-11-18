@@ -1,0 +1,174 @@
+local api = vim.api
+local M = {}
+local known = {}
+
+local function dir_here()
+	local v = require('better_git.view').buffers[api.nvim_get_current_buf()]
+	if v then
+		return v.repo.root
+	end
+	local name = api.nvim_buf_get_name(0)
+	if vim.bo.buftype == '' and name ~= '' then
+		return vim.fs.dirname(name)
+	end
+	return vim.fn.getcwd()
+end
+
+local function create_repo(clone)
+	local jobs = require 'better_git.jobs'
+	local cwd = vim.fn.getcwd()
+	local source = clone and jobs.input 'Clone URL or path: '
+	if clone and (not source or source == '') then
+		return
+	end
+	local dir = jobs.input('Destination directory: ', clone and '' or cwd)
+	if not dir or dir == '' then
+		return
+	end
+	dir = vim.fn.fnamemodify(dir, ':p')
+	local args = clone and { 'clone', '--', source, dir } or { 'init', '--', dir }
+	jobs.git({ root = cwd, common = dir }, args, { write = true })
+	return M.open(dir)
+end
+
+function M.repositories()
+	local jobs = require 'better_git.jobs'
+	local items = vim.tbl_keys(known)
+	for _, path in ipairs(require('projects').list()) do
+		if not vim.list_contains(items, path) then
+			table.insert(items, path)
+		end
+	end
+	table.sort(items)
+	table.insert(items, 1, 'Browse...')
+	local choice = jobs.choose('Repository', items, jobs.display)
+	if choice == items[1] then
+		choice = jobs.input('Directory: ', vim.fn.getcwd())
+	end
+	if choice then
+		M.open(choice)
+	end
+end
+
+function M.open(dir, placement)
+	local status = require 'better_git.status'
+	local jobs = require 'better_git.jobs'
+	local origin = api.nvim_get_current_win()
+	local repo, err = status.discover(vim.fn.fnamemodify(dir, ':p'))
+	if not api.nvim_win_is_valid(origin) or api.nvim_get_current_win() ~= origin then
+		return
+	end
+	if not repo then
+		if not err:lower():match 'could not find repository' and not err:lower():match 'repository not found' then
+			error(err, 0)
+		end
+		local choice = jobs.choose(jobs.display(dir) .. ': No repository', { 'Cancel', 'Browse', 'Init', 'Clone' })
+		if choice == 'Browse' then
+			M.repositories()
+		elseif choice == 'Init' or choice == 'Clone' then
+			create_repo(choice == 'Clone')
+		end
+		return
+	end
+	known[repo.root] = true
+	local v = require('better_git.view').buffers[api.nvim_get_current_buf()]
+	if not placement and v and v.title == 'Status' and v.repo.root == repo.root then
+		status.refresh(v)
+		return v
+	end
+	return status.open(repo, placement)
+end
+
+local function execute(opts)
+	assert(vim.fn.has 'nvim-0.13' == 1, 'Better Git requires Neovim 0.13')
+	local jobs = require 'better_git.jobs'
+	local commands = require 'better_git.commands'
+	local action = opts.fargs[1] or 'status'
+	local placement = opts.smods.tab >= 0 and 'tab'
+		or (opts.smods.vertical and 'vsplit' or (opts.smods.horizontal and 'split'))
+	jobs.start(function()
+		if action == 'repositories' then
+			return M.repositories()
+		end
+		if action == 'init' or action == 'clone' then
+			return create_repo(action == 'clone')
+		end
+		local start = dir_here()
+		if action == 'status' then
+			return M.open(opts.fargs[2] or start, placement or nil)
+		end
+		local view = require('better_git.view').buffers[api.nvim_get_current_buf()]
+		if not view then
+			local repo, err = require('better_git.status').discover(start)
+			assert(repo, err)
+			view = { repo = repo }
+			local name = api.nvim_buf_get_name(0)
+			if vim.startswith(name, repo.root .. '/') then
+				view.path = name:sub(#repo.root + 2)
+			end
+		end
+		if action == 'file' then
+			return commands.menu(view, commands.families.File)
+		end
+		if action == 'dispatch' then
+			return commands.menu(view)
+		end
+		if action == 'do' then
+			return commands.run(view, assert(opts.fargs[2], 'Choose an action'))
+		end
+		error('Unknown Better Git command: ' .. action, 0)
+	end)
+end
+
+function M.setup(opts)
+	opts = opts or {}
+	if opts.executable then
+		require('better_git.jobs').executable = opts.executable
+	end
+	api.nvim_create_user_command('BetterGit', execute, {
+		nargs = '*',
+		complete = function(lead, line)
+			if line:match 'BetterGit%s+status%s+' then
+				return vim.fn.getcompletion(lead, 'dir')
+			end
+			local names = line:match 'BetterGit%s+do%s+' and vim.tbl_keys(require('better_git.commands').actions)
+				or { 'status', 'dispatch', 'file', 'do', 'repositories', 'init', 'clone' }
+			return vim.tbl_filter(function(name)
+				return vim.startswith(name, lead)
+			end, names)
+		end,
+	})
+	for _, key in ipairs { 'status', 'file' } do
+		vim.keymap.set('n', '<Plug>(better-git-' .. key .. ')', '<Cmd>BetterGit ' .. key .. '<CR>')
+	end
+	local group = api.nvim_create_augroup('BetterGit', { clear = true })
+	local function refresh(ev)
+		local views = package.loaded['better_git.view']
+		if not views then
+			return
+		end
+		for _, v in pairs(views.buffers) do
+			if
+				v.title == 'Status'
+				and not v.pending
+				and #vim.fn.win_findbuf(v.buf) > 0
+				and (ev.event ~= 'User' or not ev.data or ev.data.common == v.repo.common)
+			then
+				v.pending = true
+				vim.defer_fn(function()
+					v.pending = nil
+					if api.nvim_buf_is_valid(v.buf) and #vim.fn.win_findbuf(v.buf) > 0 then
+						require('better_git.jobs').start(function()
+							require('better_git.status').refresh(v)
+						end)
+					end
+				end, 50)
+			end
+		end
+	end
+	api.nvim_create_autocmd({ 'FocusGained', 'BufWritePost' }, { group = group, callback = refresh })
+	api.nvim_create_autocmd('BufEnter', { group = group, pattern = 'better-git://*/Status', callback = refresh })
+	api.nvim_create_autocmd('User', { group = group, pattern = 'BetterGitChanged', callback = refresh })
+end
+
+return M

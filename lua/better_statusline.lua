@@ -541,7 +541,7 @@ function M.setup(opts)
 	on_event({ 'BufWritePost', 'FocusGained' }, { callback = invalidate_git })
 	on_event('OptionSet', { pattern = { 'modified', 'readonly', 'modifiable', 'buftype' }, callback = request_refresh })
 	on_event('User', {
-		pattern = 'FugitiveChanged',
+		pattern = { 'FugitiveChanged', 'BetterGitChanged' },
 		callback = invalidate_git,
 	})
 	on_event('ColorScheme', {

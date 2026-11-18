@@ -31,4 +31,5 @@ require 'ui'
 require 'keymaps'
 require('workspaces').setup()
 require('projects').setup()
+require('better_git').setup()
 require 'autocmds'
