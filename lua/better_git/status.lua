@@ -119,10 +119,13 @@ local function load_diff(v, e, generation)
 	v.diffs[key] = { raw = raw, hunks = hunks }
 end
 
-function M.refresh(v)
+function M.refresh(v, snapshot_repo)
 	v.generation = v.generation + 1
 	local generation = v.generation
-	local repo, err = M.discover(v.repo.root)
+	local repo, err = snapshot_repo, nil
+	if not repo then
+		repo, err = M.discover(v.repo.root)
+	end
 	if v.generation ~= generation or not api.nvim_buf_is_valid(v.buf) then
 		return
 	end
@@ -175,6 +178,9 @@ function M.refresh(v)
 	end
 	local next_view = { repo = repo, generation = generation, diffs = {} }
 	for _, e in ipairs(repo.entries) do
+		if v.generation ~= generation or not api.nvim_buf_is_valid(v.buf) then
+			return
+		end
 		if v.open[id(e)] and not v.fold[e.layer] then
 			load_diff(next_view, e, generation)
 		end
@@ -605,7 +611,7 @@ function M.open(repo, placement, layer)
 		end
 	end
 	render(v)
-	M.refresh(v)
+	M.refresh(v, repo)
 	return v
 end
 

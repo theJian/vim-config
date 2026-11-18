@@ -122,7 +122,7 @@ function M.open(dir, placement)
 	known[repo.root] = true
 	local v = require('better_git.view').buffers[api.nvim_get_current_buf()]
 	if not placement and v and v.title == 'Status' and v.repo.root == repo.root then
-		status.refresh(v)
+		status.refresh(v, repo)
 		return v
 	end
 	local place = placement or require('better_git.config').placement
