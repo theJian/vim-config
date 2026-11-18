@@ -7,6 +7,7 @@
 //! restart Neovim after building or replacing the library.
 
 mod git;
+mod review;
 
 pub use git::GitCounts;
 
@@ -115,4 +116,39 @@ pub unsafe extern "C" fn ffi_git_status(
         name.len() as i32
     })
     .unwrap_or(PANICKED)
+}
+
+/// Writes a v1 status snapshot. A positive size larger than capacity requests
+/// a retry. Records are NUL-delimited byte strings. A lookup failure returns
+/// an "error" field followed by its diagnostic.
+///
+/// # Safety
+/// path must be a valid NUL-terminated string and out must be a distinct
+/// writable region of at least capacity bytes. Both live for the entire call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ffi_git_snapshot_v1(
+    path: *const c_char,
+    out: *mut u8,
+    capacity: usize,
+) -> isize {
+    if path.is_null() || out.is_null() {
+        return -1;
+    }
+    catch_unwind(|| {
+        let path = unsafe { CStr::from_ptr(path) };
+        let bytes = filesystem_path(path)
+            .and_then(review::snapshot)
+            .unwrap_or_else(|err| {
+                let mut data = b"\0".to_vec();
+                data.extend_from_slice(err.message().as_bytes());
+                data
+            });
+        if bytes.len() <= capacity {
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len());
+            }
+        }
+        bytes.len() as isize
+    })
+    .unwrap_or(-3)
 }
