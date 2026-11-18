@@ -198,7 +198,9 @@ local function toggle(v, row)
 	elseif row.hunk then
 		local key = row.layer or id(row.entry) .. '\0' .. v.diffs[id(row.entry)].hunks[row.hunk].title
 		v.fold[key] = not v.fold[key]
-	elseif row.entry and (row.entry.layer == 'Staged' or row.entry.layer == 'Unstaged') then
+	elseif
+		row.entry and (row.entry.layer == 'Staged' or row.entry.layer == 'Unstaged' or row.entry.layer == 'Untracked')
+	then
 		local key = id(row.entry)
 		v.open[key] = not v.open[key]
 		if v.open[key] and not v.diffs[key] then
@@ -265,7 +267,7 @@ local function mutate(v, action, first, last, visual)
 	local stage = action == 'stage'
 	assert(
 		(stage and vim.tbl_contains({ 'Unstaged', 'Untracked', 'Conflicts' }, layer))
-			or (action == 'unstage' and layer == 'Staged')
+			or ((action == 'unstage' or action == 'reverse' or action == 'apply') and layer == 'Staged')
 			or (action == 'discard' and vim.tbl_contains({ 'Unstaged', 'Untracked', 'Staged' }, layer)),
 		'Action unavailable in ' .. layer
 	)
@@ -277,10 +279,19 @@ local function mutate(v, action, first, last, visual)
 			return
 		end
 		if
-			action == 'discard' and not confirm('Discard selected change in ' .. jobs.display(row.entry.path) .. '?')
+			(action == 'discard' or action == 'reverse' or action == 'apply')
+			and not confirm(action .. ' selected change in ' .. jobs.display(row.entry.path) .. '?')
 		then
 			return
 		end
+		assert(
+			row.entry.code ~= 'T'
+				and not diff.raw:match 'index [^\n]+ 160000'
+				and not diff.raw:match 'mode 160000'
+				and not diff.raw:match 'mode 120000'
+				and not diff.raw:match 'index [^\n]+ 120000',
+			'Select the whole symlink or gitlink'
+		)
 		local partial = first ~= last or visual
 		if partial then
 			assert(row.n and endrow.n, 'Select changed lines inside one hunk')
@@ -309,7 +320,7 @@ local function mutate(v, action, first, last, visual)
 		return
 	end
 	local before = fingerprint(repo, paths)
-	if action == 'discard' or row.layer then
+	if action == 'discard' or action == 'reverse' or action == 'apply' or row.layer then
 		if
 			not confirm(
 				action
@@ -329,7 +340,17 @@ local function mutate(v, action, first, last, visual)
 		'Files changed during confirmation. Refresh and select again.'
 	)
 	local args
-	if stage then
+	if action == 'apply' or action == 'reverse' then
+		local parts = {}
+		for _, file in ipairs(files) do
+			table.insert(parts, patch.read(repo, file))
+		end
+		local apply = { 'apply', '--whitespace=nowarn' }
+		if action == 'reverse' then
+			table.insert(apply, '--reverse')
+		end
+		return jobs.git(repo, apply, { stdin = table.concat(parts), write = true })
+	elseif stage then
 		args = { 'add', '-A' }
 	elseif action == 'unstage' then
 		args = repo.oid == '' and { 'rm', '--cached', '-f' } or { 'restore', '--staged' }
@@ -345,7 +366,7 @@ local function mutate(v, action, first, last, visual)
 		assert(#files == 1, 'Discard one staged file at a time')
 		local raw = patch.read(repo, files[1])
 		assert(raw ~= '', 'No staged patch')
-		return jobs.git(repo, { 'apply', '--index', '--reverse' }, { stdin = raw, write = true })
+		return patch.discard_staged(repo, raw)
 	end
 	table.insert(args, '--')
 	vim.list_extend(args, paths)
@@ -426,7 +447,7 @@ function M.open(repo, placement)
 	bind('<Tab>', function()
 		toggle(v, view.row(v))
 	end)
-	for key, action in pairs { s = 'stage', u = 'unstage', x = 'discard' } do
+	for key, action in pairs { s = 'stage', u = 'unstage', x = 'discard', a = 'apply', R = 'reverse' } do
 		bind(key, function()
 			M.action(v, action)
 		end)
@@ -482,7 +503,7 @@ function M.open(repo, placement)
 			v.fold[layer] = level == 1
 		end
 		for _, e in ipairs(v.repo.entries) do
-			if e.layer == 'Unstaged' or e.layer == 'Staged' then
+			if e.layer == 'Unstaged' or e.layer == 'Staged' or e.layer == 'Untracked' then
 				local key = id(e)
 				v.open[key] = level >= 3
 				if v.open[key] then
