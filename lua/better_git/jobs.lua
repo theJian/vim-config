@@ -62,13 +62,60 @@ function M.transaction(repo, fn)
 	return result
 end
 
+local output_limit = 128 * 1024
+
+local function tail(previous, chunk)
+	local combined = previous .. chunk
+	if #combined > output_limit then
+		return combined:sub(-output_limit), true
+	end
+	return combined, false
+end
+
+local function terminal(repo, argv, editor, log, done)
+	vim.cmd 'botright 12new'
+	local buf = vim.api.nvim_get_current_buf()
+	local env = vim.tbl_extend('force', editor and editor.env or {}, { GIT_TERMINAL_PROMPT = '1' })
+	local id = vim.fn.jobstart(argv, {
+		cwd = repo.root,
+		term = true,
+		env = env,
+		on_exit = function(_, code)
+			vim.schedule(function()
+				-- Interactive terminal input and authentication exchanges stay out
+				-- of the stored process log.
+				done { code = code, stdout = '', stderr = code ~= 0 and 'See Git terminal output' or '' }
+			end)
+		end,
+	})
+	assert(id > 0, 'Could not launch Git terminal')
+	if log then
+		log.job = {
+			kill = function()
+				vim.fn.jobstop(id)
+			end,
+		}
+	end
+	vim.keymap.set('n', 'q', function()
+		vim.cmd.close()
+	end, { buffer = buf })
+	vim.cmd.startinsert()
+end
+
 local function run(repo, args, opts)
 	opts = opts or {}
 	local argv = { M.executable, '--no-pager', '--literal-pathspecs' }
 	vim.list_extend(argv, args)
 	local log
 	if opts.write or opts.log then
-		log = { command = M.redact(table.concat(argv, ' ')), root = repo.root, state = 'running' }
+		log = {
+			command = M.redact(table.concat(argv, ' ')),
+			root = repo.root,
+			state = 'running',
+			output = '',
+			args = vim.deepcopy(args),
+			replay = opts.replay,
+		}
 		local history = M.history(repo)
 		table.insert(history, 1, log)
 		if #history > 100 then
@@ -77,11 +124,36 @@ local function run(repo, args, opts)
 	end
 	local editor = opts.editor and require('better_git.editor').session(repo, log)
 	local result = coroutine.yield(function(done)
-		local ok, job = pcall(vim.system, argv, {
-			cwd = repo.root,
-			stdin = opts.stdin,
-			env = editor and editor.env or { GIT_TERMINAL_PROMPT = '0' },
-		}, function(res)
+		if opts.terminal then
+			local ok, err = pcall(terminal, repo, argv, editor, log, done)
+			if not ok then
+				done { code = 127, stderr = tostring(err) }
+			end
+			return
+		end
+		local sys =
+			{ cwd = repo.root, stdin = opts.stdin, env = editor and editor.env or { GIT_TERMINAL_PROMPT = '0' } }
+		local stdout, stderr = '', ''
+		if log then
+			sys.stdout = function(err, data)
+				if err or data then
+					local cut
+					stdout, cut = tail(stdout, err or data)
+					log.truncated = log.truncated or cut
+				end
+			end
+			sys.stderr = function(err, data)
+				if err or data then
+					local cut
+					stderr, cut = tail(stderr, err or data)
+					log.truncated = log.truncated or cut
+				end
+			end
+		end
+		local ok, job = pcall(vim.system, argv, sys, function(res)
+			if log then
+				res.stdout, res.stderr = stdout, stderr
+			end
 			done(res)
 		end)
 		if not ok then
@@ -98,7 +170,13 @@ local function run(repo, args, opts)
 	if log then
 		log.job, log.code = nil, result.code
 		log.state = result.code == 0 and 'finished' or 'failed'
-		log.output = M.redact((result.stdout .. result.stderr):sub(-128 * 1024))
+		local body = result.stdout .. result.stderr
+		log.truncated = log.truncated or #body > output_limit
+		log.output = (log.truncated and '[earlier output truncated]\n' or '') .. M.redact(body:sub(-output_limit))
+		-- Only replay commands whose operands can be reconstructed without secrets.
+		if M.redact(table.concat(args, ' ')) ~= table.concat(args, ' ') then
+			log.args = nil
+		end
 	end
 	if result.code ~= 0 and not opts.allow_failure then
 		error(M.redact(vim.trim(result.stderr ~= '' and result.stderr or result.stdout)), 0)

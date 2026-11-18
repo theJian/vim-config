@@ -97,6 +97,38 @@ function M.process(repo)
 		end
 		view.render(v, rows)
 	end
+	view.bind(v, 'yy', function()
+		local r = view.row(v)
+		if r then
+			vim.fn.setreg('"', r.item.command)
+		end
+	end)
+	view.bind(v, 'r', function()
+		local r = view.row(v)
+		if not r or not r.item.replay or not r.item.args or r.item.job then
+			return
+		end
+		local input = jobs.input('Review Git arguments (JSON): ', vim.json.encode(r.item.args))
+		if not input then
+			return
+		end
+		local args = vim.json.decode(input)
+		assert(vim.islist(args) and #args > 0, 'Expected a Git argument list')
+		for _, arg in ipairs(args) do
+			assert(type(arg) == 'string', 'Expected string operands')
+		end
+		if
+			jobs.choose('Run in ' .. r.item.root .. ': ' .. jobs.redact(table.concat(args, ' ')), { 'Cancel', 'Run' })
+			~= 'Run'
+		then
+			return
+		end
+		local actual, err = require('better_git.status').discover(r.item.root)
+		assert(actual, err)
+		if require('better_git.status').saved(actual) then
+			jobs.git(actual, args, { write = true, editor = true, replay = true })
+		end
+	end)
 	view.bind(v, 'gr', refresh)
 	view.bind(v, 'x', function()
 		local row = view.row(v)

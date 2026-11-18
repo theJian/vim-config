@@ -319,7 +319,11 @@ function M.run(v, name)
 	if (mode == 'confirm' or mode == 'rewrite' or mode == 'publish') and not approve(v.repo, args) then
 		return
 	end
-	local res = jobs.git(v.repo, args, { write = true, editor = mode == 'editor' or mode == 'rewrite' })
+	local res = jobs.git(
+		v.repo,
+		args,
+		{ write = true, terminal = selected.terminal, replay = true, editor = mode == 'editor' or mode == 'rewrite' }
+	)
 	if res.stdout ~= '' then
 		vim.notify(jobs.redact(vim.trim(res.stdout)):sub(1, 1000), vim.log.levels.INFO)
 	end
@@ -365,6 +369,12 @@ function M.menu(v, family)
 					else
 						options[scope][opt[2]] = not options[scope][opt[2]]
 					end
+					draw()
+				end)
+			end
+			if vim.tbl_contains({ 'Fetch', 'Push', 'Pull', 'Commit', 'Tag', 'Remote' }, family[2]) then
+				add('-T', (options[scope].terminal and '[x]' or '[ ]') .. ' Use interactive Git terminal', function()
+					options[scope].terminal = not options[scope].terminal
 					draw()
 				end)
 			end
