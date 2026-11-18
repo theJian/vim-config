@@ -105,6 +105,21 @@ wait(function()
 	return require('better_git.view').buffers[api.nvim_get_current_buf()].title == 'Revision'
 end, 'Ref tip did not open')
 keys 'qq'
+vim.cmd 'BetterGit repositories'
+wait(function()
+	return line(root) and line 'modified'
+end, 'Repository state missing')
+local roots_buf = api.nvim_get_current_buf()
+vim.ui.input = function(_, cb)
+	cb 'no-matching-root'
+end
+keys 'F'
+wait(function()
+	return not line(root) and line 'Browse for directory'
+end, 'Repository filter failed')
+vim.cmd 'BetterGit do repolist-unmark'
+keys 'q'
+assert(api.nvim_get_current_buf() ~= roots_buf)
 local outside = vim.fn.tempname()
 vim.fn.mkdir(outside, 'p')
 vim.cmd.cd(vim.fn.fnameescape(outside))

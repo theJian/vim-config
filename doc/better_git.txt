@@ -22,6 +22,10 @@ Commands and discovery                               *better-start-nvim-git-ex*
     :BetterGit init               Create a repository in a chosen directory.
     :BetterGit clone              Choose a source, destination and options.
 
+The repository list shows the branch, HEAD, worktree state and path. F filters
+by branch or path, gr refreshes, and <CR> opens status. Mark rows with m,
+unmark with u, then press f to fetch from each marked repository.
+
 Use :vertical BetterGit to open a split or :tab BetterGit for a new tab.
 Use <Plug>(better-git-status) and <Plug>(better-git-file) to set shortcuts.
 
