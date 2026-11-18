@@ -1,0 +1,412 @@
+local api = vim.api
+local jobs = require 'better_git.jobs'
+local patch = require 'better_git.patch'
+local snapshot = require 'ffi.git_snapshot'
+local view = require 'better_git.view'
+local M = {}
+local layers = { 'Conflicts', 'Untracked', 'Unstaged', 'Staged', 'Stashes', 'Incoming', 'Outgoing', 'Recent commits' }
+
+function M.discover(dir)
+	return coroutine.yield(function(done)
+		snapshot(dir, done)
+	end)
+end
+
+local function id(e)
+	return e.layer .. '\0' .. e.old .. '\0' .. e.path
+end
+local function entries(repo, layer)
+	return vim.tbl_filter(function(e)
+		return e.layer == layer
+	end, repo.entries)
+end
+local function revision(e)
+	return e and (e.layer == 'Recent commits' or e.layer == 'Incoming' or e.layer == 'Outgoing' or e.layer == 'Stashes')
+end
+
+local function render(v)
+	local r = v.repo
+	local rows = {}
+	local function add(text, opts)
+		table.insert(rows, vim.tbl_extend('force', { text = text }, opts or {}))
+	end
+	add('Worktree   ' .. jobs.display(r.root), { hl = 'Title' })
+	add('Head       ' .. jobs.display(r.branch) .. '  ' .. (r.oid == '' and '(no commits yet)' or r.oid:sub(1, 10)))
+	add('Upstream   ' .. (r.upstream ~= '' and jobs.display(r.upstream) .. '  ' .. r.divergence or '(none)'))
+	if r.push then
+		add('Push to    ' .. jobs.display(r.push))
+	end
+	if r.operation ~= 'Clean' then
+		add('Operation  ' .. r.operation, { hl = 'DiagnosticWarn' })
+	end
+	if v.error then
+		add('Stale: ' .. jobs.display(v.error) .. '   gr retry', { hl = 'DiagnosticError' })
+	end
+	local dirty = false
+	for _, layer in ipairs(layers) do
+		local group = entries(r, layer)
+		if #group > 0 then
+			dirty = dirty or (not revision(group[1]))
+			add ''
+			add(
+				(v.fold[layer] and '> ' or 'v ') .. layer .. ' (' .. #group .. ')',
+				{ layer = layer, id = layer, hl = 'Title' }
+			)
+			if not v.fold[layer] then
+				for _, e in ipairs(group) do
+					local key = id(e)
+					local name = jobs.display(e.path)
+					if e.old ~= e.path and not revision(e) then
+						name = jobs.display(e.old) .. ' -> ' .. name
+					end
+					add(
+						('  %s %s  %s'):format(
+							v.open[key] and 'v' or '>',
+							revision(e) and e.old:sub(1, 10) or e.code,
+							name
+						),
+						{ entry = e, id = key }
+					)
+					local diff = v.diffs[key]
+					if v.open[key] and diff then
+						if #diff.hunks == 0 then
+							add('      (whole-file change)', { entry = e })
+						end
+						for h, hunk in ipairs(diff.hunks) do
+							local hid = key .. '\0' .. hunk.title
+							add(
+								'    ' .. (v.fold[hid] and '> ' or 'v ') .. hunk.title,
+								{ id = hid, entry = e, hunk = h, hl = 'DiffText' }
+							)
+							if not v.fold[hid] then
+								for n, line in ipairs(hunk.lines) do
+									add(
+										'      ' .. jobs.display(line),
+										{
+											id = hid .. '\0' .. n,
+											entry = e,
+											hunk = h,
+											n = n,
+											hl = line:match '^%+' and 'DiffAdd' or line:match '^%-' and 'DiffDelete',
+										}
+									)
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	if not dirty then
+		add(r.bare and 'Bare repository' or 'Working tree clean', { hl = 'Comment' })
+	end
+	add ''
+	add('<Tab> expand   s stage   u unstage   c commit   ? actions   q back', { hl = 'Comment' })
+	view.render(v, rows)
+end
+
+local function load_diff(v, e, generation)
+	local key = id(e)
+	local raw = patch.read(v.repo, e)
+	if v.generation ~= generation then
+		return
+	end
+	local _, hunks = patch.parse(raw)
+	v.diffs[key] = { raw = raw, hunks = hunks }
+end
+
+function M.refresh(v)
+	v.generation = v.generation + 1
+	local generation = v.generation
+	local repo, err = M.discover(v.repo.root)
+	if v.generation ~= generation or not api.nvim_buf_is_valid(v.buf) then
+		return
+	end
+	if not repo then
+		v.error = err
+		render(v)
+		return
+	end
+	local function extra(layer, args)
+		local output = jobs.git(repo, args, { allow_failure = true })
+		if output.code == 0 then
+			for _, line in ipairs(jobs.lines(output.stdout)) do
+				local oid, subject = line:match '^(%x+) (.*)$'
+				if oid then
+					table.insert(repo.entries, { layer = layer, old = oid, path = subject, code = '*' })
+				end
+			end
+		end
+	end
+	extra('Stashes', { 'stash', 'list', '-n50', '--format=%H %gd %s' })
+	if repo.upstream ~= '' then
+		extra('Incoming', { 'log', '-n50', '--format=%H %s', 'HEAD..@{upstream}' })
+		extra('Outgoing', { 'log', '-n50', '--format=%H %s', '@{upstream}..HEAD' })
+	end
+	local push = jobs.git(
+		repo,
+		{ 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{push}' },
+		{ allow_failure = true }
+	)
+	if push.code == 0 then
+		repo.push = vim.trim(push.stdout)
+	end
+	if v.generation ~= generation or not api.nvim_buf_is_valid(v.buf) then
+		return
+	end
+	v.repo, v.error, v.diffs = repo, nil, {}
+	for _, e in ipairs(repo.entries) do
+		if v.open[id(e)] then
+			load_diff(v, e, generation)
+		end
+	end
+	if v.generation == generation then
+		render(v)
+	end
+end
+
+local function toggle(v, row)
+	if not row then
+		return
+	end
+	if row.layer or row.hunk then
+		local key = row.layer or id(row.entry) .. '\0' .. v.diffs[id(row.entry)].hunks[row.hunk].title
+		v.fold[key] = not v.fold[key]
+	elseif row.entry and (row.entry.layer == 'Staged' or row.entry.layer == 'Unstaged') then
+		local key = id(row.entry)
+		v.open[key] = not v.open[key]
+		if v.open[key] and not v.diffs[key] then
+			load_diff(v, row.entry, v.generation)
+		end
+	end
+	render(v)
+end
+
+local function confirm(prompt)
+	return jobs.choose(prompt, { 'Cancel', 'Confirm' }) == 'Confirm'
+end
+
+function M.saved(repo, paths)
+	local wanted = {}
+	for _, path in ipairs(paths or {}) do
+		wanted[repo.root .. '/' .. path] = true
+	end
+	for _, buf in ipairs(api.nvim_list_bufs()) do
+		local name = api.nvim_buf_get_name(buf)
+		if vim.bo[buf].modified and (wanted[name] or (not paths and vim.startswith(name, repo.root .. '/'))) then
+			if
+				jobs.choose('Unsaved edits in ' .. jobs.display(name), { 'Cancel', 'Save and recheck' })
+				~= 'Save and recheck'
+			then
+				return false
+			end
+			api.nvim_buf_call(buf, function()
+				vim.cmd.write()
+			end)
+			vim.notify 'Saved. Review the refreshed changes before retrying.'
+			return false
+		end
+	end
+	return true
+end
+
+local function mutate(v, action, first, last)
+	assert(not v.error, 'Refresh stale status before editing')
+	local row = v.rows[first]
+	if not row or not (row.entry or row.layer) then
+		return
+	end
+	local repo = v.repo
+	local layer = row.layer or row.entry.layer
+	local stage = action == 'stage'
+	assert(
+		(stage and vim.tbl_contains({ 'Unstaged', 'Untracked', 'Conflicts' }, layer))
+			or (action == 'unstage' and layer == 'Staged')
+			or (action == 'discard' and vim.tbl_contains({ 'Unstaged', 'Untracked', 'Staged' }, layer)),
+		'Action unavailable in ' .. layer
+	)
+	if row.hunk then
+		local endrow = v.rows[last]
+		assert(endrow and endrow.entry == row.entry and endrow.hunk == row.hunk, 'Select lines from one hunk')
+		local diff = assert(v.diffs[id(row.entry)], 'Refresh the hunk')
+		if not M.saved(repo, patch.paths(row.entry)) then
+			return
+		end
+		if
+			action == 'discard' and not confirm('Discard selected change in ' .. jobs.display(row.entry.path) .. '?')
+		then
+			return
+		end
+		local partial = first ~= last or v.visual
+		if partial then
+			assert(row.n and endrow.n, 'Select changed lines inside one hunk')
+		end
+		return patch.apply(repo, row.entry, diff.raw, row.hunk, partial and row.n, partial and endrow.n, action)
+	end
+	local files = {}
+	if row.layer then
+		assert(first == last, 'Select sibling files within one section')
+		files = entries(repo, layer)
+	else
+		for i = first, last do
+			local target = v.rows[i]
+			assert(
+				target and target.entry and target.entry.layer == layer and not target.hunk,
+				'Select whole sibling files'
+			)
+			table.insert(files, target.entry)
+		end
+	end
+	local paths = {}
+	for _, e in ipairs(files) do
+		vim.list_extend(paths, patch.paths(e))
+	end
+	if not M.saved(repo, paths) then
+		return
+	end
+	if action == 'discard' or row.layer then
+		if
+			not confirm(
+				action
+					.. ' '
+					.. layer
+					.. ' in '
+					.. jobs.display(repo.root)
+					.. ': '
+					.. jobs.display(table.concat(paths, ', '))
+			)
+		then
+			return
+		end
+	end
+	local args
+	if stage then
+		args = { 'add', '-A' }
+	elseif action == 'unstage' then
+		args = repo.oid == '' and { 'rm', '--cached', '-f' } or { 'restore', '--staged' }
+	elseif layer == 'Untracked' then
+		args = { 'clean', '-f' }
+	elseif layer == 'Unstaged' then
+		args = { 'restore', '--worktree' }
+	else
+		assert(#files == 1, 'Discard one staged file at a time')
+		local raw = patch.read(repo, files[1])
+		assert(raw ~= '', 'No staged patch')
+		return jobs.git(repo, { 'apply', '--index', '--reverse' }, { stdin = raw, write = true })
+	end
+	table.insert(args, '--')
+	vim.list_extend(args, paths)
+	jobs.git(repo, args, { write = true })
+end
+
+function M.action(v, action, visual)
+	local first, last = unpack(api.nvim_win_get_cursor(0))
+	last = first
+	if visual then
+		first, last = vim.fn.line 'v', vim.fn.line '.'
+		if first > last then
+			first, last = last, first
+		end
+		vim.cmd.normal { vim.keycode '<Esc>', bang = true }
+	end
+	v.visual = visual
+	local ok, err = pcall(mutate, v, action, first, last)
+	v.visual = nil
+	if not ok then
+		error(err, 0)
+	end
+end
+
+local function visit(v, placement)
+	local row = view.row(v)
+	if not row then
+		return
+	end
+	if not row.entry then
+		return toggle(v, row)
+	end
+	local e = row.entry
+	if revision(e) then
+		local raw = jobs.git(v.repo, { 'show', '--no-ext-diff', '--color=never', e.old }).stdout
+		return view.text(v.repo, 'Revision', raw, placement)
+	end
+	if e.layer == 'Conflicts' then
+		return require('better_git.inspect').conflict(v.repo, e.path)
+	end
+	local old = row.n and v.diffs[id(e)].hunks[row.hunk].lines[row.n]:sub(1, 1) == '-' or e.code == 'D'
+	local lineno = 1
+	if row.hunk then
+		local hunk = v.diffs[id(e)].hunks[row.hunk]
+		lineno = old and hunk.old or hunk.new
+		for i = 1, (row.n or 1) - 1 do
+			local k = hunk.lines[i]:sub(1, 1)
+			if k == ' ' or k == (old and '-' or '+') then
+				lineno = lineno + 1
+			end
+		end
+	end
+	local path = old and e.old or e.path
+	local blob = old and (e.layer == 'Staged' and 'HEAD:' or ':') or (e.layer == 'Staged' and ':')
+	if blob then
+		view.text(v.repo, 'Blob', jobs.git(v.repo, { 'show', blob .. path }).stdout, placement)
+	else
+		vim.cmd[placement == 'tab' and 'tabedit' or placement or 'edit'] {
+			args = { vim.fn.fnameescape(v.repo.root .. '/' .. path) },
+		}
+	end
+	api.nvim_win_set_cursor(0, { math.max(1, math.min(lineno, api.nvim_buf_line_count(0))), 0 })
+end
+
+function M.open(repo, placement)
+	local v = view.open(repo, 'Status', placement)
+	v.fold = { ['Recent commits'] = true, Incoming = true, Outgoing = true, Stashes = true }
+	v.open, v.diffs, v.generation = {}, {}, 0
+	local function bind(key, fn)
+		view.bind(v, key, fn)
+	end
+	bind('<Tab>', function()
+		toggle(v, view.row(v))
+	end)
+	for key, action in pairs { s = 'stage', u = 'unstage', x = 'discard' } do
+		bind(key, function()
+			M.action(v, action)
+		end)
+		view.bind(v, key, function()
+			M.action(v, action, true)
+		end, 'x')
+	end
+	for key, place in pairs { ['<CR>'] = false, o = 'split', O = 'tab', ['<2-LeftMouse>'] = false } do
+		bind(key, function()
+			visit(v, place or nil)
+		end)
+	end
+	bind('gr', function()
+		M.refresh(v)
+	end)
+	bind('yy', function()
+		local row = view.row(v)
+		if row and row.entry then
+			vim.fn.setreg('"', revision(row.entry) and row.entry.old or row.entry.path)
+		end
+	end)
+	for key, direction in pairs { [']s'] = 1, ['[s'] = -1, ['^'] = -1 } do
+		bind(key, function()
+			local row = view.row(v) or {}
+			local parent = key == '^'
+			for i = api.nvim_win_get_cursor(0)[1] + direction, direction == 1 and #v.rows or 1, direction do
+				local t = v.rows[i]
+				if t.layer or (row.entry and t.entry and not t.n and (not parent or not t.hunk or row.n)) then
+					api.nvim_win_set_cursor(0, { i, 0 })
+					return
+				end
+			end
+		end)
+	end
+	require('better_git.commands').bind(v)
+	render(v)
+	M.refresh(v)
+	return v
+end
+
+return M

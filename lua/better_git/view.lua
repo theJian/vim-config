@@ -1,0 +1,111 @@
+local api = vim.api
+local jobs = require 'better_git.jobs'
+local M = { buffers = {} }
+local ns = api.nvim_create_namespace 'better_git'
+
+function M.bind(view, key, fn, modes)
+	vim.keymap.set(modes or 'n', key, function()
+		jobs.start(fn)
+	end, { buffer = view.buf, silent = true, nowait = true })
+end
+
+function M.open(repo, title, placement)
+	local origin = api.nvim_get_current_buf()
+	local originwin = api.nvim_get_current_win()
+	if placement == 'split' then
+		vim.cmd.split()
+	elseif placement == 'vsplit' then
+		vim.cmd.vsplit()
+	elseif placement == 'tab' then
+		vim.cmd.tabnew()
+	end
+	local buf = api.nvim_create_buf(false, true)
+	local view = { repo = repo, buf = buf, rows = {}, title = title }
+	M.buffers[buf] = view
+	api.nvim_buf_set_name(buf, ('better-git://%d/%s'):format(buf, title))
+	vim.bo[buf].bufhidden = 'hide'
+	vim.bo[buf].filetype = 'bettergit'
+	api.nvim_win_set_buf(0, buf)
+	vim.wo.wrap = false
+	view.back = function()
+		local win = api.nvim_get_current_win()
+		if placement and win ~= originwin and #api.nvim_list_wins() > 1 then
+			api.nvim_win_close(win, true)
+			if api.nvim_win_is_valid(originwin) then
+				api.nvim_set_current_win(originwin)
+			end
+		elseif api.nvim_buf_is_valid(origin) then
+			api.nvim_win_set_buf(0, origin)
+		else
+			vim.cmd.enew()
+		end
+		if #vim.fn.win_findbuf(buf) == 0 and api.nvim_buf_is_valid(buf) then
+			api.nvim_buf_delete(buf, { force = true })
+		end
+	end
+	api.nvim_create_autocmd('BufWipeout', {
+		buffer = buf,
+		once = true,
+		callback = function()
+			M.buffers[buf] = nil
+		end,
+	})
+	M.bind(view, 'q', view.back)
+	return view
+end
+
+function M.row(view)
+	return view.rows[api.nvim_win_get_cursor(0)[1]]
+end
+
+function M.render(view, rows)
+	if not api.nvim_buf_is_valid(view.buf) then
+		return
+	end
+	local anchors = {}
+	for _, win in ipairs(vim.fn.win_findbuf(view.buf)) do
+		local pos = api.nvim_win_get_cursor(win)
+		local row = view.rows[pos[1]]
+		anchors[win] = { id = row and row.id, line = pos[1], col = pos[2] }
+	end
+	local lines, ids = {}, {}
+	for i, row in ipairs(rows) do
+		lines[i] = row.text
+		if row.id then
+			ids[row.id] = i
+		end
+	end
+	if #lines == 0 then
+		lines[1] = '(empty)'
+	end
+	vim.bo[view.buf].modifiable = true
+	api.nvim_buf_set_lines(view.buf, 0, -1, false, lines)
+	api.nvim_buf_clear_namespace(view.buf, ns, 0, -1)
+	for i, row in ipairs(rows) do
+		if row.hl then
+			api.nvim_buf_set_extmark(view.buf, ns, i - 1, 0, { line_hl_group = row.hl })
+		end
+	end
+	view.rows = rows
+	vim.bo[view.buf].modifiable = false
+	vim.bo[view.buf].modified = false
+	for win, anchor in pairs(anchors) do
+		local i = ids[anchor.id] or math.min(anchor.line, #lines)
+		api.nvim_win_set_cursor(win, { i, math.min(anchor.col, #lines[i]) })
+	end
+end
+
+function M.text(repo, title, raw, placement)
+	local v = M.open(repo, title, placement)
+	local rows = {}
+	for _, line in ipairs(jobs.lines(raw)) do
+		table.insert(
+			rows,
+			{ text = jobs.display(line), hl = line:match '^%+' and 'DiffAdd' or line:match '^%-' and 'DiffDelete' }
+		)
+	end
+	M.render(v, rows)
+	return v
+end
+
+return M
