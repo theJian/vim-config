@@ -26,7 +26,42 @@ local function create_repo(clone)
 		return
 	end
 	dir = vim.fn.fnamemodify(dir, ':p')
-	local args = clone and { 'clone', '--', source, dir } or { 'init', '--', dir }
+	local args = { clone and 'clone' or 'init' }
+	if clone then
+		local flags = {}
+		while true do
+			local choices = { 'Clone now', 'Bare repository', 'Recurse into submodules', 'Set depth', 'Set branch' }
+			local opt = jobs.choose('Clone options ' .. table.concat(flags, ' '), choices)
+			if not opt then
+				return
+			end
+			if opt == choices[1] then
+				break
+			end
+			if opt == choices[4] or opt == choices[5] then
+				local value = jobs.input(opt .. ': ')
+				if not value then
+					return
+				end
+				if opt == choices[4] then
+					assert(value:match '^[1-9]%d*$', 'Enter a positive depth')
+				end
+				table.insert(flags, (opt == choices[4] and '--depth=' or '--branch=') .. value)
+			else
+				local flag = opt == choices[2] and '--bare' or '--recurse-submodules'
+				local at = vim.fn.index(flags, flag)
+				if at >= 0 then
+					table.remove(flags, at + 1)
+				else
+					table.insert(flags, flag)
+				end
+			end
+		end
+		vim.list_extend(args, flags)
+		vim.list_extend(args, { '--', source, dir })
+	else
+		vim.list_extend(args, { '--', dir })
+	end
 	jobs.git({ root = cwd, common = dir }, args, { write = true })
 	return M.open(dir)
 end

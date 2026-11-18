@@ -122,7 +122,7 @@ return {
 	{
 		'M',
 		'Remote',
-		{ 'f', 'remote-add-fetch-refspec', 'confirm', 'remote set-branches --add $remote $remoteBranch' },
+		{ 'f', 'remote-add-fetch-refspec', 'confirm', 'config --add $fetchkey $refspec' },
 		{ 'l', 'remote-list', 'read', 'remote -v' },
 		{ 'a', 'remote-add', 'write', 'remote add $name $url' },
 		{ 'r', 'remote-rename', 'confirm', 'remote rename $remote $name' },

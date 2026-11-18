@@ -84,6 +84,9 @@ local function operand(v, key, values)
 		return jobs.choose('Remote', jobs.lines(jobs.git(r, { 'remote' }).stdout))
 	elseif key == 'worktree' then
 		return worktree(r)
+	elseif key == 'fetchkey' then
+		local remote = operand(v, 'remote', values)
+		return remote and ('remote.' .. remote .. '.fetch')
 	elseif key == 'pushkey' then
 		return 'branch.' .. r.branch .. '.pushRemote'
 	elseif key == 'path' then
@@ -219,7 +222,19 @@ local function special(v, name)
 		if not status.saved(repo, { '.gitignore' }) then
 			return
 		end
-		assert(vim.fn.writefile({ rule }, path, 'a') == 0, 'Cannot append ignore rule')
+		local file = assert(io.open(path, 'a+b'))
+		local size = file:seek 'end'
+		if size > 0 then
+			file:seek('set', size - 1)
+			local last = file:read(1)
+			file:seek 'end'
+			if last ~= '\n' then
+				file:write '\n'
+			end
+		end
+		local ok, err = file:write(rule, '\n')
+		local closed, close_err = file:close()
+		assert(ok and closed, err or close_err)
 		vim.cmd 'silent! checktime'
 		vim.api.nvim_exec_autocmds('User', { pattern = 'BetterGitChanged', data = { common = repo.common } })
 	elseif name == 'wip-snapshot' then
@@ -281,6 +296,42 @@ local function special(v, name)
 	end
 end
 
+local function unavailable(repo, family, a)
+	if
+		repo.bare
+		and vim.tbl_contains(
+			{ 'Commit', 'Rebase', 'Merge', 'Cherry-pick', 'Revert', 'Stash', 'Selection', 'Sparse', 'Submodule', 'File' },
+			family[2]
+		)
+	then
+		return 'requires a working tree'
+	end
+	local continuation = a[2]:match '%-continue$'
+		or a[2]:match '%-skip$'
+		or a[2]:match '%-abort$'
+		or a[2] == 'rebase-edit-todo'
+	if continuation then
+		local state = (repo.operation or ''):lower()
+		local states = {
+			Rebase = 'rebase',
+			Merge = 'merge',
+			Revert = 'revert',
+			['Cherry-pick'] = 'cherrypick',
+			Patches = 'applymailbox',
+		}
+		if states[family[2]] and not state:find(states[family[2]], 1, true) then
+			return 'no operation in progress'
+		end
+		if a[2]:match '%-continue$' then
+			for _, e in ipairs(repo.entries or {}) do
+				if e.layer == 'Conflicts' then
+					return 'resolve and stage conflicts first'
+				end
+			end
+		end
+	end
+end
+
 function M.run(v, name)
 	local entry = assert(M.actions[name], 'Unknown Better Git action: ' .. name)
 	local a, f = entry.action, entry.family
@@ -289,6 +340,11 @@ function M.run(v, name)
 		return status.action(v, name)
 	end
 	local mode = a[3]
+	if a[2]:match '%-continue$' or a[2]:match '%-skip$' or a[2]:match '%-abort$' then
+		local current, err = status.discover(v.repo.root)
+		assert(current, err)
+		assert(not unavailable(current, f, a), unavailable(current, f, a))
+	end
 	if mode == 'special' then
 		return special(v, name)
 	end
@@ -305,6 +361,9 @@ function M.run(v, name)
 			token = args[#args] == '--' and value or check_arg(value)
 		end
 		table.insert(args, token)
+	end
+	if name == 'file-unstage' and v.repo.oid == '' then
+		args = { 'rm', '--cached', '-f', '--', values.path }
 	end
 	local selected = settings(v.repo, f)
 	local pos = args[1] == 'stash' and 3 or 2
@@ -370,17 +429,23 @@ function M.menu(v, family, parent)
 		if family then
 			local selected = settings(v.repo, family)
 			for _, opt in ipairs(family.options or {}) do
-				add(opt[1], (selected[opt[2]] and '[x] ' or '[ ] ') .. opt[2], function()
-					if opt[3] then
-						local value = jobs.input(opt[3] .. ' (empty to clear): ', selected[opt[2]] or '')
-						if value ~= nil then
-							selected[opt[2]] = value ~= '' and value or nil
+				add(
+					opt[1],
+					(selected[opt[2]] and '[x] ' or '[ ] ')
+						.. opt[2]
+						.. (opt[3] and selected[opt[2]] and '=' .. selected[opt[2]] or ''),
+					function()
+						if opt[3] then
+							local value = jobs.input(opt[3] .. ' (empty to clear): ', selected[opt[2]] or '')
+							if value ~= nil then
+								selected[opt[2]] = value ~= '' and value or nil
+							end
+						else
+							selected[opt[2]] = not selected[opt[2]]
 						end
-					else
-						selected[opt[2]] = not selected[opt[2]]
+						draw()
 					end
-					draw()
-				end)
+				)
 			end
 			if vim.tbl_contains({ 'Fetch', 'Push', 'Pull', 'Commit', 'Tag', 'Remote' }, family[2]) then
 				add('-T', (selected.terminal and '[x]' or '[ ]') .. ' Use interactive Git terminal', function()
@@ -395,7 +460,11 @@ function M.menu(v, family, parent)
 				end)
 			end
 			for _, a in ipairs(actions(family)) do
-				add(a[1], a[2], function()
+				local reason = unavailable(v.repo, family, a)
+				add(a[1], a[2] .. (reason and '  [' .. reason .. ']' or ''), function()
+					if reason then
+						return vim.notify(reason)
+					end
 					close()
 					jobs.prompt_scope(function()
 						M.run(v, a[2])
