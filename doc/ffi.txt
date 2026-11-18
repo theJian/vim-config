@@ -15,6 +15,7 @@ CONTENTS
     Build and try		|better-start-nvim-ffi-build|
     Branch API			|better-start-nvim-ffi-branch|
     Status API			|better-start-nvim-ffi-status|
+    Review snapshots and objects |better-start-nvim-ffi-review|
     Boundary and integration	|better-start-nvim-ffi-boundary|
     C ABI			|better-start-nvim-ffi-abi|
     Statusline integration	|better-start-nvim-ffi-statusline|
@@ -167,6 +168,37 @@ point to writable, aligned storage for one FfiGitCounts. All three regions must
 remain valid and non-overlapping throughout the call. A successful call writes
 both the NUL-terminated branch text and all counts. Null pointers are rejected;
 failed calls leave outputs unchanged. Discard both outputs on failure.
+
+==============================================================================
+REVIEW SNAPSHOTS AND OBJECTS                      *better-start-nvim-ffi-review*
+
+Better Git uses these versioned exports from src/review.rs and src/lib.rs.
+>c
+    intptr_t ffi_git_snapshot_v1(const char *dir, uint8_t *out, size_t cap);
+    intptr_t ffi_git_read_v1(const char *dir, const char *kind,
+                            const char *rev, const char *path, size_t offset,
+                            uint8_t *out, size_t cap);
+<
+A positive result is the required byte count. If it exceeds cap, allocate
+that many bytes and retry. A small buffer receives no partial data. A zero
+first byte indicates a lookup error followed by diagnostic bytes. Both calls
+return -1 for null pointers and -3 for a caught Rust panic. The caller owns
+all buffers. Input strings are NUL-terminated and output is length-delimited.
+
+require('ffi.git_snapshot')(dir, callback) discovers a worktree in a libuv
+worker. The callback receives a table with root, common, gitdir, branch, oid,
+upstream, divergence, bare, operation and entries. Each entry has layer,
+code, old and path. Unix paths retain their original bytes. The wire format
+contains nine NUL-terminated header fields followed by groups of four fields.
+
+require('ffi.git_read')(dir, kind, rev, path, offset, callback) reads a blob,
+commit or log page. The callback receives result bytes, or nil and a diagnostic.
+The worker strips the leading success byte and retries up to 64 MiB. For blob,
+use a revision or ":index" and a repository-relative path. The result preserves
+NULs and line endings. For commit, the NUL-terminated fields are object ID,
+author name, email, Unix timestamp, space-separated parents and message. Log
+returns up to 100 object-ID, author and subject triples starting at offset.
+Commit and log accept an empty path. See |better-start-nvim-git|.
 
 ==============================================================================
 STATUSLINE INTEGRATION			    *better-start-nvim-ffi-statusline*

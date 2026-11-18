@@ -120,7 +120,7 @@ pub unsafe extern "C" fn ffi_git_status(
 
 /// Writes a v1 status snapshot. A positive size larger than capacity requests
 /// a retry. Records are NUL-delimited byte strings. A lookup failure returns
-/// an "error" field followed by its diagnostic.
+/// a leading zero byte followed by its diagnostic.
 ///
 /// # Safety
 /// path must be a valid NUL-terminated string and out must be a distinct

@@ -134,6 +134,38 @@ local ok, err = xpcall(function()
 	assert(not pcall(ffi_git.branch, repo, false))
 	assert(not pcall(ffi_git.status, repo .. '\0ignored', function() end))
 	assert(not pcall(ffi_git.status, repo, false))
+	local sentinel = ffi.new('uint8_t[1]', 42)
+	local required = tonumber(lib.ffi_git_snapshot_v1(repo, sentinel, 1))
+	assert(required > 1 and sentinel[0] == 42)
+	local snapshot = ffi.new('uint8_t[?]', required)
+	assert(lib.ffi_git_snapshot_v1(repo, snapshot, required) == required)
+	assert(vim.split(ffi.string(snapshot, required), '\0', { plain = true })[1] == vim.uv.fs_realpath(repo))
+	assert(lib.ffi_git_read_v1(repo, 'commit', 'HEAD', '', 0, nil, 0) == -1)
+	local size = tonumber(lib.ffi_git_read_v1(repo, 'commit', 'missing-ref', '', 0, sentinel, 1))
+	assert(size > 1 and sentinel[0] == 42)
+	local bad = ffi.new('uint8_t[?]', size)
+	assert(lib.ffi_git_read_v1(repo, 'commit', 'missing-ref', '', 0, bad, size) == size and bad[0] == 0)
+	local name = 'line\nbreak-' .. (jit.os == 'Linux' and string.char(255) or 'bytes')
+	local bytes = ('abc\0\r\n'):rep(16000)
+	local fp = assert(io.open(repo .. '/' .. name, 'wb'))
+	assert(fp:write(bytes))
+	assert(fp:close())
+	git(repo, 'add', '--', name)
+	local read = require 'ffi.git_read'
+	assert(not pcall(read, repo, 'blob', ':index', name .. '\0suffix', 0, function() end))
+	completed = 0
+	for _ = 1, 4 do
+		read(repo, 'blob', ':index', name, 0, function(result, failure)
+			assert(result == bytes and not failure and not vim.in_fast_event(), failure)
+			completed = completed + 1
+		end)
+	end
+	assert(
+		vim.wait(5000, function()
+			return completed == 4
+		end),
+		'Concurrent resized reads timed out'
+	)
 	-- File counts cover the entire worktree, with staged/unstaged files counted once.
 	local changes = temp .. '/changes'
 	vim.fn.mkdir(changes, 'p')
