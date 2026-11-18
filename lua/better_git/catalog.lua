@@ -41,6 +41,8 @@ return {
 		{ 's', 'branch-spinoff', 'special' },
 		{ 'S', 'branch-spinout', 'special' },
 		{ 'C', 'branch-configure', 'submenu' },
+		{ 'B', 'checkout', 'special' },
+		{ 'N', 'branch-or-checkout', 'special' },
 		{ 'b', 'branch-checkout', 'write', 'switch $branch' },
 		{ 'c', 'branch-and-checkout', 'write', 'switch -c $name $revision' },
 		{ 'n', 'branch-create', 'write', 'branch $name $revision' },
@@ -168,6 +170,7 @@ return {
 	{
 		'F',
 		'Pull',
+		{ 'U', 'pull-into-upstream', 'special' },
 		{ 'e', 'pull-branch', 'editor', 'pull $remote $remoteBranch' },
 		{ 'u', 'pull-from-upstream', 'editor', 'pull' },
 		{ 'p', 'pull-from-pushremote', 'editor', 'pull $pushremote $currentbranch' },
@@ -245,6 +248,7 @@ return {
 	{
 		't',
 		'Tag',
+		{ 'r', 'tag-release', 'special' },
 		{ 't', 'tag-create', 'write', 'tag $name $revision' },
 		{ 'a', 'tag-annotate', 'editor', 'tag -a $name $revision' },
 		{ 's', 'tag-sign', 'editor', 'tag -s $name $revision' },

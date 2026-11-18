@@ -212,6 +212,18 @@ local function special(v, name)
 			base = 'HEAD'
 		end
 		return require('better_git.refs').open(v, base, counts)
+	elseif name == 'checkout' or name == 'branch-or-checkout' then
+		local rev = operand(v, 'revision', {})
+		if rev then
+			return require('better_git.branch').checkout(repo, check_arg(rev), name == 'branch-or-checkout', function()
+				local base = operand(v, 'base', {})
+				return base and check_arg(base)
+			end)
+		end
+	elseif name == 'tag-release' then
+		return require('better_git.branch').release(repo, settings(repo, M.families.Tag).terminal)
+	elseif name == 'pull-into-upstream' then
+		return require('better_git.branch').pull_upstream(repo, approve)
 	elseif name == 'worktree-open' or name == 'submodule-open' then
 		local dir
 		if name == 'worktree-open' then
