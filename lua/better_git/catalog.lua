@@ -365,6 +365,7 @@ return {
 		{ 'm', 'blame-echo', 'special' },
 		{ 'D', 'show-commit-removing-file', 'special' },
 		{ 'i', 'ignore', 'special' },
+		{ 'R', 'blame-removal', 'special' },
 		{ 'I', 'edit-ignore', 'special' },
 		{ 'l', 'file-history', 'log', '--follow -- $path' },
 		{ 'B', 'blame-reverse', 'special' },

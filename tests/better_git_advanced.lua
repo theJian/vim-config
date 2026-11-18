@@ -52,6 +52,9 @@ jobs.start(function()
 		assert(merged.rows[1].oid == tip and merged.rows[2].oid == base)
 		merged.back()
 		v.path, v.line = nil, nil
+		local removal = require('better_git.blame').open(repo, 'src/a', base .. '..' .. tip, true, 1, true)
+		assert(removal.rows[1].oid == tip, 'Expected attribution to the removing commit')
+		removal.back()
 		local bundle = root .. '/demo.bundle'
 		run('bundle-create', { bundle, 'main' })
 		run('bundle-verify', { bundle })

@@ -30,8 +30,11 @@ local function pathname(s)
 	return table.concat(out)
 end
 
-function M.open(repo, path, rev, reverse, position)
+function M.open(repo, path, rev, reverse, position, removal)
 	local args = { 'blame', '--line-porcelain' }
+	if removal then
+		table.insert(args, '--first-parent')
+	end
 	if reverse then
 		table.insert(args, '--reverse')
 	end
@@ -62,6 +65,31 @@ function M.open(repo, path, rev, reverse, position)
 			end
 		end
 	end
+	if removal then
+		local start, finish = rev:match '^(%x+)%.%.(%x+)$'
+		local child = {}
+		local parent = start
+		for _, record in
+			ipairs(
+				jobs.lines(
+					jobs.git(repo, { 'log', '--first-parent', '--reverse', '--format=%H%x00%an%x00%as', rev }).stdout
+				)
+			)
+		do
+			local id, author, date = record:match '^(%x+)%z(.-)%z(.*)$'
+			child[parent] = { oid = id, author = author, date = date }
+			parent = id
+		end
+		for _, record in ipairs(lines) do
+			local next_commit = child[record.oid]
+			if next_commit then
+				record.oid, record.author, record.date = next_commit.oid, next_commit.author, next_commit.date
+			else
+				assert(record.oid == finish, 'Choose a range on the same first-parent chain')
+				record.survived = true
+			end
+		end
+	end
 	local v = view.open(repo, 'Blame')
 	v.path, v.rev = path, rev
 	local details = true
@@ -71,7 +99,13 @@ function M.open(repo, path, rev, reverse, position)
 			local label = details and ('%-12s %s  '):format(jobs.display(r.author or ''), r.date or '') or ''
 			table.insert(
 				rows,
-				{ text = r.oid:sub(1, 10) .. '  ' .. label .. jobs.display(r.source), oid = r.oid, id = r.final }
+				{
+					text = (r.survived and 'survives   ' or r.oid:sub(1, 10)) .. '  ' .. label .. jobs.display(
+						r.source
+					),
+					oid = r.oid,
+					id = r.final,
+				}
 			)
 		end
 		view.render(v, rows)

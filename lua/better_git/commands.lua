@@ -528,7 +528,10 @@ local function special(v, name)
 				require('better_git.revision').blob(repo, check_arg(rev), path, place)
 			end
 		else
-			assert(name == 'blame' or name == 'blame-reverse', 'Unsupported action: ' .. name)
+			assert(
+				name == 'blame' or name == 'blame-reverse' or name == 'blame-removal',
+				'Unsupported action: ' .. name
+			)
 			local rev = v.rev ~= ':index' and v.rev or nil
 			local reverse = name == 'blame-reverse'
 			if reverse then
@@ -562,6 +565,28 @@ local function unavailable(repo, family, a)
 			'File',
 		}, family[2])
 	then
+			if name == 'blame-removal' then
+				assert(rev and v.title == 'Blob', 'Visit a committed blob first')
+				local finish = operand(v, 'base', {})
+				if not finish then
+					return
+				end
+				local function resolve(target)
+					return vim.trim(
+						jobs.git(repo, { 'rev-parse', '--verify', '--end-of-options', target .. '^{commit}' }).stdout
+					)
+				end
+				local start, last = resolve(rev), resolve(finish)
+				jobs.git(repo, { 'merge-base', '--is-ancestor', start, last })
+				return require('better_git.blame').open(
+					repo,
+					path,
+					start .. '..' .. last,
+					true,
+					api.nvim_win_get_cursor(0)[1],
+					true
+				)
+			end
 		return 'requires a working tree'
 	end
 	local continuation = a[2]:match '%-continue$'
