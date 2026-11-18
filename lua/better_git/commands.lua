@@ -20,8 +20,10 @@ end
 for _, f in ipairs(catalog) do
 	M.families[f[2]] = f
 	for _, a in ipairs(actions(f)) do
-		assert(not M.actions[a[2]], a[2])
-		M.actions[a[2]] = { family = f, action = a }
+		if a[3] ~= 'link' then
+			assert(not M.actions[a[2]], a[2])
+			M.actions[a[2]] = { family = f, action = a }
+		end
 	end
 end
 
@@ -978,6 +980,21 @@ function M.run(v, name)
 	end
 end
 
+-- During a stopped operation the familiar prefix keys act on that sequence.
+local stopped_keys = {
+	Merge = { ['merge-continue'] = 'm', ['merge-abort'] = 'a' },
+	Rebase = { ['rebase-continue'] = 'r', ['rebase-skip'] = 's', ['rebase-edit-todo'] = 'e', ['rebase-abort'] = 'a' },
+	['Cherry-pick'] = { ['cherry-pick-continue'] = 'A', ['cherry-pick-skip'] = 's', ['cherry-pick-abort'] = 'a' },
+	Revert = { ['revert-continue'] = 'V', ['revert-skip'] = 's', ['revert-abort'] = 'a' },
+}
+local operation_families = {
+	CherryPick = 'Cherry-pick',
+	CherryPickSequence = 'Cherry-pick',
+	Revert = 'Revert',
+	RevertSequence = 'Revert',
+	Merge = 'Merge',
+}
+
 local columns = {
 	{ 'Inspect', 'Diff', 'Compare', 'Log', 'References', 'Bisect', 'File' },
 	{ 'Change', 'Commit', 'Selection', 'Branch', 'Merge', 'Rebase', 'Cherry-pick', 'Revert', 'Reset', 'Stash' },
@@ -1062,9 +1079,16 @@ function M.menu(v, family, parent, subset)
 					return vim.list_contains(names.submenus[subset], a[2])
 				end, visible)
 			end
+			local state = v.repo.operation or ''
+			local stopped = (state:match 'Rebase' and 'Rebase' or operation_families[state]) == family[2]
+				and stopped_keys[family[2]]
 			for _, a in ipairs(visible) do
+				local key = a[1]
+				if stopped then
+					key = stopped[a[2]] or (vim.list_contains(vim.tbl_values(stopped), key) and '' or key)
+				end
 				local reason = unavailable(v.repo, family, a)
-				add(a[1], a[2] .. (reason and '  [' .. reason .. ']' or ''), function()
+				add(key, a[2] .. (reason and '  [' .. reason .. ']' or ''), function()
 					if reason then
 						return vim.notify(reason)
 					end

@@ -67,8 +67,11 @@ local names = {}
 for _, f in ipairs(require 'better_git.catalog') do
 	local used = {}
 	for _, a in ipairs(vim.list_slice(f, 3)) do
-		assert(not names[a[2]] and not used[a[1]], 'duplicate action/key: ' .. a[2])
-		names[a[2]], used[a[1]] = true, true
+		assert((not names[a[2]] or a[3] == 'link') and not used[a[1]], 'duplicate action/key: ' .. a[2])
+		if a[3] ~= 'link' then
+			names[a[2]] = true
+		end
+		used[a[1]] = true
 	end
 end
 git('branch', 'reference-test')

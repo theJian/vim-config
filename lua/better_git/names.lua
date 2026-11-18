@@ -41,7 +41,6 @@ M.alias = {
 	['blame-addition'] = 'blame',
 	['blame-additions'] = 'blame',
 	['find-file'] = 'file-visit-revision',
-	['log-all-branches'] = 'log-branches',
 	['reflog-other'] = 'reflog',
 	['cherry'] = 'cherries',
 	['run'] = 'git-command',
