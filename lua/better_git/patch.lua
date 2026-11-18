@@ -1,0 +1,93 @@
+local jobs = require 'better_git.jobs'
+local M = {}
+
+function M.paths(entry)
+	if entry.code == 'R' then return { entry.old, entry.path } end
+	return { entry.path }
+end
+
+function M.read(repo, entry)
+	local args = { 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--full-index', '--no-indent-heuristic',
+		'--src-prefix=a/', '--dst-prefix=b/', '--unified=3' }
+	if entry.layer == 'Staged' then table.insert(args, '--cached') end
+	table.insert(args, '--')
+	vim.list_extend(args, M.paths(entry))
+	return jobs.git(repo, args).stdout
+end
+
+function M.parse(raw)
+	local header, hunks = {}, {}
+	local hunk
+	for _, line in ipairs(jobs.lines(raw)) do
+		local old, new = line:match('^@@ %-(%d+),?%d* %+(%d+),?%d* @@')
+		if old then
+			hunk = { title = line, old = tonumber(old), new = tonumber(new), lines = {} }
+			table.insert(hunks, hunk)
+		elseif hunk then
+			table.insert(hunk.lines, line)
+		else
+			table.insert(header, line)
+		end
+	end
+	return header, hunks
+end
+
+-- A forward patch keeps skipped removals as context. A reverse patch keeps
+-- skipped additions as context because its preimage is the new side.
+function M.select(raw, index, first, last, reverse)
+	local header, hunks = M.parse(raw)
+	local hunk = assert(hunks[index], 'Hunk no longer present')
+	for _, line in ipairs(header) do
+		if line:match('^old mode') or line:match('^new mode') or line:match('^rename ')
+			or line:match('^copy ') then error('Use a file action for mode changes and renames', 0) end
+	end
+	if first and (raw:find('\nnew file mode ', 1, true) or raw:find('\ndeleted file mode ', 1, true)) then
+		error('Select the whole file for a creation or deletion', 0)
+	end
+	local body, changed, old_count, new_count = {}, 0, 0, 0
+	local included = false
+	for i, line in ipairs(hunk.lines) do
+		local mark = line:sub(1, 1)
+		if mark == '\\' then
+			if included then table.insert(body, line) end
+		else
+			assert(mark == '+' or mark == '-' or mark == ' ', 'Unsupported patch')
+			local selected = not first or (i >= first and i <= last)
+			included = true
+			if mark ~= ' ' then
+				if selected then changed = changed + 1
+				elseif (reverse and mark == '+') or (not reverse and mark == '-') then
+					mark, line = ' ', ' ' .. line:sub(2)
+				else included = false end
+			end
+			if included then
+				table.insert(body, line)
+				if mark ~= '+' then old_count = old_count + 1 end
+				if mark ~= '-' then new_count = new_count + 1 end
+			end
+		end
+	end
+	assert(changed > 0, 'Select at least one changed line')
+	local old_start, new_start = hunk.old, hunk.new
+	-- This patch contains one hunk. Earlier hunks remain in the preimage.
+	if old_count > 0 and new_count > 0 then
+		if reverse then old_start = new_start else new_start = old_start end
+	end
+	table.insert(header, ('@@ -%d,%d +%d,%d @@'):format(old_start, old_count, new_start, new_count))
+	vim.list_extend(header, body)
+	return table.concat(header, '\n') .. '\n'
+end
+
+function M.apply(repo, entry, raw, index, first, last, action)
+	assert(M.read(repo, entry) == raw, 'The diff changed. Refresh and select again.')
+	local reverse = action ~= 'stage'
+	local patch = M.select(raw, index, first, last, reverse)
+	local args = { 'apply', '--whitespace=nowarn' }
+	if reverse then table.insert(args, '--reverse') end
+	if action == 'stage' or action == 'unstage' then table.insert(args, '--cached') end
+	if action == 'discard' and entry.layer == 'Staged' then table.insert(args, '--index') end
+	jobs.git(repo, args, { write = true, stdin = patch })
+end
+
+return M
+
