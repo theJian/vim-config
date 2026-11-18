@@ -167,7 +167,7 @@ function M.setup(opts)
 			if line:match 'BetterGit%s+status%s+' then
 				return vim.fn.getcompletion(lead, 'dir')
 			end
-			local names = line:match 'BetterGit%s+do%s+' and vim.tbl_keys(require('better_git.commands').actions)
+			local names = line:match 'BetterGit%s+do%s+' and require('better_git.commands').names()
 				or { 'status', 'dispatch', 'file', 'do', 'repositories', 'init', 'clone' }
 			return vim.tbl_filter(function(name)
 				return vim.startswith(name, lead)

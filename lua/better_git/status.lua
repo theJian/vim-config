@@ -560,6 +560,20 @@ function M.open(repo, placement, layer)
 	bind('gr', function()
 		M.refresh(v)
 	end)
+	bind('Y', function()
+		local row = view.row(v)
+		if not row or not row.entry then
+			return
+		end
+		local e = row.entry
+		if revision(e) then
+			vim.fn.setreg('"', jobs.git(v.repo, { 'show', '--format=', '--binary', e.old }).stdout)
+		else
+			local raw = patch.read(v.repo, e)
+			local data = row.hunk and patch.select(raw, row.hunk, nil, nil, e.layer == 'Staged') or raw
+			vim.fn.setreg('"', data)
+		end
+	end)
 	bind('yy', function()
 		local row = view.row(v)
 		if row and row.entry then

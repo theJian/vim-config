@@ -4,6 +4,10 @@ local M = { buffers = {} }
 local ns = api.nvim_create_namespace 'better_git'
 
 function M.bind(view, key, fn, modes)
+	if modes == nil or modes == 'n' then
+		view.normal = view.normal or {}
+		view.normal[key] = fn
+	end
 	vim.keymap.set(modes or 'n', key, function()
 		jobs.start(fn)
 	end, { buffer = view.buf, silent = true, nowait = true })

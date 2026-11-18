@@ -377,7 +377,93 @@ local function unavailable(repo, family, a)
 	end
 end
 
+local names = require 'better_git.names'
+
+function M.names()
+	local all = {}
+	for name in pairs(M.actions) do
+		all[name] = true
+	end
+	for _, group in ipairs { names.alias, names.families } do
+		for name in pairs(group) do
+			all[name] = true
+		end
+	end
+	for _, bindings in pairs(names.bindings) do
+		for name in pairs(bindings) do
+			all[name] = true
+		end
+	end
+	for _, name in ipairs {
+		'status',
+		'dispatch',
+		'refresh-all',
+		'mode-bury-buffer',
+		'show-commit',
+		'switch-to-repository-buffer',
+		'parent-status',
+	} do
+		all[name] = true
+	end
+	local result = vim.tbl_keys(all)
+	table.sort(result)
+	return result
+end
+
 function M.run(v, name)
+	name = names.alias[name] or name
+	if name == 'status' then
+		return require('better_git').open(v.repo.root)
+	end
+	if name == 'parent-status' then
+		local parent = vim.trim(jobs.git(v.repo, { 'rev-parse', '--show-superproject-working-tree' }).stdout)
+		assert(parent ~= '', 'No parent repository')
+		return require('better_git').open(parent)
+	end
+	if name == 'refresh-all' then
+		for _, buf in pairs(views.buffers) do
+			if buf.status and #vim.fn.win_findbuf(buf.buf) > 0 then
+				status.refresh(buf)
+			end
+		end
+		return
+	end
+	if name == 'dispatch' then
+		return M.menu(v)
+	end
+	if name == 'mode-bury-buffer' then
+		return assert(v.back, 'Open a Better Git view')()
+	end
+	if name == 'switch-to-repository-buffer' then
+		local items = {}
+		for _, buf in pairs(views.buffers) do
+			if buf.repo.root == v.repo.root then
+				table.insert(items, buf)
+			end
+		end
+		local chosen = jobs.choose('Repository buffer', items, function(buf)
+			return buf.title .. ' [' .. buf.buf .. ']'
+		end)
+		if chosen then
+			api.nvim_win_set_buf(0, chosen.buf)
+		end
+		return
+	end
+	if name == 'show-commit' then
+		local rev = operand(v, 'revision', {})
+		if rev then
+			require('better_git.revision').open(v.repo, check_arg(rev))
+		end
+		return
+	end
+	if names.families[name] and not M.actions[name] then
+		return M.menu(v, M.families[names.families[name]])
+	end
+	for title, bindings in pairs(names.bindings) do
+		if bindings[name] and (v.title == title or v.status and title == 'Status') then
+			return assert(v.normal[bindings[name]], 'Unavailable in this view')()
+		end
+	end
 	local entry = assert(M.actions[name], 'Unknown Better Git action: ' .. name)
 	local a, f = entry.action, entry.family
 	if a[3] == 'selection' then
