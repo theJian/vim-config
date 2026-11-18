@@ -466,6 +466,13 @@ function M.run(v, name)
 	end
 end
 
+local columns = {
+	{ 'Inspect', 'Diff', 'Log', 'References', 'Bisect', 'File' },
+	{ 'Change', 'Commit', 'Selection', 'Branch', 'Merge', 'Rebase', 'Cherry-pick', 'Revert', 'Reset', 'Stash' },
+	{ 'Transfer', 'Fetch', 'Pull', 'Push', 'Remote', 'Patches', 'Bundle' },
+	{ 'More', 'Tag', 'Notes', 'Worktree', 'Submodule', 'Subtree', 'Sparse', 'WIP', 'Process' },
+}
+
 function M.menu(v, family, parent)
 	if family and family[2] == 'Subtree' and subtree == nil then
 		local path = jobs.git(v.repo, { '--exec-path' }).stdout
@@ -479,6 +486,7 @@ function M.menu(v, family, parent)
 	vim.bo[buf].buftype, vim.bo[buf].bufhidden, vim.bo[buf].swapfile = 'nofile', 'wipe', false
 	vim.bo[buf].filetype = 'bettergitmenu'
 	local rows, handlers = {}, {}
+	local cell_width
 	local function close()
 		if api.nvim_win_is_valid(win) then
 			api.nvim_win_close(win, true)
@@ -497,7 +505,17 @@ function M.menu(v, family, parent)
 		end
 	end
 	local function draw()
-		rows, handlers = { (' %s   %s'):format(family and family[2] or 'Actions', jobs.display(v.repo.root)), '' }, {}
+		rows, handlers =
+			{
+				(' %s   %s   %s'):format(
+					family and family[2] or 'Actions',
+					jobs.display(v.repo.branch),
+					jobs.display(v.repo.root)
+				),
+				'',
+			},
+			{}
+		cell_width = nil
 		if family then
 			local selected = settings(v.repo, family)
 			for _, opt in ipairs(family.options or {}) do
@@ -545,6 +563,36 @@ function M.menu(v, family, parent)
 					end)
 				end)
 			end
+		elseif api.nvim_win_get_width(win) >= 72 then
+			cell_width = math.floor(api.nvim_win_get_width(win) / 4)
+			local cells = {}
+			for col, group in ipairs(columns) do
+				for row, name in ipairs(group) do
+					cells[row] = cells[row] or {}
+					local f = M.families[name]
+					local label = row == 1 and name or ((f[1] ~= '' and f[1] .. ' ' or '  ') .. name)
+					cells[row][col] = (' %-' .. (cell_width - 1) .. 's'):format(label)
+					if f then
+						local fn = function()
+							close()
+							M.menu(v, f, true)
+						end
+						handlers[row + 2] = handlers[row + 2] or {}
+						handlers[row + 2][col] = fn
+						if f[1] ~= '' then
+							vim.keymap.set('n', f[1], function()
+								jobs.start(fn)
+							end, { buffer = buf })
+						end
+					end
+				end
+			end
+			for _, line in ipairs(cells) do
+				for i = 1, 4 do
+					line[i] = line[i] or string.rep(' ', cell_width)
+				end
+				table.insert(rows, (table.concat(line):gsub('%s+$', '')))
+			end
 		else
 			for _, f in ipairs(catalog) do
 				add(f[1], f[2], function()
@@ -558,9 +606,33 @@ function M.menu(v, family, parent)
 		vim.bo[buf].modifiable = false
 	end
 	draw()
-	api.nvim_win_set_cursor(win, { 3, 0 })
+	api.nvim_win_set_cursor(win, { cell_width and 4 or 3, 0 })
+	api.nvim_create_autocmd('WinResized', {
+		buffer = buf,
+		callback = function()
+			if api.nvim_win_is_valid(win) then
+				draw()
+			end
+		end,
+	})
+	for key, step in pairs { ['<Right>'] = 1, ['<Left>'] = -1 } do
+		vim.keymap.set('n', key, function()
+			if cell_width then
+				local cursor = api.nvim_win_get_cursor(win)
+				local col = math.floor(cursor[2] / cell_width) + step
+				if col >= 0 and col < 4 then
+					api.nvim_win_set_cursor(win, { cursor[1], col * cell_width })
+				end
+			end
+		end, { buffer = buf })
+	end
+	vim.wo[win].winbar = '<CR> choose   <Esc> back   q close'
 	vim.keymap.set('n', '<CR>', function()
-		local fn = handlers[api.nvim_win_get_cursor(win)[1]]
+		local cursor = api.nvim_win_get_cursor(win)
+		local fn = handlers[cursor[1]]
+		if type(fn) == 'table' then
+			fn = fn[math.floor(cursor[2] / cell_width) + 1]
+		end
 		if fn then
 			jobs.start(fn)
 		end
