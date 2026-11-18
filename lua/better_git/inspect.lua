@@ -406,7 +406,46 @@ function M.process(repo)
 	refresh()
 end
 
-function M.conflict(repo, path)
+function M.conflict(repo, path, rebuild)
+	if rebuild then
+		local name = repo.root .. '/' .. path
+		local stat = vim.uv.fs_lstat(name)
+		assert(stat and stat.type == 'file', 'Choose a regular conflicted file')
+		local before = jobs.git(repo, { 'ls-files', '-u', '-z', '--', path }).stdout
+		assert(
+			before:find(' 2\t', 1, true) and before:find(' 3\t', 1, true),
+			'Choose a conflict with both sides present'
+		)
+		local backup = name .. '.ORIG'
+		if
+			jobs.choose(
+					'Back up '
+						.. jobs.display(name)
+						.. ' to '
+						.. jobs.display(backup)
+						.. ' and rebuild conflict markers?',
+					{ 'Cancel', 'Rebuild' }
+				)
+				~= 'Rebuild'
+			or not require('better_git.status').saved(repo, { path })
+		then
+			return
+		end
+		jobs.transaction(repo, function()
+			assert(jobs.git(repo, { 'ls-files', '-u', '-z', '--', path }).stdout == before, 'Conflict stages changed')
+			local current = vim.uv.fs_lstat(name)
+			assert(
+				current
+					and current.type == 'file'
+					and current.ino == stat.ino
+					and current.size == stat.size
+					and vim.deep_equal(current.mtime, stat.mtime),
+				'File changed during confirmation'
+			)
+			assert(vim.uv.fs_copyfile(name, backup, { excl = true }))
+			jobs.git(repo, { 'checkout', '--conflict=diff3', '--', path }, { write = true })
+		end)
+	end
 	local sides = {}
 	local labels = repo.operation:match 'Rebase' and { 'Base', 'Onto', 'Replayed commit' }
 		or { 'Base', 'Ours', 'Theirs' }

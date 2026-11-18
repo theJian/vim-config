@@ -466,7 +466,7 @@ local function special(v, name)
 			local action = name:match 'trace%-definition$' and 'trace' or 'edit'
 			return require('better_git.line')[action](v, path, line, rev)
 		end
-		if name == 'diff-side-by-side' or name:match '^ediff%-' then
+		if name == 'diff-side-by-side' or name == 'git-mergetool' or name:match '^ediff%-' then
 			local row = v.buf == api.nvim_get_current_buf() and views.row(v)
 			local entry = row and (row.entry or row.file)
 			if name == 'ediff-dwim' then
@@ -474,11 +474,21 @@ local function special(v, name)
 					or v.rev and v.rev ~= ':index' and 'ediff-show-commit'
 					or 'ediff-stage'
 			end
-			if name == 'ediff-resolve-rest' then
+			if name == 'ediff-resolve-rest' or name == 'ediff-resolve-all' or name == 'git-mergetool' then
 				local current = assert(status.discover(repo.root))
 				for _, e in ipairs(current.entries) do
 					if e.path == path and e.layer == 'Conflicts' then
-						return inspect.conflict(current, path)
+						if name == 'git-mergetool' then
+							if status.saved(current, { path }) then
+								return jobs.git(
+									current,
+									{ 'mergetool', '--gui', '--', path },
+									{ write = true, terminal = true }
+								)
+							end
+							return
+						end
+						return inspect.conflict(current, path, name == 'ediff-resolve-all')
 					end
 				end
 				error('Choose a conflicted file', 0)

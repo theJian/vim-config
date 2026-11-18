@@ -77,7 +77,10 @@ jobs.start(function()
 		assert(not result, 'Expected a conflict')
 		repo = assert(status.discover(dir))
 		assert(repo.operation:find 'Rebase' and repo.entries[1].layer == 'Conflicts')
-		require('better_git.inspect').conflict(repo, 'tracked')
+		local original = vim.fn.readfile(dir .. '/tracked', 'b')
+		choices = { 'Rebuild' }
+		require('better_git.inspect').conflict(repo, 'tracked', true)
+		assert(vim.deep_equal(vim.fn.readfile(dir .. '/tracked.ORIG', 'b'), original))
 		assert(vim.wo.diff and vim.fn.exists ':BetterGitResolve' == 2)
 		vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'resolved' })
 		choices = { 'Stage result' }

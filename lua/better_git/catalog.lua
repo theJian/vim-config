@@ -226,6 +226,8 @@ return {
 		{ 'c', 'ediff-show-commit', 'special' },
 		{ 'z', 'ediff-show-stash', 'special' },
 		{ 'm', 'ediff-resolve-rest', 'special' },
+		{ 'M', 'ediff-resolve-all', 'special' },
+		{ 't', 'git-mergetool', 'special' },
 	},
 	{
 		'l',
