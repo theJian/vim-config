@@ -417,6 +417,11 @@ function M.names()
 	for _, name in ipairs(require('better_git.compose').names) do
 		all[name] = true
 	end
+	for _, mod in ipairs { 'diff', 'inspect' } do
+		for _, name in ipairs(require('better_git.' .. mod).names or {}) do
+			all[name] = true
+		end
+	end
 	local result = vim.tbl_keys(all)
 	table.sort(result)
 	return result
@@ -427,6 +432,15 @@ function M.run(v, name)
 		return v.editor(name)
 	end
 	name = names.alias[name] or name
+	if v.log and vim.list_contains(inspect.names, name) then
+		return v.log(name)
+	end
+	if vim.list_contains(require('better_git.diff').names, name) then
+		if not v.diff then
+			v = require('better_git.diff').open(v.repo, v.layer == 'Staged' and { 'diff', '--cached' } or { 'diff' })
+		end
+		return v.diff(name)
+	end
 	if name == 'init' or name == 'clone' or name:match '^clone%-' then
 		return require('better_git').create(name ~= 'init', name:match '^clone%-(.+)$')
 	end
@@ -554,6 +568,9 @@ function M.run(v, name)
 			local repo, err = status.discover(v.repo.root)
 			assert(repo, err)
 			return status.open(repo, nil, name == 'diff-staged' and 'Staged' or 'Unstaged')
+		end
+		if args[1] == 'diff' then
+			return require('better_git.diff').open(v.repo, args)
 		end
 		return views.text(v.repo, name, jobs.git(v.repo, args).stdout)
 	end

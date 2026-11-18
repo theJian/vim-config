@@ -2,13 +2,46 @@ local api = vim.api
 local jobs = require 'better_git.jobs'
 local view = require 'better_git.view'
 local M = {}
+M.names = {
+	'log-refresh',
+	'log-double-commit-limit',
+	'log-half-commit-limit',
+	'log-toggle-commit-limit',
+	'log-move-to-parent',
+	'log-move-to-revision',
+	'toggle-margin',
+	'toggle-margin-details',
+	'cycle-margin-style',
+	'margin-settings',
+	'log-set-default-arguments',
+	'log-save-default-arguments',
+	'log-select-pick',
+	'log-select-quit',
+	'log-bury-buffer',
+}
+local log_defaults = {}
 
 function M.log(repo, argv)
 	local v = view.open(repo, 'Log')
 	local rows, offset = {}, 0
-	local limit = require('better_git.config').page_size
+	local defaults = log_defaults[repo.root] or require('better_git.config').options(repo.root, 'Log view')
+	local limit = defaults.limit or require('better_git.config').page_size
+	local margin = defaults.margin ~= false
+	local style = defaults.style or 'author'
+	local page_start = 1
+	local function redraw(has_more)
+		local visible = vim.list_slice(rows)
+		for _, r in ipairs(visible) do
+			r.text = jobs.display(r.label .. (margin and '    ' .. (style == 'author' and r.author or r.date) or ''))
+		end
+		if has_more then
+			table.insert(visible, { text = 'Load ' .. limit .. ' more commits', more = true, hl = 'Title' })
+		end
+		view.render(v, visible)
+	end
 	local function more()
 		local count
+		page_start = #rows + 1
 		if not argv or #argv == 0 then
 			local fields = vim.split(
 				require('better_git.revision').read(repo, 'log', repo.oid, '', offset),
@@ -18,11 +51,10 @@ function M.log(repo, argv)
 			count = math.min(limit, (#fields - 1) / 3)
 			for i = 1, count * 3, 3 do
 				local oid, author, subject = fields[i], fields[i + 1], fields[i + 2]
-				table.insert(rows, {
-					text = jobs.display(oid:sub(1, 10) .. '  ' .. subject .. '  (' .. author .. ')'),
-					oid = oid,
-					id = oid,
-				})
+				table.insert(
+					rows,
+					{ label = oid:sub(1, 10) .. '  ' .. subject, author = author, date = '', oid = oid, id = oid }
+				)
 			end
 		else
 			local args = { 'log', '--decorate=short', '--format=%H%x00%h %d %s', '-n' .. limit, '--skip=' .. offset }
@@ -32,16 +64,34 @@ function M.log(repo, argv)
 			for _, line in ipairs(lines) do
 				local oid, label = line:match '^(%x+)%z(.*)$'
 				if oid then
-					table.insert(rows, { text = jobs.display(label), id = oid, oid = oid })
+					table.insert(rows, { label = label, author = '', date = '', id = oid, oid = oid })
 				end
 			end
 		end
 		offset = offset + count
-		local visible = vim.list_slice(rows)
-		if count == limit then
-			table.insert(visible, { text = 'Load ' .. limit .. ' more commits', more = true, hl = 'Title' })
+		if count > 0 then
+			local args = { 'log', '--no-walk=unsorted', '--format=%H%x00%an%x00%as%x00%D' }
+			for i = page_start, #rows do
+				table.insert(args, rows[i].oid)
+			end
+			local meta = jobs.lines(jobs.git(repo, args).stdout)
+			local by_id = {}
+			for _, line in ipairs(meta) do
+				local f = vim.split(line, '\0', { plain = true })
+				by_id[f[1]] = f
+			end
+			for i = page_start, #rows do
+				local r = rows[i]
+				local f = by_id[r.oid]
+				if f then
+					r.author, r.date = f[2], f[3]
+					if (not argv or #argv == 0) and f[4] ~= '' then
+						r.label = r.label .. ' (' .. f[4] .. ')'
+					end
+				end
+			end
 		end
-		view.render(v, visible)
+		redraw(count == limit)
 	end
 	for k, p in pairs { ['<CR>'] = false, o = 'split', O = 'tab' } do
 		view.bind(v, k, function()
@@ -60,6 +110,81 @@ function M.log(repo, argv)
 		if r and r.oid then
 			vim.fn.setreg('"', r.oid)
 		end
+	end)
+	v.log = function(name)
+		local has_more = v.rows[#v.rows] and v.rows[#v.rows].more
+		if name == 'log-bury-buffer' or name == 'log-select-quit' then
+			return v.back()
+		elseif name == 'log-select-pick' then
+			local r = view.row(v)
+			if r and r.oid then
+				vim.fn.setreg('"', r.oid)
+				return v.back()
+			end
+		elseif name == 'log-move-to-parent' or name == 'log-move-to-revision' then
+			local r = view.row(v)
+			local oid
+			if name == 'log-move-to-parent' then
+				assert(r and r.oid, 'Select a commit')
+				oid = vim.trim(jobs.git(repo, { 'rev-parse', r.oid .. '^' }).stdout)
+			else
+				local rev = jobs.input 'Revision: '
+				if not rev then
+					return
+				end
+				oid =
+					vim.trim(jobs.git(repo, { 'rev-parse', '--verify', '--end-of-options', rev .. '^{commit}' }).stdout)
+			end
+			while true do
+				for i, item in ipairs(rows) do
+					if item.oid == oid then
+						api.nvim_win_set_cursor(0, { i, 0 })
+						return
+					end
+				end
+				if not (v.rows[#v.rows] and v.rows[#v.rows].more) then
+					error('Revision outside this log', 0)
+				end
+				more()
+			end
+		elseif name == 'toggle-margin' or name == 'toggle-margin-details' then
+			margin = not margin
+			return redraw(has_more)
+		elseif name == 'cycle-margin-style' then
+			style = style == 'date' and 'author' or 'date'
+			return redraw(has_more)
+		elseif name == 'margin-settings' then
+			local chosen = jobs.choose('Log margin', { 'Hidden', 'Author', 'Date' })
+			if chosen then
+				margin = chosen ~= 'Hidden'
+				style = chosen:lower()
+				redraw(has_more)
+			end
+			return
+		elseif name == 'log-save-default-arguments' or name == 'log-set-default-arguments' then
+			log_defaults[repo.root] = { limit = limit, margin = margin, style = style }
+			if name == 'log-save-default-arguments' then
+				require('better_git.config').persist(repo.root, 'Log view', log_defaults[repo.root])
+			end
+			return
+		elseif name == 'log-double-commit-limit' then
+			limit = math.min(100, limit * 2)
+		elseif name == 'log-half-commit-limit' then
+			limit = math.max(1, math.floor(limit / 2))
+		elseif name == 'log-toggle-commit-limit' then
+			limit = limit == 100 and 25 or 100
+		end
+		offset, rows = 0, {}
+		if not argv or #argv == 0 then
+			repo.oid = vim.trim(jobs.git(repo, { 'rev-parse', 'HEAD' }).stdout)
+		end
+		more()
+	end
+	view.bind(v, 'gr', function()
+		v.log 'log-refresh'
+	end)
+	view.bind(v, 'm', function()
+		v.log 'toggle-margin'
 	end)
 	more()
 end
@@ -89,19 +214,16 @@ function M.worktrees(repo)
 	for _, field in ipairs(fields) do
 		if field == '' then
 			if item.worktree then
-				table.insert(
-					rows,
-					{
-						text = jobs.display(
-							item.worktree
-								.. '  '
-								.. (item.branch or item.HEAD or 'bare')
-								.. (item.locked and '  [locked]' or '')
-						),
-						id = item.worktree,
-						path = item.worktree,
-					}
-				)
+				table.insert(rows, {
+					text = jobs.display(
+						item.worktree
+							.. '  '
+							.. (item.branch or item.HEAD or 'bare')
+							.. (item.locked and '  [locked]' or '')
+					),
+					id = item.worktree,
+					path = item.worktree,
+				})
 			end
 			item = {}
 		else
@@ -144,7 +266,11 @@ function M.modules(repo)
 			end
 			table.insert(
 				rows,
-				{ text = jobs.display(path .. '  ' .. oid:sub(1, 10) .. '  ' .. label), path = root, initialized = initialized }
+				{
+					text = jobs.display(path .. '  ' .. oid:sub(1, 10) .. '  ' .. label),
+					path = root,
+					initialized = initialized,
+				}
 			)
 		end
 	end
