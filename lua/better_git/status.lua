@@ -152,13 +152,14 @@ function M.refresh(v)
 	if v.generation ~= generation or not api.nvim_buf_is_valid(v.buf) then
 		return
 	end
-	v.repo, v.error, v.diffs = repo, nil, {}
+	local next_view = { repo = repo, generation = generation, diffs = {} }
 	for _, e in ipairs(repo.entries) do
-		if v.open[id(e)] then
-			load_diff(v, e, generation)
+		if v.open[id(e)] and not v.fold[e.layer] then
+			load_diff(next_view, e, generation)
 		end
 	end
 	if v.generation == generation then
+		v.repo, v.error, v.diffs = repo, nil, next_view.diffs
 		render(v)
 	end
 end
@@ -167,7 +168,16 @@ local function toggle(v, row)
 	if not row then
 		return
 	end
-	if row.layer or row.hunk then
+	if row.layer then
+		v.fold[row.layer] = not v.fold[row.layer]
+		if not v.fold[row.layer] then
+			for _, e in ipairs(entries(v.repo, row.layer)) do
+				if v.open[id(e)] and not v.diffs[id(e)] then
+					load_diff(v, e, v.generation)
+				end
+			end
+		end
+	elseif row.hunk then
 		local key = row.layer or id(row.entry) .. '\0' .. v.diffs[id(row.entry)].hunks[row.hunk].title
 		v.fold[key] = not v.fold[key]
 	elseif row.entry and (row.entry.layer == 'Staged' or row.entry.layer == 'Unstaged') then
@@ -208,7 +218,25 @@ function M.saved(repo, paths)
 	return true
 end
 
-local function mutate(v, action, first, last)
+-- Freeze file identity and timestamps before a destructive prompt. A changed
+-- file, swapped symlink or replaced index invalidates that choice.
+local function stamp(path)
+	local st = vim.uv.fs_lstat(path)
+	if not st then
+		return false
+	end
+	return { st.ino, st.mode, st.size, st.mtime.sec, st.mtime.nsec, st.ctime.sec, st.ctime.nsec }
+end
+
+local function fingerprint(repo, paths)
+	local state = { index = stamp(repo.gitdir .. '/index') }
+	for _, path in ipairs(paths) do
+		state[path] = stamp(repo.root .. '/' .. path)
+	end
+	return state
+end
+
+local function mutate(v, action, first, last, visual)
 	assert(not v.error, 'Refresh stale status before editing')
 	local row = v.rows[first]
 	if not row or not (row.entry or row.layer) then
@@ -235,7 +263,7 @@ local function mutate(v, action, first, last)
 		then
 			return
 		end
-		local partial = first ~= last or v.visual
+		local partial = first ~= last or visual
 		if partial then
 			assert(row.n and endrow.n, 'Select changed lines inside one hunk')
 		end
@@ -262,6 +290,7 @@ local function mutate(v, action, first, last)
 	if not M.saved(repo, paths) then
 		return
 	end
+	local before = fingerprint(repo, paths)
 	if action == 'discard' or row.layer then
 		if
 			not confirm(
@@ -277,12 +306,20 @@ local function mutate(v, action, first, last)
 			return
 		end
 	end
+	assert(
+		vim.deep_equal(before, fingerprint(repo, paths)),
+		'Files changed during confirmation. Refresh and select again.'
+	)
 	local args
 	if stage then
 		args = { 'add', '-A' }
 	elseif action == 'unstage' then
 		args = repo.oid == '' and { 'rm', '--cached', '-f' } or { 'restore', '--staged' }
 	elseif layer == 'Untracked' then
+		for _, path in ipairs(paths) do
+			local st = vim.uv.fs_lstat(repo.root .. '/' .. path)
+			assert(st and (st.type == 'file' or st.type == 'link'), 'Choose individual untracked files')
+		end
 		args = { 'clean', '-f' }
 	elseif layer == 'Unstaged' then
 		args = { 'restore', '--worktree' }
@@ -298,8 +335,8 @@ local function mutate(v, action, first, last)
 end
 
 function M.action(v, action, visual)
-	local first, last = unpack(api.nvim_win_get_cursor(0))
-	last = first
+	local first = api.nvim_win_get_cursor(0)[1]
+	local last = first
 	if visual then
 		first, last = vim.fn.line 'v', vim.fn.line '.'
 		if first > last then
@@ -307,12 +344,7 @@ function M.action(v, action, visual)
 		end
 		vim.cmd.normal { vim.keycode '<Esc>', bang = true }
 	end
-	v.visual = visual
-	local ok, err = pcall(mutate, v, action, first, last)
-	v.visual = nil
-	if not ok then
-		error(err, 0)
-	end
+	return mutate(v, action, first, last, visual)
 end
 
 local function visit(v, placement)
@@ -377,6 +409,72 @@ function M.open(repo, placement)
 			visit(v, place or nil)
 		end)
 	end
+	for k, stage in pairs { S = true, U = false } do
+		bind(k, function()
+			if not M.saved(v.repo) then
+				return
+			end
+			local paths, seen = {}, {}
+			for _, e in ipairs(v.repo.entries) do
+				local eligible = stage and (e.layer == 'Unstaged' or e.layer == 'Untracked')
+					or not stage and e.layer == 'Staged'
+				if eligible then
+					for _, path in ipairs(patch.paths(e)) do
+						if not seen[path] then
+							table.insert(paths, path)
+							seen[path] = true
+						end
+					end
+				end
+			end
+			if #paths == 0 then
+				return
+			end
+			local before = fingerprint(v.repo, paths)
+			if
+				not confirm(
+					(stage and 'Stage ' or 'Unstage ') .. #paths .. ' paths in ' .. jobs.display(v.repo.root) .. '?'
+				)
+			then
+				return
+			end
+			assert(vim.deep_equal(before, fingerprint(v.repo, paths)), 'Files changed during confirmation')
+			local args = stage and { 'add', '-A' }
+				or (v.repo.oid == '' and { 'rm', '--cached', '-f' } or { 'restore', '--staged' })
+			-- Use stdin for path lists that exceed the platform argv limit.
+			vim.list_extend(args, { '--pathspec-from-file=-', '--pathspec-file-nul' })
+			jobs.git(v.repo, args, { write = true, stdin = table.concat(paths, '\0') .. '\0' })
+		end)
+	end
+	local function depth(level)
+		v.depth = level
+		for _, layer in ipairs(layers) do
+			v.fold[layer] = level == 1
+		end
+		for _, e in ipairs(v.repo.entries) do
+			if e.layer == 'Unstaged' or e.layer == 'Staged' then
+				local key = id(e)
+				v.open[key] = level >= 3
+				if v.open[key] then
+					if not v.diffs[key] then
+						load_diff(v, e, v.generation)
+					end
+					for _, h in ipairs(v.diffs[key] and v.diffs[key].hunks or {}) do
+						v.fold[key .. '\0' .. h.title] = level == 3
+					end
+				end
+			end
+		end
+		render(v)
+	end
+	for i = 1, 4 do
+		bind(tostring(i), function()
+			depth(i)
+		end)
+	end
+	bind('<S-Tab>', function()
+		depth((v.depth or 2) % 4 + 1)
+	end)
 	bind('gr', function()
 		M.refresh(v)
 	end)
