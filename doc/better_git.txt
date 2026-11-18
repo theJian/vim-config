@@ -99,6 +99,10 @@ message history, trailers and recovery of a previous failed commit draft.
 In the interactive rebase editor ? changes instructions and moves rows.
 The same finish and abort keys work in both editors.
 
+Use b h to shelve a local branch and b H to restore it. The shelved ref
+lives under refs/shelved/ and retains its reflog. Copying a reflog requires
+Git's reflog write subcommand. If the copy fails, the source ref remains.
+
 Use r m, r w or r k to edit, reword or drop an older commit. Select the
 target, review the rewrite, then inspect the preselected instruction in the
 todo editor. c F folds staged changes into a selected commit and keeps its

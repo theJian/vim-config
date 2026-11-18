@@ -170,6 +170,24 @@ pub(crate) fn read(
         out.extend_from_slice(blob.content());
         return Ok(out);
     }
+    if kind == "reflog" {
+        let log = repo.reflog(rev)?;
+        for entry in log.iter().rev() {
+            let signature = entry.committer();
+            for value in [
+                entry.id_old().to_string().as_bytes(),
+                entry.id_new().to_string().as_bytes(),
+                signature.name_bytes(),
+                signature.email_bytes(),
+                signature.when().seconds().to_string().as_bytes(),
+                signature.when().offset_minutes().to_string().as_bytes(),
+                entry.message_bytes().unwrap_or_default(),
+            ] {
+                field(&mut out, value);
+            }
+        }
+        return Ok(out);
+    }
     let commit = repo.revparse_single(rev)?.peel_to_commit()?;
     match kind {
         "commit" => {

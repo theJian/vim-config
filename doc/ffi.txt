@@ -198,7 +198,9 @@ use a revision or ":index" and a repository-relative path. The result preserves
 NULs and line endings. For commit, the NUL-terminated fields are object ID,
 author name, email, Unix timestamp, space-separated parents and message. Log
 returns up to 100 object-ID, author and subject triples starting at offset.
-Commit and log accept an empty path. See |better-start-nvim-git|.
+Reflog reads accept a full ref and return old and new IDs, actor name and
+email, timestamp, offset in minutes and message for each entry, oldest first.
+Commit, log and reflog reads accept an empty path. See |better-start-nvim-git|.
 
 ==============================================================================
 STATUSLINE INTEGRATION			    *better-start-nvim-ffi-statusline*

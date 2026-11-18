@@ -212,6 +212,8 @@ local function special(v, name)
 			base = 'HEAD'
 		end
 		return require('better_git.refs').open(v, base, counts)
+	elseif name == 'branch-shelve' or name == 'branch-unshelve' then
+		return require('better_git.branch').shelve(repo, name == 'branch-unshelve')
 	elseif name == 'checkout' or name == 'branch-or-checkout' then
 		local rev = operand(v, 'revision', {})
 		if rev then

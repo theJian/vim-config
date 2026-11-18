@@ -88,4 +88,83 @@ function M.release(repo, terminal)
 	vim.list_extend(args, { '--', tag, oid })
 	return jobs.git(repo, args, { write = true, terminal = terminal })
 end
+local function checkout_path(repo, ref)
+	local result = jobs.git(repo, { 'for-each-ref', '--format=%(refname)%00%(worktreepath)%00', ref })
+	for _, record in ipairs(vim.split(result.stdout, '\0\n', { plain = true, trimempty = true })) do
+		local name, path = record:match '^(.-)%z(.*)$'
+		if name == ref and path ~= '' then
+			return path
+		end
+	end
+end
+
+function M.shelve(repo, restore)
+	local from, to = 'refs/heads/', 'refs/shelved/'
+	if restore then
+		from, to = to, from
+	end
+	local refs = jobs.lines(jobs.git(repo, { 'for-each-ref', '--format=%(refname)', from }).stdout)
+	local source = jobs.choose(restore and 'Restore shelved branch' or 'Shelve branch', refs)
+	if not source then
+		return
+	end
+	local dest = to .. source:sub(#from + 1)
+	local tip = vim.trim(jobs.git(repo, { 'rev-parse', '--verify', source }).stdout)
+	local function check_checkout()
+		local path = checkout_path(repo, source) or checkout_path(repo, dest)
+		assert(not path, 'Branch is checked out at ' .. jobs.display(path or ''))
+	end
+	check_checkout()
+	if jobs.choose(source .. ' -> ' .. dest .. ' at ' .. tip:sub(1, 12), { 'Cancel', 'Move ref' }) ~= 'Move ref' then
+		return
+	end
+	return jobs.transaction(repo, function()
+		check_checkout()
+		local read = require('better_git.revision').read
+		local exists = jobs.git(repo, { 'reflog', 'exists', source }, { allow_failure = true })
+		local history = exists.code == 0 and read(repo, 'reflog', source) or ''
+		if history ~= '' then
+			local help = jobs.git(repo, { 'reflog', '-h' }, { allow_failure = true })
+			assert(
+				(help.stdout .. help.stderr):find('reflog write', 1, true),
+				'This Git lacks reflog write, required to preserve branch history'
+			)
+		end
+		-- Keep the source intact during the copy. Git locks and compares both
+		-- ref tips in one transaction before releasing the source name.
+		jobs.git(
+			repo,
+			{ 'update-ref', '--create-reflog', '-m', 'Better Git branch move', dest, tip, '' },
+			{ write = true }
+		)
+		if history ~= '' then
+			jobs.git(repo, { 'reflog', 'delete', dest .. '@{0}' }, { write = true })
+			local fields = vim.split(history, '\0', { plain = true })
+			for i = 1, #fields - 1, 7 do
+				local minutes = tonumber(fields[i + 5])
+				local zone = ('%s%02d%02d'):format(
+					minutes < 0 and '-' or '+',
+					math.floor(math.abs(minutes) / 60),
+					math.abs(minutes) % 60
+				)
+				local env = {
+					GIT_COMMITTER_NAME = fields[i + 2],
+					GIT_COMMITTER_EMAIL = fields[i + 3],
+					GIT_COMMITTER_DATE = '@' .. fields[i + 4] .. ' ' .. zone,
+				}
+				jobs.git(repo, { 'reflog', 'write', dest, fields[i], fields[i + 1], fields[i + 6] }, { env = env })
+			end
+			assert(
+				read(repo, 'reflog', source) == history and read(repo, 'reflog', dest) == history,
+				'Reflog changed during copy. Both refs have been retained.'
+			)
+		end
+		check_checkout()
+		jobs.git(
+			repo,
+			{ 'update-ref', '--stdin' },
+			{ write = true, stdin = ('verify %s %s\ndelete %s %s\n'):format(dest, tip, source, tip) }
+		)
+	end)
+end
 return M

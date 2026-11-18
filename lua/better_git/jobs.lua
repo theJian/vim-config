@@ -165,8 +165,11 @@ local function run(repo, args, opts)
 			end
 			return
 		end
-		local sys =
-			{ cwd = repo.root, stdin = opts.stdin, env = editor and editor.env or { GIT_TERMINAL_PROMPT = '0' } }
+		local sys = {
+			cwd = repo.root,
+			stdin = opts.stdin,
+			env = vim.tbl_extend('force', editor and editor.env or { GIT_TERMINAL_PROMPT = '0' }, opts.env or {}),
+		}
 		local stdout, stderr = '', ''
 		if log then
 			local scheduled

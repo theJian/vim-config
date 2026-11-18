@@ -40,6 +40,8 @@ return {
 		{ 't', 'checkout-remote-ref', 'write', 'switch --track $revision' },
 		{ 's', 'branch-spinoff', 'special' },
 		{ 'S', 'branch-spinout', 'special' },
+		{ 'h', 'branch-shelve', 'special' },
+		{ 'H', 'branch-unshelve', 'special' },
 		{ 'C', 'branch-configure', 'submenu' },
 		{ 'B', 'checkout', 'special' },
 		{ 'N', 'branch-or-checkout', 'special' },
