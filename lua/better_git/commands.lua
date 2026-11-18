@@ -253,6 +253,27 @@ local function special(v, name)
 			return
 		end
 		assert(vim.fn.writefile(vim.split(data, '\n', { plain = true }), dest, 'b') == 0, 'Cannot write patch')
+	elseif name:match '^run%-git' then
+		local gui = name == 'run-git-gui'
+		local args = gui and { jobs.executable, 'gui' } or { 'gitk' }
+		if not gui then
+			assert(vim.fn.executable 'gitk' == 1, 'gitk is unavailable')
+		end
+		if name == 'run-gitk-all' or name == 'run-gitk-branches' then
+			table.insert(args, '--' .. name:match 'gitk%-(.+)')
+		end
+		vim.system(args, { cwd = repo.root }, function(result)
+			if result.code ~= 0 then
+				vim.schedule(function()
+					vim.notify(jobs.redact(result.stderr or 'Git GUI exited'), vim.log.levels.ERROR)
+				end)
+			end
+		end)
+	elseif name == 'reset-quickly' then
+		local kind = jobs.choose('Reset layers', { 'HEAD and index', 'HEAD, index and worktree' })
+		if kind then
+			return M.run(v, kind == 'HEAD and index' and 'reset-mixed' or 'reset-hard')
+		end
 	elseif name == 'show-commit-removing-file' then
 		local path = jobs.input('Removed path: ', v.path)
 		if not path then
@@ -544,6 +565,28 @@ local function special(v, name)
 			)
 			local rev = v.rev ~= ':index' and v.rev or nil
 			local reverse = name == 'blame-reverse'
+			if name == 'blame-removal' then
+				assert(rev and v.title == 'Blob', 'Visit a committed blob first')
+				local finish = operand(v, 'base', {})
+				if not finish then
+					return
+				end
+				local function resolve(target)
+					return vim.trim(
+						jobs.git(repo, { 'rev-parse', '--verify', '--end-of-options', target .. '^{commit}' }).stdout
+					)
+				end
+				local start, last = resolve(rev), resolve(finish)
+				jobs.git(repo, { 'merge-base', '--is-ancestor', start, last })
+				return require('better_git.blame').open(
+					repo,
+					path,
+					start .. '..' .. last,
+					true,
+					api.nvim_win_get_cursor(0)[1],
+					true
+				)
+			end
 			if reverse then
 				rev = jobs.input('Reverse blame range: ', 'HEAD~1..HEAD')
 				if not rev then
@@ -575,28 +618,6 @@ local function unavailable(repo, family, a)
 			'File',
 		}, family[2])
 	then
-			if name == 'blame-removal' then
-				assert(rev and v.title == 'Blob', 'Visit a committed blob first')
-				local finish = operand(v, 'base', {})
-				if not finish then
-					return
-				end
-				local function resolve(target)
-					return vim.trim(
-						jobs.git(repo, { 'rev-parse', '--verify', '--end-of-options', target .. '^{commit}' }).stdout
-					)
-				end
-				local start, last = resolve(rev), resolve(finish)
-				jobs.git(repo, { 'merge-base', '--is-ancestor', start, last })
-				return require('better_git.blame').open(
-					repo,
-					path,
-					start .. '..' .. last,
-					true,
-					api.nvim_win_get_cursor(0)[1],
-					true
-				)
-			end
 		return 'requires a working tree'
 	end
 	local continuation = a[2]:match '%-continue$'
