@@ -41,7 +41,6 @@ M.alias = {
 	['log-all-branches'] = 'log-branches',
 	['reflog-other'] = 'reflog',
 	['cherry'] = 'cherries',
-	['ediff-show-unstaged'] = 'diff-side-by-side',
 	['run'] = 'git-command',
 	['git-command-topdir'] = 'git-command',
 	['shell-command-topdir'] = 'git-terminal',
@@ -88,6 +87,7 @@ for level = 1, 4 do
 	M.bindings.Status['section-show-level-' .. level .. '-all'] = tostring(level)
 end
 M.families = {
+	ediff = 'Compare',
 	branch = 'Branch',
 	commit = 'Commit',
 	merge = 'Merge',

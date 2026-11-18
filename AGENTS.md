@@ -64,6 +64,7 @@ cargo build --release
 nvim --headless -u NONE -i NONE -l tests/ffi_git.lua
 nvim --headless -u NONE -i NONE -l tests/better_git.lua
 nvim --headless -u NONE -i NONE -l tests/better_git_patch.lua
+nvim --headless -u NONE -i NONE -l tests/better_git_compare.lua
 nvim --headless -u NONE -i NONE -l tests/better_git_editor.lua
 nvim --headless -u NONE -i NONE -l tests/better_git_operations.lua
 nvim --headless -u NONE -i NONE -l tests/better_git_advanced.lua

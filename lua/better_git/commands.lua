@@ -123,6 +123,9 @@ local function operand(v, key, values)
 		if v.path then
 			return v.path
 		end
+		if row and row.file then
+			return row.file.path
+		end
 		if row and row.entry and row.entry.code ~= '*' then
 			return row.entry.path
 		end
@@ -325,8 +328,54 @@ local function special(v, name)
 		if not path then
 			return
 		end
-		if name == 'diff-side-by-side' then
-			return inspect.compare(repo, path, 'INDEX', 'WORKTREE')
+		if name == 'diff-side-by-side' or name:match '^ediff%-' then
+			local row = v.buf == api.nvim_get_current_buf() and views.row(v)
+			local entry = row and (row.entry or row.file)
+			if name == 'ediff-dwim' then
+				name = entry and entry.layer == 'Conflicts' and 'ediff-resolve-rest'
+					or v.rev and v.rev ~= ':index' and 'ediff-show-commit'
+					or 'ediff-stage'
+			end
+			if name == 'ediff-resolve-rest' then
+				local current = assert(status.discover(repo.root))
+				for _, e in ipairs(current.entries) do
+					if e.path == path and e.layer == 'Conflicts' then
+						return inspect.conflict(current, path)
+					end
+				end
+				error('Choose a conflicted file', 0)
+			end
+			local head = repo.oid == '' and 'EMPTY' or 'HEAD'
+			local sides = { 'INDEX', 'WORKTREE' }
+			if name == 'ediff-stage' then
+				sides = { head, 'INDEX', 'WORKTREE' }
+			elseif name == 'ediff-show-staged' then
+				sides = { head, 'INDEX' }
+			elseif name == 'ediff-show-working-tree' then
+				sides = { head, 'WORKTREE' }
+			elseif name == 'ediff-compare' then
+				local a = v.commits and v.commits[#v.commits] or operand(v, 'base', {})
+				if not a then
+					return
+				end
+				local b = v.commits and v.commits[1] or operand(v, 'revision', {})
+				if not b then
+					return
+				end
+				sides = { check_arg(a), check_arg(b) }
+			elseif name == 'ediff-show-commit' or name == 'ediff-show-stash' then
+				local rev = operand(v, name == 'ediff-show-stash' and 'stash' or 'revision', {})
+				if not rev then
+					return
+				end
+				local parents = vim.split(
+					vim.trim(jobs.git(repo, { 'rev-list', '-1', '--parents', check_arg(rev), '--' }).stdout),
+					' '
+				)
+				sides = { parents[2] or 'EMPTY', parents[1] }
+			end
+			local old = entry and entry.code == 'R' and entry.old or nil
+			return require('better_git.compare').open(repo, path, sides, name == 'ediff-stage', old)
 		end
 		if name == 'file-visit-revision' then
 			local rev = ref(repo, 'revision')
@@ -334,6 +383,7 @@ local function special(v, name)
 				require('better_git.revision').blob(repo, check_arg(rev), path)
 			end
 		else
+			assert(name == 'blame' or name == 'blame-reverse', 'Unsupported action: ' .. name)
 			local rev = v.rev ~= ':index' and v.rev or nil
 			local reverse = name == 'blame-reverse'
 			if reverse then
@@ -600,7 +650,7 @@ function M.run(v, name)
 end
 
 local columns = {
-	{ 'Inspect', 'Diff', 'Log', 'References', 'Bisect', 'File' },
+	{ 'Inspect', 'Diff', 'Compare', 'Log', 'References', 'Bisect', 'File' },
 	{ 'Change', 'Commit', 'Selection', 'Branch', 'Merge', 'Rebase', 'Cherry-pick', 'Revert', 'Reset', 'Stash' },
 	{ 'Transfer', 'Fetch', 'Pull', 'Push', 'Remote', 'Patches', 'Bundle' },
 	{ 'More', 'Tag', 'Notes', 'Worktree', 'Submodule', 'Subtree', 'Sparse', 'WIP', 'Process' },

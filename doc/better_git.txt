@@ -56,6 +56,16 @@ visit earlier and later versions, w visits the worktree and ? opens file
 actions. In a blame view, ]c and [c move between attribution blocks, p
 follows earlier attribution, yy copies the commit ID and m toggles details.
 
+E opens native diff comparisons. E u compares the index and worktree, E i
+compares HEAD and the index, and E w compares HEAD and the worktree. E r
+compares two revisions of a file. E c and E z show a commit or stash against
+its first parent. Press q in any pane to return.
+
+Use E s to open HEAD, index and worktree together with focus in the index.
+Edit this pane directly or use :diffget with the desired source buffer.
+:write stages its contents. A concurrent change to the same index entry
+requires reopening the comparison. The worktree file keeps its contents.
+
 Use y y to list local branches, remote branches and tags. Rows include the
 upstream and the path of any linked worktree that has the branch checked out.
 Use y o to choose a comparison revision and y r to show ahead/behind counts

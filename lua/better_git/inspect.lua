@@ -480,21 +480,4 @@ function M.conflict(repo, path)
 	})
 end
 
-function M.compare(repo, path, left, right)
-	local function content(rev)
-		if rev == 'WORKTREE' then
-			return table.concat(vim.fn.readfile(repo.root .. '/' .. path, 'b'), '\n')
-		end
-		local at = rev == 'INDEX' and ':' or rev .. ':'
-		return jobs.git(repo, { 'show', at .. path }).stdout
-	end
-	local a, b = content(left), content(right)
-	view.source(repo, 'Old', a, 'split')
-	vim.wo.winbar = jobs.display(left):gsub('%%', '%%%%')
-	vim.cmd.diffthis()
-	view.source(repo, 'New', b, 'vsplit')
-	vim.wo.winbar = jobs.display(right):gsub('%%', '%%%%')
-	vim.cmd.diffthis()
-end
-
 return M

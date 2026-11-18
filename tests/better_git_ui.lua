@@ -64,6 +64,16 @@ api.nvim_create_autocmd('VimEnter', {
 					'Visual stage failed'
 				)
 				assert(git('show', ':example') == 'one\nselected\ntwo\n')
+				api.nvim_win_set_cursor(0, { line 'M  example', 0 })
+				keys 'Es'
+				assert(
+					wait_for(function()
+						return vim.bo.buftype == 'acwrite' and vim.wo.diff
+					end),
+					'Index comparison did not open'
+				)
+				keys 'q'
+				assert(vim.bo.filetype == 'bettergit', 'Comparison did not return to status')
 				keys 'c'
 				assert(vim.bo.filetype == 'bettergitmenu')
 				vim.cmd 'vertical resize 40'
