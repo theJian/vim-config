@@ -158,6 +158,7 @@ return {
 		{ 'a', 'remote-add', 'write', 'remote add $name $url' },
 		{ 'r', 'remote-rename', 'confirm', 'remote rename $remote $name' },
 		{ 'k', 'remote-remove', 'confirm', 'remote remove $remote' },
+		{ 'R', 'remote-prune-refspecs', 'special' },
 		{ 'p', 'remote-prune', 'confirm', 'remote prune $remote' },
 		{ 'u', 'remote-set-url', 'write', 'remote set-url $remote $url' },
 		{ 'P', 'remote-set-push-url', 'write', 'remote set-url --push $remote $url' },

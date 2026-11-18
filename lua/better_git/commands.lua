@@ -224,6 +224,11 @@ local function special(v, name)
 		end
 	elseif name == 'tag-release' then
 		return require('better_git.branch').release(repo, settings(repo, M.families.Tag).terminal)
+	elseif name == 'remote-prune-refspecs' then
+		local remote = operand(v, 'remote', {})
+		if remote then
+			return require('better_git.branch').prune_refspecs(repo, remote)
+		end
 	elseif name == 'pull-into-upstream' then
 		return require('better_git.branch').pull_upstream(repo, approve)
 	elseif name == 'worktree-open' or name == 'submodule-open' then

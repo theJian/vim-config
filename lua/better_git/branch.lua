@@ -167,4 +167,71 @@ function M.shelve(repo, restore)
 		)
 	end)
 end
+function M.prune_refspecs(repo, remote)
+	local key = 'remote.' .. remote .. '.fetch'
+	local function specs()
+		local result = jobs.git(repo, { 'config', '--local', '--null', '--get-all', key }, { allow_failure = true })
+		assert(result.code == 0 or result.code == 1, result.stderr)
+		return result.stdout
+	end
+	local function stale(config)
+		local refs = {}
+		for _, line in ipairs(jobs.lines(jobs.git(repo, { 'ls-remote', '--refs', '--', remote }).stdout)) do
+			table.insert(refs, assert(line:match '^%x+\t(.+)$'))
+		end
+		local missing, seen = {}, {}
+		for _, spec in ipairs(vim.split(config, '\0', { plain = true, trimempty = true })) do
+			local src = spec:match '^%+?(refs/[^:]+)'
+			if src and not seen[spec] then
+				seen[spec] = true
+				local star = src:find('*', 1, true)
+				local matches = false
+				for _, name in ipairs(refs) do
+					if
+						name == src
+						or star
+							and vim.startswith(name, src:sub(1, star - 1))
+							and vim.endswith(name, src:sub(star + 1))
+							and #name >= #src - 1
+					then
+						matches = true
+						break
+					end
+				end
+				if not matches then
+					table.insert(missing, spec)
+				end
+			end
+		end
+		return missing
+	end
+	local config = specs()
+	if config == '' then
+		return vim.notify('No local fetch refspecs for ' .. jobs.display(remote))
+	end
+	local missing = stale(config)
+	if #missing == 0 then
+		return vim.notify 'All fetch refspecs still match remote refs'
+	end
+	if
+		jobs.choose(
+			'Remove local fetch refspecs for '
+				.. jobs.display(remote)
+				.. ': '
+				.. jobs.display(table.concat(missing, ', ')),
+			{ 'Cancel', 'Prune refspecs' }
+		) ~= 'Prune refspecs'
+	then
+		return
+	end
+	jobs.transaction(repo, function()
+		assert(
+			specs() == config and vim.deep_equal(stale(config), missing),
+			'Local or remote refs changed. Review again.'
+		)
+		for _, value in ipairs(missing) do
+			jobs.git(repo, { 'config', '--local', '--fixed-value', '--unset-all', key, value }, { write = true })
+		end
+	end)
+end
 return M
