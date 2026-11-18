@@ -14,7 +14,7 @@ local function dir_here()
 	return vim.fn.getcwd()
 end
 
-local function create_repo(clone)
+local function create_repo(clone, variant)
 	local jobs = require 'better_git.jobs'
 	local cwd = vim.fn.getcwd()
 	local source = clone and jobs.input 'Clone URL or path: '
@@ -29,7 +29,18 @@ local function create_repo(clone)
 	local args = { clone and 'clone' or 'init' }
 	if clone then
 		local flags = {}
-		while true do
+		if variant == 'bare' or variant == 'mirror' or variant == 'sparse' then
+			flags = { '--' .. variant }
+		elseif variant == 'shallow' then
+			flags = { '--depth=1' }
+		elseif variant == 'shallow-since' or variant == 'shallow-exclude' then
+			local value = jobs.input(variant .. ': ')
+			if not value then
+				return
+			end
+			flags = { '--' .. variant .. '=' .. value }
+		end
+		while not variant do
 			local choices = { 'Clone now', 'Bare repository', 'Recurse into submodules', 'Set depth', 'Set branch' }
 			local opt = jobs.choose('Clone options ' .. table.concat(flags, ' '), choices)
 			if not opt then
@@ -67,22 +78,11 @@ local function create_repo(clone)
 end
 
 function M.repositories()
-	local jobs = require 'better_git.jobs'
-	local items = vim.tbl_keys(known)
-	for _, path in ipairs(require('projects').list()) do
-		if not vim.list_contains(items, path) then
-			table.insert(items, path)
-		end
-	end
-	table.sort(items)
-	table.insert(items, 1, 'Browse...')
-	local choice = jobs.choose('Repository', items, jobs.display)
-	if choice == items[1] then
-		choice = jobs.input('Directory: ', vim.fn.getcwd())
-	end
-	if choice then
-		M.open(choice)
-	end
+	return require('better_git.repositories').open(known)
+end
+
+function M.create(clone, variant)
+	return create_repo(clone, variant)
 end
 
 function M.open(dir, placement)

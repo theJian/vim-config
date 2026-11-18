@@ -397,6 +397,15 @@ function M.names()
 	for _, name in ipairs {
 		'status',
 		'dispatch',
+		'init',
+		'clone',
+		'clone-regular',
+		'clone-shallow',
+		'clone-bare',
+		'clone-mirror',
+		'clone-sparse',
+		'clone-shallow-since',
+		'clone-shallow-exclude',
 		'refresh-all',
 		'mode-bury-buffer',
 		'show-commit',
@@ -412,6 +421,9 @@ end
 
 function M.run(v, name)
 	name = names.alias[name] or name
+	if name == 'init' or name == 'clone' or name:match '^clone%-' then
+		return require('better_git').create(name ~= 'init', name:match '^clone%-(.+)$')
+	end
 	if name == 'status' then
 		return require('better_git').open(v.repo.root)
 	end

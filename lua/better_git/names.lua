@@ -46,6 +46,13 @@ M.alias = {
 	['shell-command-topdir'] = 'git-terminal',
 }
 M.bindings = {
+	Repositories = {
+		['repolist-status'] = '<CR>',
+		['repolist-mark'] = 'm',
+		['repolist-unmark'] = 'u',
+		['repolist-fetch'] = 'f',
+		['repolist-find-file-other-frame'] = 'O',
+	},
 	Status = {
 		refresh = 'gr',
 		['section-backward-siblings'] = '[s',
