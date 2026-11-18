@@ -59,5 +59,19 @@ for _, f in ipairs(require 'better_git.catalog') do
 		names[a[2]], used[a[1]] = true, true
 	end
 end
+local outside = vim.fn.tempname()
+vim.fn.mkdir(outside, 'p')
+vim.cmd.cd(vim.fn.fnameescape(outside))
+local inputs = { root, outside .. '/mirror.git' }
+vim.ui.input = function(_, cb)
+	cb(table.remove(inputs, 1))
+end
+vim.cmd 'BetterGit do clone-mirror'
+wait(function()
+	return vim.fn.isdirectory(outside .. '/mirror.git/objects') == 1 and line 'Bare repository'
+end, 'Named clone from outside a repository failed')
+assert(#inputs == 0)
+vim.cmd.cd(vim.fn.fnameescape(vim.fs.dirname(root)))
+vim.fn.delete(outside, 'rf')
 vim.fn.delete(root, 'rf')
 print 'Better Git status, Visual stage, transient menus and return passed'

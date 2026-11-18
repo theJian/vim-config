@@ -81,8 +81,22 @@ function M.repositories()
 	return require('better_git.repositories').open(known)
 end
 
-function M.create(clone, variant)
-	return create_repo(clone, variant)
+local creation_actions = {
+	init = true,
+	clone = true,
+	['clone-regular'] = true,
+	['clone-bare'] = true,
+	['clone-mirror'] = true,
+	['clone-shallow'] = true,
+	['clone-sparse'] = true,
+	['clone-shallow-since'] = true,
+	['clone-shallow-exclude'] = true,
+}
+M.creation_actions = creation_actions
+
+function M.create(name)
+	assert(creation_actions[name], 'Unknown repository creation action')
+	return create_repo(name ~= 'init', name:match '^clone%-(.+)$')
 end
 
 function M.open(dir, placement)
@@ -126,8 +140,12 @@ local function execute(opts)
 		if action == 'repositories' then
 			return M.repositories()
 		end
-		if action == 'init' or action == 'clone' then
-			return create_repo(action == 'clone')
+		local named = action == 'do' and opts.fargs[2] or action
+		if creation_actions[named] then
+			return M.create(named)
+		end
+		if named == 'list-repositories' then
+			return M.repositories()
 		end
 		local start = dir_here()
 		if action == 'status' then
@@ -135,7 +153,11 @@ local function execute(opts)
 		end
 		local view = require('better_git.view').buffers[api.nvim_get_current_buf()]
 		if not view then
+			local buf, win = api.nvim_get_current_buf(), api.nvim_get_current_win()
 			local repo, err = require('better_git.status').discover(start)
+			if api.nvim_get_current_win() ~= win or api.nvim_get_current_buf() ~= buf then
+				return
+			end
 			assert(repo, err)
 			view = { repo = repo, line = api.nvim_win_get_cursor(0)[1] }
 			local name = api.nvim_buf_get_name(0)

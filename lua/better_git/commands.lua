@@ -384,7 +384,7 @@ function M.names()
 	for name in pairs(M.actions) do
 		all[name] = true
 	end
-	for _, group in ipairs { names.alias, names.families } do
+	for _, group in ipairs { names.alias, names.families, require('better_git').creation_actions } do
 		for name in pairs(group) do
 			all[name] = true
 		end
@@ -397,15 +397,6 @@ function M.names()
 	for _, name in ipairs {
 		'status',
 		'dispatch',
-		'init',
-		'clone',
-		'clone-regular',
-		'clone-shallow',
-		'clone-bare',
-		'clone-mirror',
-		'clone-sparse',
-		'clone-shallow-since',
-		'clone-shallow-exclude',
 		'refresh-all',
 		'mode-bury-buffer',
 		'show-commit',
@@ -441,8 +432,8 @@ function M.run(v, name)
 		end
 		return v.diff(name)
 	end
-	if name == 'init' or name == 'clone' or name:match '^clone%-' then
-		return require('better_git').create(name ~= 'init', name:match '^clone%-(.+)$')
+	if require('better_git').creation_actions[name] then
+		return require('better_git').create(name)
 	end
 	if name == 'status' then
 		return require('better_git').open(v.repo.root)
