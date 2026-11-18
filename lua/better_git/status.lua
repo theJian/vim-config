@@ -46,7 +46,7 @@ local function render(v)
 		add('Stale: ' .. jobs.display(v.error) .. '   gr retry', { hl = 'DiagnosticError' })
 	end
 	local dirty = false
-	for _, layer in ipairs(config.sections) do
+	for _, layer in ipairs(v.layer and { v.layer } or config.sections) do
 		local group = entries(r, layer)
 		if #group > 0 then
 			dirty = dirty or (not revision(group[1]))
@@ -99,7 +99,10 @@ local function render(v)
 		end
 	end
 	if not dirty then
-		add(r.bare and 'Bare repository' or 'Working tree clean', { hl = 'Comment' })
+		add(
+			v.layer and ('No ' .. v.layer:lower() .. ' changes') or r.bare and 'Bare repository' or 'Working tree clean',
+			{ hl = 'Comment' }
+		)
 	end
 	add ''
 	add('<Tab> expand   s stage   u unstage   c commit   ? actions   q back', { hl = 'Comment' })
@@ -437,8 +440,9 @@ local function visit(v, placement)
 	api.nvim_win_set_cursor(0, { math.max(1, math.min(lineno, api.nvim_buf_line_count(0))), 0 })
 end
 
-function M.open(repo, placement)
-	local v = view.open(repo, 'Status', placement)
+function M.open(repo, placement, layer)
+	local v = view.open(repo, layer and layer .. ' diff' or 'Status', placement)
+	v.layer, v.status = layer, true
 	v.fold = {}
 	for _, name in ipairs(config.folded) do
 		v.fold[name] = true
@@ -502,7 +506,7 @@ function M.open(repo, placement)
 	end
 	local function depth(level)
 		v.depth = level
-		for _, layer in ipairs(config.sections) do
+		for _, layer in ipairs(v.layer and { v.layer } or config.sections) do
 			v.fold[layer] = level == 1
 		end
 		for _, e in ipairs(v.repo.entries) do

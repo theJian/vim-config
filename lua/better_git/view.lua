@@ -51,6 +51,14 @@ function M.open(repo, title, placement)
 		end,
 	})
 	M.bind(view, 'q', view.back)
+	M.bind(view, '?', function()
+		require('better_git.commands').menu(view)
+	end)
+	if title ~= 'Processes' then
+		M.bind(view, '$', function()
+			require('better_git.inspect').process(repo)
+		end)
+	end
 	return view
 end
 

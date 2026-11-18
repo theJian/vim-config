@@ -83,6 +83,102 @@ function M.refs(repo)
 	end)
 end
 
+function M.worktrees(repo)
+	local fields = vim.split(jobs.git(repo, { 'worktree', 'list', '--porcelain', '-z' }).stdout, '\0', { plain = true })
+	local rows, item = {}, {}
+	for _, field in ipairs(fields) do
+		if field == '' then
+			if item.worktree then
+				table.insert(
+					rows,
+					{
+						text = jobs.display(
+							item.worktree
+								.. '  '
+								.. (item.branch or item.HEAD or 'bare')
+								.. (item.locked and '  [locked]' or '')
+						),
+						id = item.worktree,
+						path = item.worktree,
+					}
+				)
+			end
+			item = {}
+		else
+			local key, val = field:match '^(%S+)%s?(.*)$'
+			item[key] = val
+		end
+	end
+	local v = view.open(repo, 'Worktrees')
+	view.render(v, rows)
+	view.bind(v, '<CR>', function()
+		local row = view.row(v)
+		if row then
+			require('better_git').open(row.path)
+		end
+	end)
+end
+
+function M.modules(repo)
+	local raw = jobs.git(repo, { 'ls-files', '--stage', '-z' }).stdout
+	local rows = {}
+	for _, field in ipairs(vim.split(raw, '\0', { plain = true })) do
+		local oid, path = field:match '^160000 (%x+) 0\t(.*)$'
+		if oid then
+			local root = repo.root .. '/' .. path
+			local initialized = vim.uv.fs_stat(root .. '/.git') ~= nil
+			local label = 'uninitialized'
+			if initialized then
+				local module = require('better_git.status').discover(root)
+				if module then
+					local dirty = false
+					for _, e in ipairs(module.entries) do
+						if e.code ~= '*' then
+							dirty = true
+							break
+						end
+					end
+					label = (module.oid == oid and 'recorded' or module.oid:sub(1, 10))
+						.. (dirty and ' [modified]' or '')
+				end
+			end
+			table.insert(
+				rows,
+				{ text = jobs.display(path .. '  ' .. oid:sub(1, 10) .. '  ' .. label), path = root, initialized = initialized }
+			)
+		end
+	end
+	local v = view.open(repo, 'Submodules')
+	view.render(v, rows)
+	view.bind(v, '<CR>', function()
+		local row = view.row(v)
+		if not row then
+			return
+		end
+		assert(row.initialized, 'Initialize and update the submodule first')
+		require('better_git').open(row.path)
+	end)
+end
+
+function M.stashes(repo)
+	local raw = jobs.git(repo, { 'stash', 'list', '--format=%H%x00%gd %s' }).stdout
+	local rows = {}
+	for _, line in ipairs(jobs.lines(raw)) do
+		local oid, label = line:match '^(%x+)%z(.*)$'
+		if oid then
+			table.insert(rows, { text = jobs.display(label), oid = oid, id = oid })
+		end
+	end
+	local v = view.open(repo, 'Stashes')
+	view.render(v, rows)
+	view.bind(v, '<CR>', function()
+		local row = view.row(v)
+		if row then
+			require('better_git.revision').open(repo, row.oid)
+		end
+	end)
+end
+
 function M.process(repo)
 	local v = view.open(repo, 'Processes')
 	local function refresh()

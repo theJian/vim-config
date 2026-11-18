@@ -300,7 +300,18 @@ local function unavailable(repo, family, a)
 	if
 		repo.bare
 		and vim.tbl_contains(
-			{ 'Commit', 'Rebase', 'Merge', 'Cherry-pick', 'Revert', 'Stash', 'Selection', 'Sparse', 'Submodule', 'File' },
+			{
+				'Commit',
+				'Rebase',
+				'Merge',
+				'Cherry-pick',
+				'Revert',
+				'Stash',
+				'Selection',
+				'Sparse',
+				'Submodule',
+				'File',
+			},
 			family[2]
 		)
 	then
@@ -336,7 +347,7 @@ function M.run(v, name)
 	local entry = assert(M.actions[name], 'Unknown Better Git action: ' .. name)
 	local a, f = entry.action, entry.family
 	if a[3] == 'selection' then
-		assert(v.title == 'Status', 'Select a status row first')
+		assert(v.status, 'Select a status row first')
 		return status.action(v, name)
 	end
 	local mode = a[3]
@@ -347,6 +358,15 @@ function M.run(v, name)
 	end
 	if mode == 'special' then
 		return special(v, name)
+	end
+	if name == 'worktree-list' then
+		return inspect.worktrees(v.repo)
+	end
+	if name == 'submodule-list' then
+		return inspect.modules(v.repo)
+	end
+	if name == 'stash-list' then
+		return inspect.stashes(v.repo)
 	end
 	local args, values = {}, {}
 	for token in a[4]:gmatch '%S+' do
@@ -381,6 +401,14 @@ function M.run(v, name)
 		return inspect.log(v.repo, args)
 	end
 	if mode == 'read' then
+		if name == 'stash-show' then
+			return require('better_git.revision').open(v.repo, values.stash)
+		end
+		if (name == 'diff-staged' or name == 'diff-unstaged') and #args == (name == 'diff-staged' and 2 or 1) then
+			local repo, err = status.discover(v.repo.root)
+			assert(repo, err)
+			return status.open(repo, nil, name == 'diff-staged' and 'Staged' or 'Unstaged')
+		end
 		return views.text(v.repo, name, jobs.git(v.repo, args).stdout)
 	end
 	if not status.saved(v.repo) then
@@ -504,7 +532,7 @@ end
 
 function M.bind(v)
 	for _, f in ipairs(catalog) do
-		if f[1] ~= '' then
+		if f[1] ~= '' and v.title ~= 'Processes' then
 			views.bind(v, f[1], function()
 				M.menu(v, f)
 			end)

@@ -185,7 +185,7 @@ function M.setup(opts)
 		end
 		for _, v in pairs(views.buffers) do
 			if
-				v.title == 'Status'
+				v.status
 				and not v.pending
 				and #vim.fn.win_findbuf(v.buf) > 0
 				and (ev.event ~= 'User' or not ev.data or ev.data.common == v.repo.common)
