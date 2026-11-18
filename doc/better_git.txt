@@ -56,6 +56,13 @@ visit earlier and later versions, w visits the worktree and ? opens file
 actions. In a blame view, ]c and [c move between attribution blocks, p
 follows earlier attribution, yy copies the commit ID and m toggles details.
 
+Use y y to list local branches, remote branches and tags. Rows include the
+upstream and the path of any linked worktree that has the branch checked out.
+Use y o to choose a comparison revision and y r to show ahead/behind counts
+for branches or for branches and tags (Git 2.41+). In References, f filters
+by ref name, gr refreshes, yy copies the full ref, <CR> visits its tip, l
+shows its history and d compares it with the selected base.
+
 Actions and recovery                           *better-start-nvim-git-actions*
 
 Press ? for the complete menu. A prefix such as c, b, d, l, f, F or P opens

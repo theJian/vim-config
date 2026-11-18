@@ -164,8 +164,26 @@ local function special(v, name)
 	local repo = v.repo
 	if name == 'process-log' then
 		return inspect.process(repo)
-	elseif name == 'show-refs' then
-		return inspect.refs(repo)
+	elseif name:match '^show%-refs%-' or name == 'refs-set-show-commit-count' then
+		local base, counts
+		if name == 'show-refs-other' then
+			base = operand(v, 'revision', {})
+			if not base then
+				return
+			end
+			check_arg(base)
+		elseif name == 'show-refs-current' then
+			local result = jobs.git(repo, { 'symbolic-ref', '-q', 'HEAD' }, { allow_failure = true })
+			base = result.code == 0 and vim.trim(result.stdout) or 'HEAD'
+		elseif name == 'refs-set-show-commit-count' then
+			counts = jobs.choose('Compare commit counts', { 'Hidden', 'Branches', 'Branches and tags' })
+			if not counts then
+				return
+			end
+		else
+			base = 'HEAD'
+		end
+		return require('better_git.refs').open(v, base, counts)
 	elseif name == 'worktree-open' or name == 'submodule-open' then
 		local dir
 		if name == 'worktree-open' then

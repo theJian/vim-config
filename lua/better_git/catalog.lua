@@ -354,5 +354,13 @@ return {
 		{ 'g', 'git-command', 'special' },
 		{ 't', 'git-terminal', 'special' },
 	},
-	{ 'y', 'References', { 'y', 'show-refs', 'special' }, { 'l', 'list-repositories', 'special' } },
+	{
+		'y',
+		'References',
+		{ 'y', 'show-refs-head', 'special' },
+		{ 'c', 'show-refs-current', 'special' },
+		{ 'o', 'show-refs-other', 'special' },
+		{ 'r', 'refs-set-show-commit-count', 'special' },
+		{ 'l', 'list-repositories', 'special' },
+	},
 }

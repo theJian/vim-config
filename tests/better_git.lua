@@ -59,6 +59,40 @@ for _, f in ipairs(require 'better_git.catalog') do
 		names[a[2]], used[a[1]] = true, true
 	end
 end
+git('branch', 'reference-test')
+git('tag', 'tag-test')
+vim.cmd('BetterGit status ' .. vim.fn.fnameescape(root))
+wait(function()
+	return line 'Worktree'
+end, 'No status for ref test')
+vim.cmd 'BetterGit do show-refs-head'
+wait(function()
+	return line 'refs/heads/reference-test'
+end, 'Missing ref row')
+local refs = api.nvim_get_current_buf()
+vim.ui.select = function(_, _, cb)
+	cb 'Branches and tags'
+end
+vim.cmd 'BetterGit do refs-set-show-commit-count'
+wait(function()
+	return line '+0 -0'
+end, 'Missing comparison counts')
+assert(api.nvim_get_current_buf() == refs)
+vim.ui.input = function(_, cb)
+	cb 'tag-test'
+end
+keys 'f'
+wait(function()
+	return not line 'refs/heads/reference-test' and line 'refs/tags/tag-test'
+end, 'Ref filter failed')
+api.nvim_win_set_cursor(0, { line 'refs/tags/tag-test', 0 })
+keys 'yy'
+assert(vim.fn.getreg '"' == 'refs/tags/tag-test')
+keys '<CR>'
+wait(function()
+	return require('better_git.view').buffers[api.nvim_get_current_buf()].title == 'Revision'
+end, 'Ref tip did not open')
+keys 'qq'
 local outside = vim.fn.tempname()
 vim.fn.mkdir(outside, 'p')
 vim.cmd.cd(vim.fn.fnameescape(outside))

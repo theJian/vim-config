@@ -222,25 +222,6 @@ function M.log(repo, argv)
 	more()
 end
 
-function M.refs(repo)
-	local raw = jobs.git(repo, { 'for-each-ref', '--format=%(refname)%00%(objectname:short) %(upstream:track)' }).stdout
-	local v = view.open(repo, 'References')
-	local rows = {}
-	for _, line in ipairs(jobs.lines(raw)) do
-		local ref, label = line:match '^(.-)%z(.*)$'
-		if ref then
-			table.insert(rows, { text = jobs.display(ref .. '  ' .. label), ref = ref })
-		end
-	end
-	view.render(v, rows)
-	view.bind(v, '<CR>', function()
-		local r = view.row(v)
-		if r then
-			M.log(repo, { r.ref })
-		end
-	end)
-end
-
 function M.worktrees(repo)
 	local fields = vim.split(jobs.git(repo, { 'worktree', 'list', '--porcelain', '-z' }).stdout, '\0', { plain = true })
 	local rows, item = {}, {}

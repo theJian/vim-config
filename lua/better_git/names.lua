@@ -2,6 +2,7 @@
 -- a Neovim binding or a Better Git menu with different terminology.
 local M = {}
 M.alias = {
+	['show-refs'] = 'show-refs-head',
 	['status-quick'] = 'status',
 	['status-here'] = 'status',
 	['file-dispatch'] = 'file',
