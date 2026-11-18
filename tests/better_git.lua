@@ -37,6 +37,15 @@ wait(function()
 	return line '+one'
 end, 'file did not expand')
 api.nvim_win_set_cursor(0, { line '+one', 0 })
+keys '^'
+assert(api.nvim_get_current_line():find('@@', 1, true))
+keys '^'
+assert(api.nvim_get_current_line():find('parser.lua', 1, true))
+vim.cmd 'BetterGit do section-hide-children'
+assert(line '@@' and not line '+one')
+vim.cmd 'BetterGit do section-show-children'
+assert(line '+one')
+api.nvim_win_set_cursor(0, { line '+one', 0 })
 keys 'Vjs'
 wait(function()
 	return line 'Staged (1)'

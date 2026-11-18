@@ -45,6 +45,18 @@ M.alias = {
 	['git-command-topdir'] = 'git-command',
 	['shell-command-topdir'] = 'git-terminal',
 }
+M.sections = {
+	'section-show',
+	'section-hide',
+	'section-show-children',
+	'section-hide-children',
+	'section-toggle-children',
+	'section-show-headings',
+	'section-cycle',
+	'section-cycle-diffs',
+	'describe-section',
+	'describe-section-briefly',
+}
 M.bindings = {
 	Repositories = {
 		['repolist-status'] = '<CR>',
@@ -84,6 +96,7 @@ M.bindings = {
 	Revision = { ['copy-buffer-revision'] = 'yy', ['copy-diff-as-kill'] = 'Y', ['diff-visit-file'] = '<CR>' },
 }
 for level = 1, 4 do
+	table.insert(M.sections, 'section-show-level-' .. level)
 	M.bindings.Status['section-show-level-' .. level .. '-all'] = tostring(level)
 end
 M.families = {

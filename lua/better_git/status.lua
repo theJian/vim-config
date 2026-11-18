@@ -68,23 +68,24 @@ local function render(v)
 							revision(e) and e.old:sub(1, 10) or e.code,
 							name
 						),
-						{ entry = e, id = key }
+						{ entry = e, id = key, parent = layer }
 					)
 					local diff = v.diffs[key]
 					if v.open[key] and diff then
 						if #diff.hunks == 0 then
-							add('      (whole-file change)', { entry = e })
+							add('      (whole-file change)', { entry = e, parent = key })
 						end
 						for h, hunk in ipairs(diff.hunks) do
 							local hid = key .. '\0' .. hunk.title
 							add(
 								'    ' .. (v.fold[hid] and '> ' or 'v ') .. hunk.title,
-								{ id = hid, entry = e, hunk = h, hl = 'DiffText' }
+								{ id = hid, parent = key, entry = e, hunk = h, hl = 'DiffText' }
 							)
 							if not v.fold[hid] then
 								for n, line in ipairs(hunk.lines) do
 									add('      ' .. jobs.display(line), {
 										id = hid .. '\0' .. n,
+										parent = hid,
 										entry = e,
 										hunk = h,
 										n = n,
@@ -518,26 +519,118 @@ function M.open(repo, placement, layer)
 			jobs.git(v.repo, args, { write = true, stdin = table.concat(paths, '\0') .. '\0' })
 		end)
 	end
-	local function depth(level)
-		v.depth = level
+	local function diff_layer(layer)
+		return layer == 'Unstaged' or layer == 'Staged' or layer == 'Untracked'
+	end
+	local function depth(level, layer_filter, file)
+		local generation = v.generation
 		for _, layer in ipairs(v.layer and { v.layer } or config.sections) do
-			v.fold[layer] = level == 1
+			if not layer_filter or layer_filter(layer) then
+				v.fold[layer] = level == 1
+			end
 		end
 		for _, e in ipairs(v.repo.entries) do
-			if e.layer == 'Unstaged' or e.layer == 'Staged' or e.layer == 'Untracked' then
+			if diff_layer(e.layer) and (not layer_filter or layer_filter(e.layer)) and (not file or file == id(e)) then
 				local key = id(e)
 				v.open[key] = level >= 3
 				if v.open[key] then
 					if not v.diffs[key] then
-						load_diff(v, e, v.generation)
+						load_diff(v, e, generation)
+						if generation ~= v.generation or not api.nvim_buf_is_valid(v.buf) then
+							return
+						end
 					end
-					for _, h in ipairs(v.diffs[key] and v.diffs[key].hunks or {}) do
+					for _, h in ipairs(v.diffs[key].hunks) do
 						v.fold[key .. '\0' .. h.title] = level == 3
 					end
 				end
 			end
 		end
+		if not layer_filter then
+			v.depth = level
+		end
 		render(v)
+	end
+	v.section = function(name)
+		local row = view.row(v)
+		local layer = row and (row.layer or row.entry and row.entry.layer)
+		if name == 'section-cycle-diffs' then
+			v.diff_depth = (v.diff_depth or 2) % 4 + 1
+			return depth(v.diff_depth, diff_layer)
+		end
+		assert(layer, 'Select a status section')
+		local file = row.entry and id(row.entry)
+		local diff = file and v.diffs[file]
+		local hunk = row.hunk and diff and diff.hunks[row.hunk]
+		local hid = hunk and file .. '\0' .. hunk.title
+		if name == 'describe-section' or name == 'describe-section-briefly' then
+			local details = { 'Worktree  ' .. jobs.display(v.repo.root), 'Section   ' .. layer }
+			if row.entry then
+				table.insert(
+					details,
+					'Value     ' .. jobs.display(revision(row.entry) and row.entry.old or row.entry.path)
+				)
+			end
+			if hunk then
+				table.insert(details, 'Hunk      ' .. jobs.display(hunk.title))
+			end
+			if name == 'describe-section' then
+				return view.text(v.repo, 'Section', table.concat(details, '\n'), 'split')
+			end
+			return vim.notify(table.concat(details, '   '))
+		end
+		local within = function(candidate)
+			return candidate == layer
+		end
+		local level = tonumber(name:match '^section%-show%-level%-(%d)$')
+		if level then
+			return depth(level, within)
+		end
+		local visible
+		if hid then
+			visible = not v.fold[hid]
+		elseif file then
+			visible = v.open[file]
+		else
+			visible = not v.fold[layer]
+		end
+		if name == 'section-show' or name == 'section-hide' then
+			if (name == 'section-show') ~= (visible == true) then
+				toggle(v, row)
+			end
+			return
+		end
+		if hid then
+			if name == 'section-cycle' or name == 'section-toggle-children' then
+				return toggle(v, row)
+			end
+			v.fold[hid] = name ~= 'section-show-children'
+			return render(v)
+		end
+		local base = file and 2 or 1
+		local child_level = base
+		if visible then
+			child_level = base + 1
+			for _, r in ipairs(v.rows) do
+				if r.entry and r.entry.layer == layer and (not file or file == id(r.entry)) then
+					child_level = math.max(child_level, r.n and 4 or r.hunk and 3 or 2)
+				end
+			end
+		end
+		if name == 'section-cycle' then
+			level = child_level == 4 and base or child_level + 1
+		elseif name == 'section-show-headings' then
+			level = 3
+		elseif name == 'section-show-children' then
+			level = 4
+		elseif name == 'section-hide-children' then
+			level = base + 1
+		elseif name == 'section-toggle-children' then
+			level = child_level > base + 1 and base + 1 or 4
+		else
+			error('Unknown section action: ' .. name)
+		end
+		return depth(level, within, file)
 	end
 	for i = 1, 4 do
 		bind(tostring(i), function()
@@ -586,15 +679,27 @@ function M.open(repo, placement, layer)
 			vim.fn.setreg('"', revision(row.entry) and row.entry.old or row.entry.path)
 		end
 	end)
-	for key, direction in pairs { [']s'] = 1, ['[s'] = -1, ['^'] = -1 } do
+	for key, step in pairs { [']s'] = 1, ['[s'] = -1, ['^'] = -1 } do
 		bind(key, function()
-			local row = view.row(v) or {}
-			local parent = key == '^'
-			for i = api.nvim_win_get_cursor(0)[1] + direction, direction == 1 and #v.rows or 1, direction do
-				local t = v.rows[i]
-				if t.layer or (row.entry and t.entry and not t.n and (not parent or not t.hunk or row.n)) then
-					api.nvim_win_set_cursor(0, { i, 0 })
-					return
+			local current = api.nvim_win_get_cursor(0)[1]
+			local row = v.rows[current] or {}
+			-- A patch line belongs to its hunk for sibling navigation.
+			if row.n and key ~= '^' then
+				while current > 1 and v.rows[current].n do
+					current = current - 1
+				end
+				row = v.rows[current]
+			end
+			for i = current + step, step == 1 and #v.rows or 1, step do
+				local other = v.rows[i]
+				if other.id and not other.n then
+					if key == '^' and other.id == row.parent or key ~= '^' and other.parent == row.parent then
+						api.nvim_win_set_cursor(0, { i, 0 })
+						return
+					end
+					if other.parent == nil and row.parent ~= nil then
+						break
+					end
 				end
 			end
 		end)

@@ -480,6 +480,9 @@ function M.names()
 	} do
 		all[name] = true
 	end
+	for _, name in ipairs(names.sections) do
+		all[name] = true
+	end
 	for _, name in ipairs(require('better_git.compose').names) do
 		all[name] = true
 	end
@@ -498,6 +501,9 @@ function M.run(v, name)
 		return v.editor(name)
 	end
 	name = names.alias[name] or name
+	if vim.list_contains(names.sections, name) then
+		return assert(v.section, 'Open a status or layered diff view')(name)
+	end
 	if v.log and vim.list_contains(inspect.names, name) then
 		return v.log(name)
 	end
