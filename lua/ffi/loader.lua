@@ -28,7 +28,8 @@ M.cdef = [[
 		size_t behind;
 		size_t conflicts;
 	} FfiGitCounts;
-	ssize_t ffi_git_snapshot_v1(const char *path, uint8_t *out, size_t capacity);
+	intptr_t ffi_git_read_v1(const char *dir, const char *kind, const char *rev, const char *path, size_t offset, uint8_t *out, size_t capacity);
+	intptr_t ffi_git_snapshot_v1(const char *path, uint8_t *out, size_t capacity);
 	int32_t ffi_git_branch(const char *path, char *out, size_t capacity);
 	int32_t ffi_git_status(const char *path, char *out, size_t capacity, FfiGitCounts *counts);
 ]]

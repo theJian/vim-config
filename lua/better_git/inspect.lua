@@ -7,19 +7,40 @@ function M.log(repo, argv)
 	local v = view.open(repo, 'Log')
 	local rows, offset = {}, 0
 	local function more()
-		local args = { 'log', '--decorate=short', '--format=%H%x00%h %d %s', '-n100', '--skip=' .. offset }
-		vim.list_extend(args, argv or {})
-		local result = jobs.git(repo, args)
-		local lines = jobs.lines(result.stdout)
-		for _, line in ipairs(lines) do
-			local oid, label = line:match '^(%x+)%z(.*)$'
-			if oid then
-				table.insert(rows, { text = jobs.display(label), id = oid, oid = oid })
+		local count
+		if not argv or #argv == 0 then
+			local fields = vim.split(
+				require('better_git.revision').read(repo, 'log', repo.oid, '', offset),
+				'\0',
+				{ plain = true }
+			)
+			count = (#fields - 1) / 3
+			for i = 1, #fields - 1, 3 do
+				local oid, author, subject = fields[i], fields[i + 1], fields[i + 2]
+				table.insert(
+					rows,
+					{
+						text = jobs.display(oid:sub(1, 10) .. '  ' .. subject .. '  (' .. author .. ')'),
+						oid = oid,
+						id = oid,
+					}
+				)
+			end
+		else
+			local args = { 'log', '--decorate=short', '--format=%H%x00%h %d %s', '-n100', '--skip=' .. offset }
+			vim.list_extend(args, argv)
+			local lines = jobs.lines(jobs.git(repo, args).stdout)
+			count = #lines
+			for _, line in ipairs(lines) do
+				local oid, label = line:match '^(%x+)%z(.*)$'
+				if oid then
+					table.insert(rows, { text = jobs.display(label), id = oid, oid = oid })
+				end
 			end
 		end
-		offset = offset + #lines
+		offset = offset + count
 		local visible = vim.list_slice(rows)
-		if #lines == 100 then
+		if count == 100 then
 			table.insert(visible, { text = 'Load 100 more commits', more = true, hl = 'Title' })
 		end
 		view.render(v, visible)
@@ -33,7 +54,7 @@ function M.log(repo, argv)
 			if row.more then
 				return more()
 			end
-			view.text(repo, 'Revision', jobs.git(repo, { 'show', '--no-color', row.oid }).stdout, p or nil)
+			require('better_git.revision').open(repo, row.oid, p or nil)
 		end)
 	end
 	view.bind(v, 'yy', function()

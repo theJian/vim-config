@@ -190,7 +190,7 @@ local function special(v, name)
 		if name == 'file-visit-revision' then
 			local rev = ref(repo, 'revision')
 			if rev then
-				views.text(repo, 'Blob', jobs.git(repo, { 'show', check_arg(rev) .. ':' .. path }).stdout)
+				require('better_git.revision').blob(repo, check_arg(rev), path)
 			end
 		else
 			local raw = jobs.git(repo, { 'blame', '-l', '--', path }).stdout
@@ -198,7 +198,7 @@ local function special(v, name)
 			views.bind(blame, '<CR>', function()
 				local oid = api.nvim_get_current_line():match '^%^?(%x+)'
 				if oid then
-					views.text(repo, 'Revision', jobs.git(repo, { 'show', oid }).stdout)
+					require('better_git.revision').open(repo, oid)
 				end
 			end)
 		end

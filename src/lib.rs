@@ -152,3 +152,55 @@ pub unsafe extern "C" fn ffi_git_snapshot_v1(
     })
     .unwrap_or(-3)
 }
+
+/// Reads a commit, a history page, or blob bytes. Successful output starts
+/// with byte 1. An error starts with byte 0 followed by its diagnostic.
+/// A return value above capacity gives the required size.
+///
+/// # Safety
+/// All four input pointers must reference valid NUL-terminated strings. out
+/// must reference a separate writable allocation of at least capacity bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ffi_git_read_v1(
+    dir: *const c_char,
+    kind: *const c_char,
+    rev: *const c_char,
+    path: *const c_char,
+    offset: usize,
+    out: *mut u8,
+    capacity: usize,
+) -> isize {
+    if [dir, kind, rev, path].iter().any(|p| p.is_null()) || out.is_null() {
+        return -1;
+    }
+    catch_unwind(|| {
+        let [dir, kind, rev, path] =
+            [dir, kind, rev, path].map(|ptr| unsafe { CStr::from_ptr(ptr) });
+        let read = || {
+            let text = |s: &CStr| {
+                s.to_str()
+                    .map(str::to_owned)
+                    .map_err(|_| git2::Error::from_str("Invalid revision or request"))
+            };
+            review::read(
+                filesystem_path(dir)?,
+                &text(kind)?,
+                &text(rev)?,
+                filesystem_path(path)?,
+                offset,
+            )
+        };
+        let data = read().unwrap_or_else(|e| {
+            let mut bytes = vec![0];
+            bytes.extend_from_slice(e.message().as_bytes());
+            bytes
+        });
+        if data.len() <= capacity {
+            unsafe {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), out, data.len());
+            }
+        }
+        data.len() as isize
+    })
+    .unwrap_or(-3)
+}

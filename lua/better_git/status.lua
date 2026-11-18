@@ -80,16 +80,13 @@ local function render(v)
 							)
 							if not v.fold[hid] then
 								for n, line in ipairs(hunk.lines) do
-									add(
-										'      ' .. jobs.display(line),
-										{
-											id = hid .. '\0' .. n,
-											entry = e,
-											hunk = h,
-											n = n,
-											hl = line:match '^%+' and 'DiffAdd' or line:match '^%-' and 'DiffDelete',
-										}
-									)
+									add('      ' .. jobs.display(line), {
+										id = hid .. '\0' .. n,
+										entry = e,
+										hunk = h,
+										n = n,
+										hl = line:match '^%+' and 'DiffAdd' or line:match '^%-' and 'DiffDelete',
+									})
 								end
 							end
 						end
@@ -328,8 +325,7 @@ local function visit(v, placement)
 	end
 	local e = row.entry
 	if revision(e) then
-		local raw = jobs.git(v.repo, { 'show', '--no-ext-diff', '--color=never', e.old }).stdout
-		return view.text(v.repo, 'Revision', raw, placement)
+		return require('better_git.revision').open(v.repo, e.old, placement)
 	end
 	if e.layer == 'Conflicts' then
 		return require('better_git.inspect').conflict(v.repo, e.path)
@@ -349,7 +345,7 @@ local function visit(v, placement)
 	local path = old and e.old or e.path
 	local blob = old and (e.layer == 'Staged' and 'HEAD:' or ':') or (e.layer == 'Staged' and ':')
 	if blob then
-		view.text(v.repo, 'Blob', jobs.git(v.repo, { 'show', blob .. path }).stdout, placement)
+		return require('better_git.revision').blob(v.repo, blob == ':' and ':index' or 'HEAD', path, placement, lineno)
 	else
 		vim.cmd[placement == 'tab' and 'tabedit' or placement or 'edit'] {
 			args = { vim.fn.fnameescape(v.repo.root .. '/' .. path) },

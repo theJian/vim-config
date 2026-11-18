@@ -127,3 +127,65 @@ pub(crate) fn snapshot(dir: &Path) -> Result<Vec<u8>, git2::Error> {
     }
     Ok(out)
 }
+
+pub(crate) fn read(
+    dir: &Path,
+    kind: &str,
+    rev: &str,
+    path: &Path,
+    offset: usize,
+) -> Result<Vec<u8>, git2::Error> {
+    let repo = Repository::discover(dir)?;
+    let mut out = vec![1]; // Success discriminator, including empty blobs.
+    if kind == "blob" {
+        let id = if rev == ":index" {
+            repo.index()?
+                .get_path(path, 0)
+                .ok_or_else(|| git2::Error::from_str("Path absent from index"))?
+                .id
+        } else {
+            repo.revparse_single(rev)?
+                .peel_to_tree()?
+                .get_path(path)?
+                .id()
+        };
+        let blob = repo.find_blob(id)?;
+        if blob.size() >= 64 * 1024 * 1024 {
+            return Err(git2::Error::from_str("Blob exceeds the view limit"));
+        }
+        out.extend_from_slice(blob.content());
+        return Ok(out);
+    }
+    let commit = repo.revparse_single(rev)?.peel_to_commit()?;
+    match kind {
+        "commit" => {
+            field(&mut out, commit.id().to_string().as_bytes());
+            field(&mut out, commit.author().name_bytes());
+            field(&mut out, commit.author().email_bytes());
+            field(&mut out, commit.time().seconds().to_string().as_bytes());
+            field(
+                &mut out,
+                commit
+                    .parent_ids()
+                    .map(|p| p.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .as_bytes(),
+            );
+            field(&mut out, commit.message_bytes());
+        }
+        "log" => {
+            let mut walk = repo.revwalk()?;
+            walk.set_sorting(git2::Sort::TIME | git2::Sort::TOPOLOGICAL)?;
+            walk.push(commit.id())?;
+            for id in walk.skip(offset).take(100) {
+                let item = repo.find_commit(id?)?;
+                field(&mut out, item.id().to_string().as_bytes());
+                field(&mut out, item.author().name_bytes());
+                field(&mut out, item.summary_bytes().unwrap_or_default());
+            }
+        }
+        _ => return Err(git2::Error::from_str("Unknown Git read operation")),
+    }
+    Ok(out)
+}
