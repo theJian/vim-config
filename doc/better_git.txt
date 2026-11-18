@@ -86,7 +86,8 @@ cherry-pick, revert, stash, reset, bisect, patch files, mailboxes, submodules,
 subtrees, worktrees, sparse checkouts, notes and bundles. Git supplies hooks,
 filters, signing and transport. Select the interactive terminal option -T
 when a command needs terminal input. The process view shows the command,
-exit status and bounded output. Press gr to refresh, yy to copy, x to stop
+exit code, working directory and bounded output as Git runs. Press <Tab> to
+fold output, gr to refresh, yy to copy the command, x to stop
 the running job or r to review and replay an eligible command.
 
 The commit editor supports :write to save a draft and ? for staged preview,

@@ -318,19 +318,33 @@ end
 
 function M.process(repo)
 	local v = view.open(repo, 'Processes')
+	local folded = {}
 	local function refresh()
 		local rows = {}
 		for _, item in ipairs(jobs.history(repo)) do
+			local state = item.state:upper()
+			local exit = item.code and '  exit ' .. item.code or ''
+			local label = (folded[item] and '> ' or 'v ') .. state .. '  ' .. jobs.display(item.command) .. exit
 			table.insert(
 				rows,
-				{ text = ('%s  %s'):format(item.state, jobs.display(item.command)), item = item, hl = 'Title' }
+				{ text = label, item = item, id = item, hl = item.state == 'failed' and 'DiagnosticError' or 'Title' }
 			)
-			for _, line in ipairs(jobs.lines(item.output or '')) do
-				table.insert(rows, { text = '  ' .. jobs.display(line), item = item })
+			if not folded[item] then
+				table.insert(rows, { text = '  ' .. jobs.display(item.root), item = item })
+				for _, line in ipairs(jobs.lines(item.output or '')) do
+					table.insert(rows, { text = '  ' .. jobs.display(line), item = item })
+				end
 			end
 		end
 		view.render(v, rows)
 	end
+	view.bind(v, '<Tab>', function()
+		local r = view.row(v)
+		if r then
+			folded[r.item] = not folded[r.item]
+			refresh()
+		end
+	end)
 	view.bind(v, 'yy', function()
 		local r = view.row(v)
 		if r then
@@ -374,13 +388,19 @@ function M.process(repo)
 			row.item.job:kill(15)
 		end
 	end)
-	api.nvim_create_autocmd('User', {
-		pattern = 'BetterGitChanged',
-		callback = function()
-			if not api.nvim_buf_is_valid(v.buf) then
-				return true
+	local listener = api.nvim_create_autocmd('User', {
+		pattern = 'BetterGitProcess',
+		callback = function(ev)
+			if ev.data.common == repo.common then
+				refresh()
 			end
-			refresh()
+		end,
+	})
+	api.nvim_create_autocmd('BufWipeout', {
+		buffer = v.buf,
+		once = true,
+		callback = function()
+			api.nvim_del_autocmd(listener)
 		end,
 	})
 	refresh()

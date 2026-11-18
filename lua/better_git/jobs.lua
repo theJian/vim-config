@@ -1,5 +1,16 @@
 local M = { executable = 'git' }
 local locks, histories = {}, {}
+local process_updates = {}
+function M.process_changed(repo)
+	if process_updates[repo.common] then
+		return
+	end
+	process_updates[repo.common] = true
+	vim.defer_fn(function()
+		process_updates[repo.common] = nil
+		vim.api.nvim_exec_autocmds('User', { pattern = 'BetterGitProcess', data = { common = repo.common } })
+	end, 40)
+end
 local unpack = unpack or table.unpack
 
 function M.start(fn)
@@ -135,11 +146,12 @@ local function run(repo, args, opts)
 			root = repo.root,
 			state = 'running',
 			output = '',
-			args = vim.deepcopy(args),
+			args = M.redact(table.concat(args, ' ')) == table.concat(args, ' ') and vim.deepcopy(args) or nil,
 			replay = opts.replay,
 		}
 		local history = M.history(repo)
 		table.insert(history, 1, log)
+		M.process_changed(repo)
 		if #history > 100 then
 			table.remove(history)
 		end
@@ -157,11 +169,29 @@ local function run(repo, args, opts)
 			{ cwd = repo.root, stdin = opts.stdin, env = editor and editor.env or { GIT_TERMINAL_PROMPT = '0' } }
 		local stdout, stderr = '', ''
 		if log then
+			local scheduled
+			local function output()
+				if scheduled then
+					return
+				end
+				scheduled = true
+				vim.defer_fn(function()
+					scheduled = false
+					if log.code ~= nil then
+						return
+					end
+					local complete = (stdout:match '^(.*\n)' or '') .. (stderr:match '^(.*\n)' or '')
+					log.output = (log.truncated and '[earlier output truncated]\n' or '')
+						.. M.redact(complete:sub(-output_limit))
+					M.process_changed(repo)
+				end, 80)
+			end
 			sys.stdout = function(err, data)
 				if err or data then
 					local cut
 					stdout, cut = tail(stdout, err or data)
 					log.truncated = log.truncated or cut
+					output()
 				end
 			end
 			sys.stderr = function(err, data)
@@ -169,6 +199,7 @@ local function run(repo, args, opts)
 					local cut
 					stderr, cut = tail(stderr, err or data)
 					log.truncated = log.truncated or cut
+					output()
 				end
 			end
 		end
@@ -195,10 +226,7 @@ local function run(repo, args, opts)
 		local body = result.stdout .. result.stderr
 		log.truncated = log.truncated or #body > output_limit
 		log.output = (log.truncated and '[earlier output truncated]\n' or '') .. M.redact(body:sub(-output_limit))
-		-- Only replay commands whose operands can be reconstructed without secrets.
-		if M.redact(table.concat(args, ' ')) ~= table.concat(args, ' ') then
-			log.args = nil
-		end
+		M.process_changed(repo)
 	end
 	if result.code ~= 0 and not opts.allow_failure then
 		error(M.redact(vim.trim(result.stderr ~= '' and result.stderr or result.stdout)), 0)

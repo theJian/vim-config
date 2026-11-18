@@ -43,6 +43,30 @@ jobs.start(function()
 			assert(vim.list_contains(items, wanted), vim.inspect { wanted, items })
 			cb(wanted)
 		end
+		-- Gate a child on a file so the test can inspect its output before exit.
+		local result
+		jobs.start(function()
+			result = jobs.git(repo, {
+				'-c',
+				'alias.progress-test=!printf "fetching refs\\n"; for wait in 1 2 3 4 5 6 7 8; do test -f .git/release-test && exit 0; sleep 1; done; exit 1',
+				'progress-test',
+			}, { write = true })
+		end)
+		require('better_git.inspect').process(repo)
+		assert(vim.wait(4000, function()
+			return vim.fn.search('^  fetching refs$', 'nw') > 0
+		end))
+		assert(vim.fn.search('RUNNING', 'nw') > 0)
+		vim.api.nvim_feedkeys(vim.keycode '<Tab>', 'mx', false)
+		assert(vim.fn.search('^  fetching refs$', 'nw') == 0)
+		vim.api.nvim_feedkeys('q', 'mx', false)
+		vim.fn.writefile({}, dir .. '/.git/release-test')
+		assert(vim.wait(4000, function()
+			return result
+		end))
+		require('better_git.inspect').process(repo)
+		assert(vim.fn.search('FINISHED.*exit 0', 'nw') > 0)
+		vim.api.nvim_feedkeys('q', 'mx', false)
 		local base = repo.oid
 		git(dir, 'switch', '-qc', 'topic')
 		put(dir, 'topic change')

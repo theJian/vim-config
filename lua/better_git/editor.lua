@@ -84,6 +84,7 @@ function M.open(key, path, channel)
 		end
 		session.abort = nil
 		session.log.state = 'running'
+		require('better_git.jobs').process_changed(session.repo)
 		pcall(vim.rpcnotify, channel, 'nvim_set_var', 'better_git_editor_exit', code)
 	end
 	local function finish(code)
@@ -132,6 +133,7 @@ function M.open(key, path, channel)
 		finish(1)
 	end
 	session.log.state = 'waiting for editor'
+	require('better_git.jobs').process_changed(session.repo)
 	api.nvim_create_autocmd('BufWriteCmd', { buffer = buf, callback = save })
 	api.nvim_create_autocmd('BufWipeout', {
 		buffer = buf,
