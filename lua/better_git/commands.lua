@@ -57,6 +57,9 @@ end
 
 local function operand(v, key, values)
 	local r = v.repo
+	if key == 'wipref' then
+		return require('better_git.wip').ref(r)
+	end
 	if key == 'revision' or key == 'base' or key == 'good' or key == 'bad' then
 		return ref(r, key)
 	elseif key == 'tag' or key == 'branch' then
@@ -153,15 +156,10 @@ local function special(v, name)
 			views.text(repo, 'Output', r.stdout .. r.stderr)
 		end
 	elseif name == 'wip-snapshot' then
-		local oid = vim.trim(jobs.git(repo, { 'stash', 'create', 'Better Git WIP' }).stdout)
-		if oid == '' then
-			return vim.notify 'No tracked edits to snapshot'
-		end
-		jobs.git(
-			repo,
-			{ 'update-ref', '--create-reflog', '-m', 'Better Git snapshot', 'refs/wip/better-git', oid },
-			{ write = true }
-		)
+		local oid = require('better_git.wip').capture(repo, 'manual snapshot')
+		vim.notify(oid and 'Saved snapshot ' .. oid:sub(1, 10) or 'No new tracked state to snapshot')
+	elseif name == 'wip-toggle' then
+		return require('better_git.wip').toggle(repo)
 	elseif name == 'push-with-lease' then
 		local remote = operand(v, 'remote', {})
 		if not remote then

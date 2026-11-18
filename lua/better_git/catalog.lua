@@ -278,9 +278,10 @@ return {
 		'',
 		'WIP',
 		{ 's', 'wip-snapshot', 'special' },
-		{ 'l', 'wip-log', 'log', '--reflog refs/wip/better-git' },
-		{ 'd', 'wip-diff', 'read', 'diff refs/wip/better-git' },
-		{ 'r', 'wip-restore', 'confirm', 'restore --source refs/wip/better-git -- $path' },
+		{ 't', 'wip-toggle', 'special' },
+		{ 'l', 'wip-log', 'log', '-g $wipref' },
+		{ 'd', 'wip-diff', 'read', 'diff $wipref' },
+		{ 'r', 'wip-restore', 'confirm', 'restore --source $wipref -- $path' },
 	},
 	{
 		'',
