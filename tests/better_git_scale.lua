@@ -53,12 +53,29 @@ assert(vim.wait(15000, function()
 end))
 assert(api.nvim_buf_line_count(0) == 101)
 api.nvim_win_set_cursor(0, { 101, 0 })
-api.nvim_feedkeys(vim.keycode '<CR>', 'mx', false)
+api.nvim_feedkeys(vim.keycode '<CR><CR>', 'mx', false)
 assert(
 	vim.wait(15000, function()
 		return api.nvim_buf_line_count(0) == 201
 	end),
 	'Second page failed'
+)
+local v = require('better_git.view').buffers[api.nvim_get_current_buf()]
+local seen = {}
+for _, row in ipairs(v.rows) do
+	if row.oid then
+		assert(not seen[row.oid], 'Duplicate commit in overlapping page requests')
+		seen[row.oid] = true
+	end
+end
+assert(vim.tbl_count(seen) == 200)
+vim.cmd 'BetterGit do log-graph'
+assert(
+	vim.wait(10000, function()
+		local graph = require('better_git.view').buffers[api.nvim_get_current_buf()]
+		return graph ~= v and graph and graph.rows[1] and graph.rows[1].oid and graph.rows[1].text:match '^%*'
+	end),
+	'Graph rows lost commit identity'
 )
 clock:stop()
 clock:close()

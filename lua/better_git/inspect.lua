@@ -23,12 +23,12 @@ local log_defaults = {}
 
 function M.log(repo, argv)
 	local v = view.open(repo, 'Log')
-	local rows, offset = {}, 0
+	local rows, offset, generation = {}, 0, 0
+	local loading, tip = false, repo.oid
 	local defaults = log_defaults[repo.root] or require('better_git.config').options(repo.root, 'Log view')
 	local limit = defaults.limit or require('better_git.config').page_size
 	local margin = defaults.margin ~= false
 	local style = defaults.style or 'author'
-	local page_start = 1
 	local function redraw(has_more)
 		local visible = vim.list_slice(rows)
 		for _, r in ipairs(visible) do
@@ -39,59 +39,79 @@ function M.log(repo, argv)
 		end
 		view.render(v, visible)
 	end
-	local function more()
-		local count
-		page_start = #rows + 1
+	local function page()
+		local next_rows = {}
 		if not argv or #argv == 0 then
-			local fields = vim.split(
-				require('better_git.revision').read(repo, 'log', repo.oid, '', offset),
-				'\0',
-				{ plain = true }
-			)
-			count = math.min(limit, (#fields - 1) / 3)
-			for i = 1, count * 3, 3 do
-				local oid, author, subject = fields[i], fields[i + 1], fields[i + 2]
-				table.insert(
-					rows,
-					{ label = oid:sub(1, 10) .. '  ' .. subject, author = author, date = '', oid = oid, id = oid }
-				)
+			if tip == '' then
+				return next_rows, 0
 			end
-		else
-			local args = { 'log', '--decorate=short', '--format=%H%x00%h %d %s', '-n' .. limit, '--skip=' .. offset }
-			vim.list_extend(args, argv)
-			local lines = jobs.lines(jobs.git(repo, args).stdout)
-			count = #lines
-			for _, line in ipairs(lines) do
-				local oid, label = line:match '^(%x+)%z(.*)$'
-				if oid then
-					table.insert(rows, { label = label, author = '', date = '', id = oid, oid = oid })
-				end
-			end
-		end
-		offset = offset + count
-		if count > 0 then
-			local args = { 'log', '--no-walk=unsorted', '--format=%H%x00%an%x00%as%x00%D' }
-			for i = page_start, #rows do
-				table.insert(args, rows[i].oid)
-			end
-			local meta = jobs.lines(jobs.git(repo, args).stdout)
+			local fields =
+				vim.split(require('better_git.revision').read(repo, 'log', tip, '', offset), '\0', { plain = true })
+			local count = math.min(limit, (#fields - 1) / 3)
+			local args = { 'log', '--no-walk=unsorted', '--format=%H%x00%as%x00%D' }
 			local by_id = {}
-			for _, line in ipairs(meta) do
-				local f = vim.split(line, '\0', { plain = true })
-				by_id[f[1]] = f
+			for i = 1, count * 3, 3 do
+				local oid = fields[i]
+				local row = {
+					label = oid:sub(1, 10) .. '  ' .. fields[i + 2],
+					author = fields[i + 1],
+					date = '',
+					oid = oid,
+					id = oid,
+				}
+				table.insert(next_rows, row)
+				table.insert(args, oid)
+				by_id[oid] = row
 			end
-			for i = page_start, #rows do
-				local r = rows[i]
-				local f = by_id[r.oid]
-				if f then
-					r.author, r.date = f[2], f[3]
-					if (not argv or #argv == 0) and f[4] ~= '' then
-						r.label = r.label .. ' (' .. f[4] .. ')'
+			if count > 0 then
+				for _, line in ipairs(jobs.lines(jobs.git(repo, args).stdout)) do
+					local oid, date, refs = line:match '^(%x+)%z(.-)%z(.*)$'
+					local row = by_id[oid]
+					if row then
+						row.date = date
+						if refs ~= '' then
+							row.label = row.label .. ' (' .. refs .. ')'
+						end
 					end
 				end
 			end
+			return next_rows, count
 		end
+		local reflog = vim.list_contains(argv, '-g')
+		local format = '--format=%H%x00%an%x00%as%x00%h %d ' .. (reflog and '%gd %gs' or '%s')
+		local args = { 'log', '--no-color', '--decorate=short', format, '-n' .. limit, '--skip=' .. offset }
+		vim.list_extend(args, argv)
+		local count = 0
+		for _, line in ipairs(jobs.lines(jobs.git(repo, args).stdout)) do
+			local prefix, oid, author, date, label = line:match '^(.-)(%x+)%z(.-)%z(.-)%z(.*)$'
+			if oid then
+				count = count + 1
+				local id = reflog and (oid .. ':' .. (offset + count)) or oid
+				table.insert(next_rows, { label = prefix .. label, author = author, date = date, id = id, oid = oid })
+			elseif line ~= '' then
+				table.insert(next_rows, { label = line, author = '', date = '' })
+			end
+		end
+		return next_rows, count
+	end
+	local function more()
+		if loading or not api.nvim_buf_is_valid(v.buf) then
+			return false
+		end
+		local request = generation
+		loading = true
+		local ok, additions, count = pcall(page)
+		if request ~= generation or not api.nvim_buf_is_valid(v.buf) then
+			return false
+		end
+		loading = false
+		if not ok then
+			error(additions, 0)
+		end
+		vim.list_extend(rows, additions)
+		offset = offset + count
 		redraw(count == limit)
+		return true
 	end
 	for k, p in pairs { ['<CR>'] = false, o = 'split', O = 'tab' } do
 		view.bind(v, k, function()
@@ -102,7 +122,9 @@ function M.log(repo, argv)
 			if row.more then
 				return more()
 			end
-			require('better_git.revision').open(repo, row.oid, p or nil)
+			if row.oid then
+				require('better_git.revision').open(repo, row.oid, p or nil)
+			end
 		end)
 	end
 	view.bind(v, 'yy', function()
@@ -124,6 +146,7 @@ function M.log(repo, argv)
 		elseif name == 'log-move-to-parent' or name == 'log-move-to-revision' then
 			local r = view.row(v)
 			local oid
+			local win = api.nvim_get_current_win()
 			if name == 'log-move-to-parent' then
 				assert(r and r.oid, 'Select a commit')
 				oid = vim.trim(jobs.git(repo, { 'rev-parse', r.oid .. '^' }).stdout)
@@ -135,18 +158,21 @@ function M.log(repo, argv)
 				oid =
 					vim.trim(jobs.git(repo, { 'rev-parse', '--verify', '--end-of-options', rev .. '^{commit}' }).stdout)
 			end
-			while true do
+			while api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == v.buf do
 				for i, item in ipairs(rows) do
 					if item.oid == oid then
-						api.nvim_win_set_cursor(0, { i, 0 })
+						api.nvim_win_set_cursor(win, { i, 0 })
 						return
 					end
 				end
 				if not (v.rows[#v.rows] and v.rows[#v.rows].more) then
 					error('Revision outside this log', 0)
 				end
-				more()
+				if not more() then
+					return
+				end
 			end
+			return
 		elseif name == 'toggle-margin' or name == 'toggle-margin-details' then
 			margin = not margin
 			return redraw(has_more)
@@ -174,10 +200,17 @@ function M.log(repo, argv)
 		elseif name == 'log-toggle-commit-limit' then
 			limit = limit == 100 and 25 or 100
 		end
-		offset, rows = 0, {}
+		generation = generation + 1
+		local request = generation
+		loading = true
 		if not argv or #argv == 0 then
-			repo.oid = vim.trim(jobs.git(repo, { 'rev-parse', 'HEAD' }).stdout)
+			local head = jobs.git(repo, { 'rev-parse', '--verify', 'HEAD' }, { allow_failure = true })
+			if generation ~= request then
+				return
+			end
+			tip = head.code == 0 and vim.trim(head.stdout) or ''
 		end
+		offset, rows, loading = 0, {}, false
 		more()
 	end
 	view.bind(v, 'gr', function()
@@ -264,14 +297,11 @@ function M.modules(repo)
 						.. (dirty and ' [modified]' or '')
 				end
 			end
-			table.insert(
-				rows,
-				{
-					text = jobs.display(path .. '  ' .. oid:sub(1, 10) .. '  ' .. label),
-					path = root,
-					initialized = initialized,
-				}
-			)
+			table.insert(rows, {
+				text = jobs.display(path .. '  ' .. oid:sub(1, 10) .. '  ' .. label),
+				path = root,
+				initialized = initialized,
+			})
 		end
 	end
 	local v = view.open(repo, 'Submodules')

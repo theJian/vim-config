@@ -211,11 +211,11 @@ return {
 		{ 'r', 'log-range', 'log', '$range' },
 		{ 'f', 'log-file', 'log', '--follow -- $path' },
 		{ 'p', 'log-first-parent', 'log', '--first-parent' },
-		{ 'g', 'log-graph', 'read', 'log --graph --decorate --oneline -n100' },
+		{ 'g', 'log-graph', 'log', '--graph' },
 		{ 'G', 'log-grep', 'log', '--grep $pattern' },
 		{ 'A', 'log-author', 'log', '--author $author' },
 		{ 'S', 'log-pickaxe', 'log', '-S $pattern' },
-		{ 'h', 'reflog', 'read', 'reflog -n100 $revision' },
+		{ 'h', 'reflog', 'log', '-g $revision' },
 		{ 'c', 'cherries', 'read', 'cherry -v $revision HEAD' },
 	},
 	{
