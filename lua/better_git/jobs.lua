@@ -144,7 +144,7 @@ local function run(repo, args, opts)
 			table.remove(history)
 		end
 	end
-	local editor = opts.editor and require('better_git.editor').session(repo, log)
+	local editor = opts.editor and require('better_git.editor').session(repo, log, opts.sequence, opts.accept_sequence)
 	local result = coroutine.yield(function(done)
 		if opts.terminal then
 			local ok, err = pcall(terminal, repo, argv, editor, log, done)

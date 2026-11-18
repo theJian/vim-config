@@ -3,9 +3,9 @@ local M, sessions = {}, {}
 local drafts = {}
 local client = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h') .. '/editor_client.lua'
 
-function M.session(repo, log)
+function M.session(repo, log, sequence, accept_sequence)
 	local key = tostring(vim.uv.hrtime())
-	local session = { repo = repo, log = log }
+	local session = { repo = repo, log = log, sequence = sequence, accept_sequence = accept_sequence }
 	local jobs = require 'better_git.jobs'
 	local config = jobs.git(repo, { 'config', '--get', 'core.commentString' }, { allow_failure = true })
 	if config.code ~= 0 then
@@ -44,6 +44,17 @@ function M.open(key, path, channel)
 	local session = assert(sessions[key], 'Expired Git editor request')
 	assert(not session.abort, 'Editor already active')
 	path = assert(vim.uv.fs_realpath(path), 'Missing Git editor file')
+	local todo = vim.fs.basename(path) == 'git-rebase-todo'
+	local lines = vim.fn.readfile(path)
+	if todo and session.sequence then
+		lines = session.sequence(lines)
+		session.sequence = nil
+		if session.accept_sequence then
+			assert(vim.fn.writefile(lines, path) == 0, 'Cannot write Git rebase todo')
+			vim.rpcnotify(channel, 'nvim_set_var', 'better_git_editor_exit', 0)
+			return
+		end
+	end
 	local origin = api.nvim_get_current_win()
 	local buf = api.nvim_create_buf(false, true)
 	vim.cmd 'botright split'
@@ -52,10 +63,9 @@ function M.open(key, path, channel)
 	api.nvim_buf_set_name(buf, 'better-git-editor://' .. key .. '/' .. vim.fs.basename(path))
 	vim.bo[buf].buftype = 'acwrite'
 	vim.bo[buf].bufhidden = 'wipe'
-	vim.bo[buf].filetype = vim.fs.basename(path) == 'git-rebase-todo' and 'gitrebase' or 'gitcommit'
-	api.nvim_buf_set_lines(buf, 0, -1, false, vim.fn.readfile(path))
+	vim.bo[buf].filetype = todo and 'gitrebase' or 'gitcommit'
+	api.nvim_buf_set_lines(buf, 0, -1, false, lines)
 	vim.bo[buf].modified = false
-	local todo = vim.bo[buf].filetype == 'gitrebase'
 	local compose = require 'better_git.compose'
 	local action
 	if todo then

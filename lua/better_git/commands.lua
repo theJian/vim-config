@@ -234,6 +234,13 @@ local function special(v, name)
 			local r = jobs.git(repo, args, { write = true, editor = true })
 			views.text(repo, 'Output', r.stdout .. r.stderr)
 		end
+	elseif name:match '^commit%-instant%-' or name:match '^rebase%-.+%-commit$' then
+		local rev = operand(v, 'revision', {})
+		if not rev then
+			return
+		end
+		local verb = name:match '^commit%-instant%-(.+)' or name:match '^rebase%-(.+)%-commit$'
+		return require('better_git.rewrite').run(repo, check_arg(rev), verb == 'remove' and 'drop' or verb)
 	elseif name == 'branch-spinoff' or name == 'branch-spinout' then
 		local new = jobs.input 'New branch: '
 		if new and status.saved(repo) then
