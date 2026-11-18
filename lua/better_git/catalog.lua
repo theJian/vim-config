@@ -13,6 +13,9 @@ return {
 	{
 		'c',
 		'Commit',
+		{ 'A', 'commit-alter', 'editor', 'commit --edit $amendfix' },
+		{ 'n', 'commit-augment', 'editor', 'commit --squash $revision' },
+		{ 'W', 'commit-revise', 'editor', 'commit $rewordfix' },
 		options = {
 			{ '-s', '--signoff' },
 			{ '-S', '--gpg-sign' },
@@ -30,6 +33,8 @@ return {
 	{
 		'b',
 		'Branch',
+		{ 'o', 'branch-orphan', 'confirm', 'switch --orphan $name' },
+		{ 't', 'checkout-remote-ref', 'write', 'switch --track $revision' },
 		{ 's', 'branch-spinoff', 'special' },
 		{ 'S', 'branch-spinout', 'special' },
 		{ 'b', 'branch-checkout', 'write', 'switch $branch' },
@@ -47,6 +52,10 @@ return {
 	{
 		'm',
 		'Merge',
+		{ 's', 'merge-squash', 'write', 'merge --squash $revision' },
+		{ 'n', 'merge-nocommit', 'write', 'merge --no-commit $revision' },
+		{ 'e', 'merge-editmsg', 'editor', 'merge --edit $revision' },
+		{ 'p', 'merge-preview', 'read', 'diff $mergebaseRange' },
 		options = { { '-n', '--no-ff' }, { '-s', '--squash' }, { '-c', '--no-commit' } },
 		{ 'm', 'merge-plain', 'editor', 'merge $revision' },
 		{ 'f', 'merge-ff-only', 'write', 'merge --ff-only $revision' },
@@ -56,6 +65,7 @@ return {
 	{
 		'r',
 		'Rebase',
+		{ 'f', 'rebase-autosquash', 'rewrite', 'rebase -i --autosquash $revision' },
 		options = { { '-a', '--autosquash' }, { '-m', '--rebase-merges' }, { '-s', '--autostash' } },
 		{ 'r', 'rebase-onto', 'rewrite', 'rebase $revision' },
 		{ 'u', 'rebase-onto-upstream', 'rewrite', 'rebase @{upstream}' },
@@ -91,11 +101,13 @@ return {
 	{
 		'X',
 		'Reset',
+		{ 'w', 'reset-worktree', 'confirm', 'restore --worktree --source $revision -- .' },
+		{ 'F', 'file-checkout', 'confirm', 'restore --worktree --staged --source $revision -- $path' },
 		{ 's', 'reset-soft', 'confirm', 'reset --soft $revision' },
 		{ 'm', 'reset-mixed', 'confirm', 'reset --mixed $revision' },
 		{ 'h', 'reset-hard', 'confirm', 'reset --hard $revision' },
 		{ 'k', 'reset-keep', 'confirm', 'reset --keep $revision' },
-		{ 'i', 'reset-index', 'confirm', 'restore --staged --source $revision -- $path' },
+		{ 'i', 'reset-index', 'confirm', 'restore --staged --source $revision -- .' },
 		{ 'f', 'restore-file', 'confirm', 'restore --source $revision --worktree -- $path' },
 	},
 	{
@@ -122,6 +134,7 @@ return {
 	{
 		'M',
 		'Remote',
+		{ 'D', 'remote-set-push-default', 'write', 'config remote.pushDefault $remote' },
 		{ 'f', 'remote-add-fetch-refspec', 'confirm', 'config --add $fetchkey $refspec' },
 		{ 'l', 'remote-list', 'read', 'remote -v' },
 		{ 'a', 'remote-add', 'write', 'remote add $name $url' },
@@ -134,6 +147,9 @@ return {
 	{
 		'f',
 		'Fetch',
+		{ 'p', 'fetch-from-pushremote', 'write', 'fetch $pushremote' },
+		{ 'b', 'fetch-branch', 'write', 'fetch $remote $remoteBranch' },
+		{ 'm', 'fetch-modules', 'write', 'fetch --recurse-submodules=yes' },
 		options = { { '-p', '--prune' }, { '-t', '--tags' } },
 		{ 'f', 'fetch-from-upstream', 'write', 'fetch' },
 		{ 'e', 'fetch-from-remote', 'write', 'fetch $remote' },
@@ -143,6 +159,8 @@ return {
 	{
 		'F',
 		'Pull',
+		{ 'u', 'pull-from-upstream', 'editor', 'pull' },
+		{ 'p', 'pull-from-pushremote', 'editor', 'pull $pushremote $currentbranch' },
 		{ 'f', 'pull-ff-only', 'write', 'pull --ff-only $remote $remoteBranch' },
 		{ 'm', 'pull-merge', 'editor', 'pull --no-rebase $remote $remoteBranch' },
 		{ 'r', 'pull-rebase', 'rewrite', 'pull --rebase $remote $remoteBranch' },
@@ -150,6 +168,11 @@ return {
 	{
 		'P',
 		'Push',
+		{ 'P', 'push-current-to-pushremote', 'publish', 'push $pushremote HEAD' },
+		{ 'U', 'push-current-to-upstream', 'publish', 'push $upremote $updest' },
+		{ 'T', 'push-tag', 'publish', 'push $remote tag $tag' },
+		{ 'm', 'push-matching', 'publish', 'push $remote :' },
+		{ 'o', 'push-other', 'publish', 'push $remote $refspec' },
 		{ 'p', 'push-current', 'publish', 'push $remote $pushspec' },
 		{ 'u', 'push-set-upstream', 'publish', 'push -u $remote $pushspec' },
 		{ 't', 'push-tags', 'publish', 'push --tags $remote' },
@@ -178,6 +201,10 @@ return {
 	{
 		'l',
 		'Log',
+		{ 'b', 'log-branches', 'log', '--branches' },
+		{ 'H', 'log-head', 'log', 'HEAD' },
+		{ 'u', 'log-related', 'log', 'HEAD $upstream' },
+		{ 'R', 'reflog-head', 'log', '-g HEAD' },
 		{ 'l', 'log-current', 'log', '' },
 		{ 'a', 'log-all', 'log', '--all' },
 		{ 'o', 'log-other', 'log', '$revision' },
@@ -242,6 +269,7 @@ return {
 	{
 		'',
 		'Subtree',
+		{ 'c', 'subtree-add-commit', 'write', 'subtree add --prefix $newpath $revision' },
 		{ 'a', 'subtree-add', 'write', 'subtree add --prefix $newpath $remote $remoteBranch' },
 		{ 'm', 'subtree-merge', 'editor', 'subtree merge --prefix $path $revision' },
 		{ 's', 'subtree-split', 'write', 'subtree split --prefix $path -b $name' },
@@ -270,6 +298,9 @@ return {
 	{
 		'',
 		'Notes',
+		{ 'p', 'notes-prune', 'confirm', 'notes prune' },
+		{ 'c', 'notes-merge-commit', 'write', 'notes merge --commit' },
+		{ 'x', 'notes-merge-abort', 'confirm', 'notes merge --abort' },
 		options = { { '-r', '--ref', 'Notes ref' } },
 		{ 's', 'notes-show', 'read', 'notes show $revision' },
 		{ 'a', 'notes-add', 'editor', 'notes add $revision' },
@@ -281,6 +312,7 @@ return {
 	{
 		'',
 		'Patches',
+		{ 'w', 'patch-save', 'special' },
 		{ 'f', 'format-patch', 'write', 'format-patch -o $directory $range' },
 		{ 's', 'show-patch', 'read', 'show --format=email $revision' },
 		{ 'a', 'apply-patch', 'write', 'apply $patchfile' },

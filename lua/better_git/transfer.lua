@@ -7,20 +7,23 @@ end
 
 function M.spin(repo, name, stay)
 	local branch = vim.trim(jobs.git(repo, { 'symbolic-ref', '--short', 'HEAD' }).stdout)
-	local head, upstream = checked(repo, 'HEAD'), checked(repo, '@{upstream}')
-	local base = vim.trim(jobs.git(repo, { 'merge-base', head, upstream }).stdout)
+	local head = checked(repo, 'HEAD')
+	local function upstream_tip()
+		local r = jobs.git(repo, { 'rev-parse', '--verify', '@{upstream}' }, { allow_failure = true })
+		return r.code == 0 and vim.trim(r.stdout) or nil
+	end
+	local upstream = upstream_tip()
+	local base = upstream and vim.trim(jobs.git(repo, { 'merge-base', head, upstream }).stdout) or head
+	local dirty = jobs.git(repo, { 'status', '--porcelain', '-z' }).stdout ~= ''
 	local msg = ('Create %s at %s and move %s to %s?'):format(name, head:sub(1, 10), branch, base:sub(1, 10))
 	if jobs.choose(msg, { 'Cancel', 'Run' }) ~= 'Run' then
 		return
 	end
 	jobs.transaction(repo, function()
-		assert(
-			checked(repo, 'HEAD') == head and checked(repo, '@{upstream}') == upstream,
-			'Branch changed; review again'
-		)
-		jobs.git(repo, { 'switch', '-c', name }, { write = true })
+		assert(checked(repo, 'HEAD') == head and upstream_tip() == upstream, 'Branch changed; review again')
+		jobs.git(repo, { 'switch', '-c', name, '--track', branch }, { write = true })
 		jobs.git(repo, { 'update-ref', '-m', 'Better Git spin', 'refs/heads/' .. branch, base, head }, { write = true })
-		if stay then
+		if stay and not dirty then
 			jobs.git(repo, { 'switch', branch }, { write = true })
 		end
 	end)

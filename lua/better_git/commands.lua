@@ -5,7 +5,7 @@ local jobs = require 'better_git.jobs'
 local status = require 'better_git.status'
 local views = require 'better_git.view'
 local M = { actions = {}, families = {} }
-local options = {}
+local options, subtree = {}, nil
 local function settings(repo, family)
 	local scope = repo.root .. '\0' .. family[2]
 	if not options[scope] then
@@ -67,6 +67,31 @@ end
 
 local function operand(v, key, values)
 	local r = v.repo
+	if key == 'amendfix' or key == 'rewordfix' or key == 'mergebaseRange' then
+		local rev = operand(v, 'revision', values)
+		if not rev then
+			return
+		end
+		if key == 'mergebaseRange' then
+			return 'HEAD...' .. rev
+		end
+		return '--fixup=' .. (key == 'amendfix' and 'amend:' or 'reword:') .. rev
+	end
+	if key == 'upstream' then
+		return '@{upstream}'
+	end
+	if key == 'currentbranch' then
+		return r.branch
+	end
+	if key == 'pushremote' or key == 'upremote' or key == 'updest' then
+		local atom = key == 'pushremote' and 'push:remotename'
+			or key == 'upremote' and 'upstream:remotename'
+			or 'upstream:remoteref'
+		local result =
+			vim.trim(jobs.git(r, { 'for-each-ref', '--format=%(' .. atom .. ')', 'refs/heads/' .. r.branch }).stdout)
+		assert(result ~= '', 'Configure the branch remote first')
+		return key == 'updest' and ('HEAD:' .. result) or result
+	end
 	if key == 'wipref' then
 		return require('better_git.wip').ref(r)
 	end
@@ -152,6 +177,20 @@ local function special(v, name)
 		end
 	elseif name == 'list-repositories' then
 		return require('better_git').repositories()
+	elseif name == 'patch-save' then
+		local rev = ref(repo, 'revision')
+		if not rev then
+			return
+		end
+		local dest = jobs.input 'Save patch to file: '
+		if not dest then
+			return
+		end
+		local data = jobs.git(repo, { 'format-patch', '-1', '--stdout', check_arg(rev) }).stdout
+		if vim.uv.fs_stat(dest) and not approve(repo, { 'Overwrite', dest }) then
+			return
+		end
+		assert(vim.fn.writefile(vim.split(data, '\n', { plain = true }), dest, 'b') == 0, 'Cannot write patch')
 	elseif name == 'git-terminal' then
 		vim.cmd.botright 'new'
 		vim.fn.jobstart({ vim.o.shell }, { cwd = repo.root, term = true })
@@ -297,23 +336,23 @@ local function special(v, name)
 end
 
 local function unavailable(repo, family, a)
+	if family[2] == 'Subtree' and subtree == false then
+		return 'git-subtree is unavailable'
+	end
 	if
 		repo.bare
-		and vim.tbl_contains(
-			{
-				'Commit',
-				'Rebase',
-				'Merge',
-				'Cherry-pick',
-				'Revert',
-				'Stash',
-				'Selection',
-				'Sparse',
-				'Submodule',
-				'File',
-			},
-			family[2]
-		)
+		and vim.tbl_contains({
+			'Commit',
+			'Rebase',
+			'Merge',
+			'Cherry-pick',
+			'Revert',
+			'Stash',
+			'Selection',
+			'Sparse',
+			'Submodule',
+			'File',
+		}, family[2])
 	then
 		return 'requires a working tree'
 	end
@@ -378,7 +417,7 @@ function M.run(v, name)
 			end
 			values[key] = value
 			-- A path following -- is always literal (including an initial dash).
-			token = args[#args] == '--' and value or check_arg(value)
+			token = (args[#args] == '--' or key == 'amendfix' or key == 'rewordfix') and value or check_arg(value)
 		end
 		table.insert(args, token)
 	end
@@ -428,6 +467,11 @@ function M.run(v, name)
 end
 
 function M.menu(v, family, parent)
+	if family and family[2] == 'Subtree' and subtree == nil then
+		local path = jobs.git(v.repo, { '--exec-path' }).stdout
+		subtree = vim.fn.executable(vim.fs.joinpath(vim.trim(path), 'git-subtree')) == 1
+			or vim.fn.executable 'git-subtree' == 1
+	end
 	local origin = api.nvim_get_current_win()
 	vim.cmd 'botright 12new'
 	local win = api.nvim_get_current_win()
