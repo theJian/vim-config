@@ -79,6 +79,17 @@ jobs.start(function()
 		run('tag-create', { 'v1', 'HEAD' })
 		run('tag-release', { 'v2', 'Annotated', 'Version two' })
 		assert(git(dir, 'cat-file', '-t', 'v2') == 'tag')
+		if vim.fn.executable 'ssh-keygen' == 1 then
+			local key = root .. '/fixture-key'
+			local generated = vim.system({ 'ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', key }):wait()
+			assert(generated.code == 0, generated.stderr)
+			vim.fn.writefile({ 't@example.test ' .. vim.fn.readfile(key .. '.pub')[1] }, root .. '/signers')
+			git(dir, 'config', 'gpg.format', 'ssh')
+			git(dir, 'config', 'user.signingkey', key)
+			git(dir, 'config', 'gpg.ssh.allowedSignersFile', root .. '/signers')
+			run('tag-release', { 'v3', 'Signed', 'Signed release' })
+			git(dir, 'verify-tag', 'v3')
+		end
 		run('checkout', { 'refs/tags/v1' })
 		assert(git(dir, 'rev-parse', '--abbrev-ref', 'HEAD') == 'HEAD')
 		run('branch-or-checkout', { 'Enter revision...', 'new-topic', 'HEAD' })
