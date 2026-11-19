@@ -185,7 +185,7 @@ function M.todo(buf, session)
 	end
 end
 
-function M.message(session, buf, win, previous)
+function M.message(session, buf, previous)
 	local history = histories[session.repo.root] or {}
 	histories[session.repo.root] = history
 	local cursor = 0
@@ -201,7 +201,7 @@ function M.message(session, buf, win, previous)
 			local diff = jobs.git(session.repo, { 'diff', '--cached', '--no-color', '--no-ext-diff' }).stdout
 			local v = require('better_git.view').text(session.repo, 'Staged preview', diff, 'split')
 			session.preview = v.buf
-			api.nvim_set_current_win(win)
+			api.nvim_set_current_win(assert(vim.fn.win_findbuf(buf)[1], 'Commit editor closed'))
 		elseif choice == 'Insert previous message' then
 			local rows = jobs.lines(jobs.git(session.repo, { 'log', '-n30', '--format=%H %s' }).stdout)
 			local selected = jobs.choose('Commit message history', rows)
@@ -221,8 +221,8 @@ function M.message(session, buf, win, previous)
 			if trailer then
 				api.nvim_buf_set_lines(
 					buf,
-					api.nvim_win_get_cursor(win)[1],
-					api.nvim_win_get_cursor(win)[1],
+					api.nvim_win_get_cursor(assert(vim.fn.win_findbuf(buf)[1], 'Commit editor closed'))[1],
+					api.nvim_win_get_cursor(assert(vim.fn.win_findbuf(buf)[1], 'Commit editor closed'))[1],
 					false,
 					{ '', trailer }
 				)
@@ -257,8 +257,8 @@ function M.message(session, buf, win, previous)
 			if identity then
 				api.nvim_buf_set_lines(
 					buf,
-					api.nvim_win_get_cursor(win)[1],
-					api.nvim_win_get_cursor(win)[1],
+					api.nvim_win_get_cursor(assert(vim.fn.win_findbuf(buf)[1], 'Commit editor closed'))[1],
+					api.nvim_win_get_cursor(assert(vim.fn.win_findbuf(buf)[1], 'Commit editor closed'))[1],
 					false,
 					{ tag .. ': ' .. identity }
 				)

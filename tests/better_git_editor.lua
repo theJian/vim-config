@@ -92,5 +92,64 @@ api.nvim_feedkeys(vim.keycode '<C-c><C-c>', 'mx', false)
 finished()
 assert(vim.trim(git('log', '-1', '--format=%s', 'HEAD^')) == 'New root subject')
 assert(vim.trim(git('log', '-1', '--format=%s')) == 'later')
+local original = vim.trim(git('rev-parse', 'HEAD'))
+local hook = root .. '/.git/hooks/commit-msg'
+vim.fn.writefile({ '#!/bin/sh', 'echo rejected-message >&2', 'exit 1' }, hook)
+assert(vim.uv.fs_chmod(hook, 493))
+local result
+local function begin_amend()
+	result = nil
+	jobs.start(function()
+		result = jobs.git(repo, { 'commit', '--amend' }, { write = true, editor = true, allow_failure = true })
+	end)
+	assert(vim.wait(6000, function()
+		return vim.bo.filetype == 'gitcommit'
+	end))
+end
+begin_amend()
+api.nvim_buf_set_lines(0, 0, -1, false, { 'Recovered after rejection' })
+vim.ui.select = function(_, _, cb)
+	cb 'Resume editing'
+end
+local draft = api.nvim_get_current_buf()
+vim.cmd.close { bang = true }
+assert(vim.wait(5000, function()
+	return api.nvim_get_current_buf() == draft
+end))
+assert(vim.bo.modified and api.nvim_get_current_line() == 'Recovered after rejection')
+api.nvim_feedkeys(vim.keycode '<C-c><C-c>', 'mx', false)
+assert(vim.wait(6000, function()
+	return result
+end))
+assert(result.code ~= 0 and result.stderr:find('rejected-message', 1, true), vim.inspect(result))
+assert(vim.trim(git('rev-parse', 'HEAD')) == original)
+assert(vim.fn.delete(hook) == 0)
+begin_amend()
+vim.ui.select = function(items, _, cb)
+	assert(vim.list_contains(items, 'Recover last draft'))
+	cb 'Recover last draft'
+end
+api.nvim_feedkeys('?', 'mx', false)
+assert(vim.wait(5000, function()
+	return api.nvim_get_current_line() == 'Recovered after rejection'
+end))
+api.nvim_feedkeys(vim.keycode '<C-c><C-c>', 'mx', false)
+assert(vim.wait(6000, function()
+	return result
+end) and result.code == 0)
+assert(vim.trim(git('log', '-1', '--format=%s')) == 'Recovered after rejection')
+local before = vim.trim(git('rev-parse', 'HEAD'))
+result = nil
+jobs.start(function()
+	result = jobs.git(repo, { 'rebase', '-i', '--root' }, { write = true, editor = true, allow_failure = true })
+end)
+assert(vim.wait(6000, function()
+	return vim.bo.filetype == 'gitrebase'
+end))
+api.nvim_feedkeys(vim.keycode '<C-c><C-k>', 'mx', false)
+assert(vim.wait(6000, function()
+	return result
+end) and result.code ~= 0)
+assert(vim.trim(git('rev-parse', 'HEAD')) == before and git('status', '--porcelain') == '')
 vim.fn.delete(root, 'rf')
 print 'Better Git editor finish and abort passed'
