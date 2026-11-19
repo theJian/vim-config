@@ -97,7 +97,9 @@ the running job or r to review and replay an eligible command.
 The commit editor supports :write to save a draft and ? for staged preview,
 message history, trailers and recovery of a previous failed commit draft.
 In the interactive rebase editor ? changes instructions and moves rows.
-The same finish and abort keys work in both editors.
+The same finish and abort keys work in both editors. Closing a modified
+editor offers to resume or abort the waiting Git operation. After a rejected
+commit-message hook, use ? and Recover last draft in the next commit editor.
 
 Use b h to shelve a local branch and b H to restore it. The shelved ref
 lives under refs/shelved/ and retains its reflog. Copying a reflog requires
@@ -114,6 +116,13 @@ The upper diff windows show index stages 2 and 3 and the result window
 edits the worktree file. :BetterGitResolve offers the base, either side,
 staging the edited result, resolving a deletion and returning to status.
 Visit the operation row in status to continue, skip or abort the sequence.
+
+Use :BetterGit do log-trace-definition to trace a function or line range.
+In a working file, blame-echo toggles attribution as the cursor moves. From a
+committed blob, blame-removal identifies the first-parent commit that removes
+each line within the selected history. Lines surviving at the endpoint carry
+the label "survives". Copy a commit with yy and use pop-revision-stack in an
+editable buffer to insert its abbreviation and subject.
 
 Use :BetterGit do wip-toggle to enable snapshots of tracked changes in the
 current worktree. Snapshots run around Git writes and on file saves. The WIP
