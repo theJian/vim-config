@@ -23,19 +23,27 @@ function M.open(repo, args)
 	local options = vim.deepcopy(defaults[repo.root] or require('better_git.config').options(repo.root, 'Diff view'))
 	local context = options.context or 3
 	local reverse, word = false, options.word
-	local file, use_filter
+	local paths, use_filter = {}, false
 	local base = {}
 	for _, arg in ipairs(vim.list_slice(args, 2)) do
 		if use_filter then
-			file = arg
+			table.insert(paths, arg)
 		elseif arg == '--' then
 			use_filter = true
+		elseif vim.startswith(arg, '--unified=') then
+			local size = arg:match '^%-%-unified=(%d+)$'
+			assert(size, 'Enter a nonnegative number of context lines')
+			context = tonumber(size)
+		elseif arg == '--word-diff' or arg == '--word-diff=plain' then
+			word = true
 		else
 			table.insert(base, arg)
 		end
 	end
-	local patch_start
+	local patch_start, generation = nil, 0
 	local function refresh()
+		generation = generation + 1
+		local request = generation
 		local argv = { 'diff', '--no-color', '--no-ext-diff', '--stat', '--patch' }
 		vim.list_extend(argv, base)
 		table.insert(argv, '--unified=' .. context)
@@ -45,25 +53,26 @@ function M.open(repo, args)
 		if word then
 			table.insert(argv, '--word-diff=plain')
 		end
-		if use_filter and file then
-			vim.list_extend(argv, { '--', file })
+		if use_filter and #paths > 0 then
+			table.insert(argv, '--')
+			vim.list_extend(argv, paths)
 		end
 		local output = jobs.git(repo, argv).stdout
+		if request ~= generation or not api.nvim_buf_is_valid(v.buf) then
+			return
+		end
 		local rows = { { text = jobs.display(table.concat(argv, ' ')), hl = 'Title' } }
 		patch_start = nil
 		for _, line in ipairs(jobs.lines(output)) do
 			if not patch_start and vim.startswith(line, 'diff --git ') then
 				patch_start = #rows + 1
 			end
-			table.insert(
-				rows,
-				{
-					text = jobs.display(line),
-					hl = line:match '^%+' and 'DiffAdd'
-						or line:match '^%-' and 'DiffDelete'
-						or line:match '^@@' and 'Title',
-				}
-			)
+			table.insert(rows, {
+				text = jobs.display(line),
+				hl = line:match '^%+' and 'DiffAdd'
+					or line:match '^%-' and 'DiffDelete'
+					or line:match '^@@' and 'Title',
+			})
 		end
 		view.render(v, rows)
 	end
@@ -99,11 +108,12 @@ function M.open(repo, args)
 			vim.bo[v.buf].syntax = vim.bo[v.buf].syntax == 'diff' and '' or 'diff'
 			return
 		elseif name == 'diff-toggle-file-filter' then
-			if not file then
-				file = jobs.input 'Filter by repository path: '
+			if #paths == 0 then
+				local file = jobs.input 'Filter by repository path: '
 				if not file or file == '' then
 					return
 				end
+				paths = { file }
 			end
 			use_filter = not use_filter
 		elseif name == 'jump-to-diffstat-or-diff' then

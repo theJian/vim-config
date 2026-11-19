@@ -55,6 +55,14 @@ jobs.start(function()
 		local removal = require('better_git.blame').open(repo, 'src/a', base .. '..' .. tip, true, 1, true)
 		assert(removal.rows[1].oid == tip, 'Expected attribution to the removing commit')
 		removal.back()
+		local diff = require('better_git.diff').open(
+			repo,
+			{ 'diff', '--unified=0', '--word-diff', base .. '..' .. tip, '--', 'src/a' }
+		)
+		assert(diff.rows[1].text:find('--unified=0', 1, true))
+		diff.diff 'diff-toggle-refine-hunk'
+		assert(not diff.rows[1].text:find('--word-diff', 1, true))
+		diff.back()
 		local bundle = root .. '/demo.bundle'
 		run('bundle-create', { bundle, 'main' })
 		run('bundle-verify', { bundle })
