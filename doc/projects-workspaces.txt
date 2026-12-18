@@ -141,23 +141,25 @@ before execution. The current 'shell' and 'shellcmdflag' are used.
 PROJECT-LOCAL CONFIGURATION	    *better-start-nvim-projects-configuration*
 
 `<leader>pe` opens `.nvim-project.json` in the project root. This JSON file
-sets command defaults and local editing options:
+sets project command defaults:
 
 >json
     {
       "configure": "cmake -S . -B build",
       "compile": "cmake --build build",
       "run": "./build/app",
-      "test": "ctest --test-dir build",
-      "options": { "shiftwidth": 2, "expandtab": true }
+      "test": "ctest --test-dir build"
     }
 <
 
 Command defaults also recognize Cargo, npm, Make, CMake, and Go projects.
-Local editing options are `shiftwidth`, `tabstop`, `softtabstop`, `expandtab`,
-`textwidth`, and `spell`; they apply on buffer entry. Project commands only
-run through an explicit menu action. Commands are shell strings, so quote
-paths as in your shell.
+Project commands only run through an explicit menu action. Commands are shell
+strings, so quote paths as in your shell.
+
+For per-project editing options, use `.editorconfig` (indentation,
+`max_line_length`, `spelling_language`, line endings; see
+|better-start-nvim-indent|) or `.nvim.lua` (Neovim-specific settings such as
+`spell` and LSP overrides; see |'exrc'|).
 
 ==============================================================================
 PERSISTENCE			      *better-start-nvim-projects-persistence*

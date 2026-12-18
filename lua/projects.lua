@@ -328,7 +328,6 @@ function M.config(root)
 		type(value) == 'table' and (next(value) == nil or not vim.islist(value)),
 		'Project configuration must be a JSON object'
 	)
-	assert(value.options == nil or type(value.options) == 'table', 'Project options must be an object')
 	return value
 end
 
@@ -346,8 +345,7 @@ function M.edit_config()
 			'  "configure": "",',
 			'  "compile": "",',
 			'  "run": "",',
-			'  "test": "",',
-			'  "options": {}',
+			'  "test": ""',
 			'}',
 		})
 	end
@@ -586,22 +584,6 @@ function M.setup()
 			local root = detect_root(path)
 			if root then
 				known[M.normalize(root)] = true
-			end
-			local ok, root_config = pcall(M.config, root or M.root(path))
-			if not ok then
-				vim.notify(root_config, vim.log.levels.WARN)
-				return
-			end
-			-- Explicitly allow only buffer-local editing preferences; no exrc or arbitrary Lua.
-			for _, option in ipairs { 'shiftwidth', 'tabstop', 'softtabstop', 'expandtab', 'textwidth', 'spell' } do
-				if root_config.options and root_config.options[option] ~= nil then
-					pcall(
-						api.nvim_set_option_value,
-						option,
-						root_config.options[option],
-						option == 'spell' and { win = 0 } or { buf = ev.buf }
-					)
-				end
 			end
 		end,
 	})
