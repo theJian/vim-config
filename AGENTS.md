@@ -29,6 +29,7 @@ Read the relevant source before changing behavior or bindings; avoid duplicating
 - `doc/prelude.txt` - Common utilities and table package API
 - `doc/ffi.txt` - Rust library, Lua module API, build, and verification
 - `doc/projects-workspaces.txt` - Project and workspace bindings, settings, persistence, and verification
+- `doc/indent.txt` - Language indentation baselines, sniffing, precedence, and verification
 
 ## Architecture
 
@@ -39,6 +40,8 @@ Read the relevant source before changing behavior or bindings; avoid duplicating
 - `lua/options.lua` - Editor options
 - `lua/keymaps.lua` - Keyboard mappings and leader setup
 - `lua/autocmds.lua` - Automatic behavior, including auto-save
+- `lua/indent.lua` - Indentation baseline helper, buffer sniffer, and :DetectIndent
+- `after/ftplugin/*.lua` - Native per-filetype indentation baselines
 - `after/plugin/*.lua` - Native plugin configuration scripts
 - `lua/ui.lua` - UI options and colorscheme installation and setup
 - `lua/better_statusline.lua` - Cached native statusline, window bars, and tabline
@@ -66,6 +69,7 @@ cargo build --release
 nvim --headless -u NONE -i NONE -l tests/ffi_git.lua
 nvim --headless -u NONE -i NONE -l tests/better_statusline.lua
 nvim --headless -u NONE -i NONE -l tests/prelude.lua
+nvim --headless -u NONE -i NONE -l tests/indent.lua
 nvim --headless -u NONE -i NONE -l tests/workspaces.lua
 nvim --headless -u NONE -i NONE -l tests/workspaces_restart.lua
 nvim --headless -u NONE -i NONE -l tests/workspaces_review.lua

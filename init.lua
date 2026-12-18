@@ -31,6 +31,7 @@ require 'ui'
 require 'keymaps'
 require('workspaces').setup()
 require('projects').setup()
+require('indent').setup()
 require 'autocmds'
 
 require('which_key').setup {

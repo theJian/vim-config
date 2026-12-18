@@ -112,6 +112,9 @@ Package declarations		|better-start-nvim-prelude|
 Rust native modules		|better-start-nvim-ffi|
     Build the shared library and request asynchronous Git branch and status data.
 
+Indentation			|better-start-nvim-indent|
+    Language baselines, buffer-content sniffing, and :DetectIndent.
+
 ==============================================================================
 HELP INSTALLATION				      *better-start-nvim-help*
 

@@ -1,0 +1,129 @@
+*indent.txt*  Indentation baselines and detection
+
+INDENTATION					    *better-start-nvim-indent*
+
+Filetype plugins set indentation defaults. A |FileType| autocommand then
+infers indentation from the buffer, keeping the defaults for new or
+ambiguous files. EditorConfig and modelines can override the result.
+
+Part of |better-start-nvim|.
+
+CONTENTS
+
+    Option semantics		|better-start-nvim-indent-semantics|
+    Filetype baselines		|better-start-nvim-indent-ftplugin|
+    Content sniffing		|better-start-nvim-indent-sniffing|
+    Precedence			|better-start-nvim-indent-precedence|
+    Commands and API		|better-start-nvim-indent-api|
+    Verification		|better-start-nvim-indent-verification|
+
+==============================================================================
+OPTION SEMANTICS			 *better-start-nvim-indent-semantics*
+
+Managed buffers apply the four indentation options consistently with Neovim's
+built-in EditorConfig module:
+
+- Spaces of width N: `expandtab` on, `shiftwidth` = N, `softtabstop` = -1,
+  and `tabstop` = N.
+- Tabs of width N (default 4): `expandtab` off, `tabstop` = N,
+  `shiftwidth` = 0, and `softtabstop` = 0.
+
+`lua/options.lua` sets the global fallback to tabs of width 4 (`expandtab`
+off, `tabstop` = 4, `shiftwidth` = 0, `softtabstop` = 0).
+
+==============================================================================
+FILETYPE BASELINES			  *better-start-nvim-indent-ftplugin*
+
+Scripts under `after/ftplugin/` call `require('indent').ftplugin(style,
+width)` for configured filetypes and register `'setlocal expandtab<
+shiftwidth< softtabstop< tabstop<'` cleanup in `b:undo_ftplugin`.
+
+- 2 spaces: `javascript`, `javascriptreact`, `typescript`, `typescriptreact`,
+  `css`, `scss`, `less`, `html`, `json`, `jsonc`, `astro`, `yaml`, `xml`,
+  `toml`, `markdown`, `elixir`, `lisp`, `fennel`, `query`, and `vim`.
+- 4 spaces: `python`, `rust`, `c`, `cpp`, `c3`, `solidity`, `erlang`, `sh`,
+  and `bash`.
+- Tabs (width 4): `lua`, `go`, `odin`, and `make`.
+
+==============================================================================
+CONTENT SNIFFING			  *better-start-nvim-indent-sniffing*
+
+`lua/indent.lua` inspects up to the first 512 lines of a loaded buffer to
+detect whether existing code uses tabs or 2, 4, or 8 spaces:
+
+- Blank lines, whitespace-only lines, `/* ... */` block comments, leading `*`
+  comment continuation lines, 1-space alignment, and mixed leading spaces and
+  tabs are ignored.
+- Tabs win when at least 2 tab-indented lines are found and outnumber
+  space-indented lines.
+- Spaces win when at least 2 space-indented lines are found, outnumber
+  tab-indented lines, and positive adjacent-line indent deltas yield a unique
+  winner among widths 2, 4, and 8.
+- Buffers with fewer than 2 indented lines, ties, or unsupported widths leave
+  the filetype baseline untouched.
+
+Special buffers (`buftype` non-empty, `nomodifiable`, `binary`) and filetypes
+`make`, `gitcommit`, `gitrebase`, `diff`, `patch`, `help`, `oil`, and
+`terminal` skip automatic sniffing.
+
+==============================================================================
+PRECEDENCE				*better-start-nvim-indent-precedence*
+
+On a normal file open, Neovim applies settings in this order.
+
+1. The buffer inherits global defaults from `lua/options.lua`.
+2. Filetype plugins apply language defaults.
+3. The NativeIndent |FileType| callback applies a clear detection result.
+4. |editorconfig| and |modeline| settings override the options they set.
+
+Use `.editorconfig` for project indentation. A later |FileType| callback
+in `.nvim.lua` can also override detection. Earlier assignments, including
+global settings from project scripts, may be overwritten.
+
+Switching buffers preserves manual edits. Changing the filetype runs
+detection again. For files without a filetype, use |:DetectIndent|.
+
+==============================================================================
+COMMANDS AND API			       *better-start-nvim-indent-api*
+
+:DetectIndent						      *:DetectIndent*
+    Re-run content sniffing on the current buffer regardless of excluded
+    filetypes or prior overrides, apply any clear result, and report the
+    detected or retained setting.
+
+`require('indent')` exports:
+
+setup()					    *better-start-nvim-indent-setup()*
+    Create or clear the `NativeIndent` augroup, register its |FileType|
+    callback calling `apply(ev.buf)`, and define |:DetectIndent|.
+
+ftplugin({style}, {width?}, {buf?})	 *better-start-nvim-indent-ftplugin()*
+    Apply a `'spaces'` or `'tabs'` baseline to `{buf}` (default current
+    buffer) and record cleanup in `b:undo_ftplugin`. `{width}` is required
+    for `'spaces'` and defaults to `4` for `'tabs'`. Return `true` when
+    applied, or `false` if `{buf}` is invalid. Raise an error for
+    unsupported `{style}` values on valid buffers.
+
+detect({buf?})				   *better-start-nvim-indent-detect()*
+    Inspect up to the first 512 lines of `{buf}` (default current buffer)
+    and return `{ style = 'tabs'|'spaces', width = N }`, or `nil` when
+    `{buf}` is invalid or indentation is absent, unsupported, or ambiguous.
+
+apply({buf?}, {opts?})			    *better-start-nvim-indent-apply()*
+    Run `detect({buf})` and apply any clear result to `{buf}` (default
+    current buffer), returning the detected table or `nil`. Skip special
+    buffers and excluded filetypes unless `{opts}` has `{ force = true }`.
+
+==============================================================================
+VERIFICATION			      *better-start-nvim-indent-verification*
+
+Run from the repository root without loading plugins:
+
+>sh
+    nvim --headless -u NONE -i NONE -l tests/indent.lua
+<
+
+------------------------------------------------------------------------------
+See also: |better-start-nvim|
+
+ vim:tw=78:ts=8:noet:ft=help:norl:
