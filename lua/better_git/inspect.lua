@@ -158,6 +158,7 @@ function M.log(repo, argv)
 				oid =
 					vim.trim(jobs.git(repo, { 'rev-parse', '--verify', '--end-of-options', rev .. '^{commit}' }).stdout)
 			end
+			local pages = 0
 			while api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == v.buf do
 				for i, item in ipairs(rows) do
 					if item.oid == oid then
@@ -168,6 +169,8 @@ function M.log(repo, argv)
 				if not (v.rows[#v.rows] and v.rows[#v.rows].more) then
 					error('Revision outside this log', 0)
 				end
+				pages = pages + 1
+				assert(pages <= 20, 'Revision not found in loaded history')
 				if not more() then
 					return
 				end
@@ -324,6 +327,7 @@ function M.process(repo)
 		for _, item in ipairs(jobs.history(repo)) do
 			local state = item.state:upper()
 			local exit = item.code and '  exit ' .. item.code or ''
+			folded[item] = folded[item] == nil and (item.state == 'finished') or folded[item]
 			local label = (folded[item] and '> ' or 'v ') .. state .. '  ' .. jobs.display(item.command) .. exit
 			table.insert(
 				rows,
@@ -461,14 +465,15 @@ function M.conflict(repo, path, rebuild)
 	vim.cmd.diffthis()
 	local function side(i, place)
 		local s = sides[i]
-		view.source(repo, s.name, s.data, place)
-		vim.wo.winbar = s.name .. (s.absent and ' [deleted]' or ' [read-only]')
+		local sv = view.source(repo, s.name, s.data, place, { allow_empty = true })
+		view.set_winbar(sv.buf, 0, s.name .. (s.absent and ' [deleted]' or ' [read-only]'))
 		vim.cmd.diffthis()
 	end
 	side(2, 'split')
 	side(3, 'vsplit')
 	api.nvim_set_current_win(result)
-	vim.wo.winbar = 'Result   :write save   :BetterGitResolve actions'
+	view.set_winbar(buf, result, 'Result   :write save   :BetterGitResolve actions')
+	vim.w[result].better_statusline_skip_winbar = true
 	local function back()
 		if api.nvim_tabpage_is_valid(tab) then
 			api.nvim_set_current_tabpage(tab)
@@ -497,6 +502,20 @@ function M.conflict(repo, path, rebuild)
 			elseif choice == choices[6] then
 				back()
 			elseif choice == choices[4] then
+				local markers = false
+				for _, line in ipairs(api.nvim_buf_get_lines(buf, 0, -1, false)) do
+					if line:match '^<<<<<<<' or line:match '^=======' or line:match '^>>>>>>>' then
+						markers = true
+						break
+					end
+				end
+				if
+					markers
+					and jobs.choose('Conflict markers remain in file. Stage anyway?', { 'Cancel', 'Stage anyway' })
+						~= 'Stage anyway'
+				then
+					return
+				end
 				if vim.bo[buf].modified then
 					api.nvim_buf_call(buf, function()
 						vim.cmd.write()
@@ -527,13 +546,16 @@ function M.conflict(repo, path, rebuild)
 			end
 		end)
 	end, { force = true })
-	local tabnr = api.nvim_tabpage_get_number(tab)
-	api.nvim_create_autocmd('TabClosed', {
-		pattern = tostring(tabnr),
-		once = true,
+	local target_tab = tab
+	local watcher
+	watcher = api.nvim_create_autocmd('TabClosed', {
 		callback = function()
-			if api.nvim_buf_is_valid(buf) then
-				pcall(api.nvim_buf_del_user_command, buf, 'BetterGitResolve')
+			if not api.nvim_tabpage_is_valid(target_tab) then
+				api.nvim_del_autocmd(watcher)
+				if api.nvim_buf_is_valid(buf) then
+					vim.b[buf].better_statusline_skip_winbar = nil
+					pcall(api.nvim_buf_del_user_command, buf, 'BetterGitResolve')
+				end
 			end
 		end,
 	})

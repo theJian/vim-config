@@ -2,10 +2,37 @@ local jobs = require 'better_git.jobs'
 local M = {}
 
 function M.paths(entry)
-	if entry.code == 'R' then
+	if entry.code == 'R' or entry.code == 'C' then
 		return { entry.old, entry.path }
 	end
 	return { entry.path }
+end
+
+---Describe a whole-file change when a diff contains zero content hunks.
+---@param entry table? File entry with optional `code`.
+---@param raw? string Raw unified diff output.
+---@return string label Parenthesized reason.
+function M.describe_empty(entry, raw)
+	raw = raw or ''
+	if raw:match 'mode 120000' or raw:match 'index [^\n]+ 120000' or (entry and entry.code == 'T') then
+		return '(symlink change)'
+	end
+	if raw:match 'mode 160000' or raw:match 'index [^\n]+ 160000' then
+		return '(submodule change)'
+	end
+	if raw:match 'GIT binary patch' or raw:match 'Binary files ' then
+		return '(binary file)'
+	end
+	if raw:match '\nold mode ' or raw:match '^old mode ' or raw:match '\nnew mode ' then
+		return '(mode change)'
+	end
+	if (entry and entry.code == 'C') or raw:match '\ncopy from ' then
+		return '(copied file)'
+	end
+	if (entry and entry.code == 'R') or raw:match '\nrename from ' then
+		return '(renamed file)'
+	end
+	return '(empty file)'
 end
 
 function M.read(repo, entry)
@@ -146,16 +173,24 @@ function M.discard_staged(repo, text)
 end
 
 function M.apply(repo, entry, raw, index, first, last, action, final_hunk)
-	assert(M.read(repo, entry) == raw, 'The diff changed. Refresh and select again.')
 	local reverse = action ~= 'stage' and action ~= 'apply'
-	local patch = M.select(raw, index, first, last, reverse)
+	local patch
 	if final_hunk then
+		assert(index <= final_hunk, 'Select a valid hunk range')
 		local header, hunks = M.parse(raw)
+		for _, line in ipairs(header) do
+			if line:match '^old mode' or line:match '^new mode' or line:match '^rename ' or line:match '^copy ' then
+				error('Use a file action for mode changes and renames', 0)
+			end
+		end
 		for i = index, final_hunk do
+			M.select(raw, i, nil, nil, reverse)
 			table.insert(header, hunks[i].title)
 			vim.list_extend(header, hunks[i].lines)
 		end
 		patch = table.concat(header, '\n') .. '\n'
+	else
+		patch = M.select(raw, index, first, last, reverse)
 	end
 	local args = { 'apply', '--whitespace=nowarn' }
 	if reverse then
@@ -164,10 +199,13 @@ function M.apply(repo, entry, raw, index, first, last, action, final_hunk)
 	if action == 'stage' or action == 'unstage' then
 		table.insert(args, '--cached')
 	end
-	if action == 'discard' and entry.layer == 'Staged' then
-		return M.discard_staged(repo, patch)
-	end
-	jobs.git(repo, args, { write = true, stdin = patch })
+	return jobs.transaction(repo, function()
+		assert(M.read(repo, entry) == raw, 'The diff changed. Refresh and select again.')
+		if action == 'discard' and entry.layer == 'Staged' then
+			return M.discard_staged(repo, patch)
+		end
+		jobs.git(repo, args, { write = true, stdin = patch })
+	end)
 end
 
 return M

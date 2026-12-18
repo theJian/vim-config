@@ -3,16 +3,68 @@ local M, sessions = {}, {}
 local drafts = {}
 local client = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h') .. '/editor_client.lua'
 
+local function infer_comment(lines)
+	local markers = { '#', ';', '%', '!', '@', '$', '^', '*' }
+	local standard = {
+		'Please enter the commit message',
+		'Lines starting with',
+		'Rebase ',
+		'Commands:',
+		'These lines can be re-ordered',
+		'On branch ',
+		'HEAD detached',
+		'Changes to be committed:',
+		'Changes not staged for commit:',
+		'Untracked files:',
+		'Write a message for tag:',
+		'Conflicts:',
+		'Your branch ',
+		'no changes added to commit',
+		'It looks like you may be committing',
+		'You are currently ',
+	}
+	for i = #lines, 1, -1 do
+		local line = lines[i]
+		for _, m in ipairs(markers) do
+			if vim.startswith(line, m .. ' ') then
+				local rest = line:sub(3)
+				for _, phrase in ipairs(standard) do
+					if vim.startswith(rest, phrase) then
+						return m
+					end
+				end
+			end
+		end
+	end
+	for i = #lines, 1, -1 do
+		local line = lines[i]
+		if line ~= '' then
+			for _, m in ipairs(markers) do
+				if line == m or vim.startswith(line, m .. ' ') then
+					return m
+				end
+			end
+			break
+		end
+	end
+	return '#'
+end
+
 function M.session(repo, log, sequence, accept_sequence)
 	local key = tostring(vim.uv.hrtime())
 	local session = { repo = repo, log = log, sequence = sequence, accept_sequence = accept_sequence }
 	local jobs = require 'better_git.jobs'
 	local config = jobs.git(repo, { 'config', '--get', 'core.commentString' }, { allow_failure = true })
-	if config.code ~= 0 then
+	local comment = config.code == 0 and vim.trim(config.stdout) or ''
+	if comment == '' then
 		config = jobs.git(repo, { 'config', '--get', 'core.commentChar' }, { allow_failure = true })
+		comment = config.code == 0 and vim.trim(config.stdout) or ''
+		if comment == 'auto' then
+			comment = ''
+		end
 	end
-	if config.code == 0 then
-		session.comment = vim.trim(config.stdout)
+	if comment ~= '' then
+		session.comment = comment
 	end
 	sessions[key] = session
 	local server = vim.v.servername
@@ -29,7 +81,7 @@ function M.session(repo, log, sequence, accept_sequence)
 			GIT_TERMINAL_PROMPT = '0',
 		},
 		close = function(code)
-			if session.message then
+			if session.is_commit and session.message then
 				drafts[repo.root] = code ~= 0 and session.message or nil
 			end
 			sessions[key] = nil
@@ -44,7 +96,10 @@ function M.open(key, path, channel)
 	local session = assert(sessions[key], 'Expired Git editor request')
 	assert(not session.abort, 'Editor already active')
 	path = assert(vim.uv.fs_realpath(path), 'Missing Git editor file')
-	local todo = vim.fs.basename(path) == 'git-rebase-todo'
+	local name = vim.fs.basename(path)
+	local todo = name == 'git-rebase-todo'
+	local is_commit = name == 'COMMIT_EDITMSG' or name == 'MERGE_MSG' or name == 'SQUASH_MSG'
+	session.is_commit = is_commit
 	local lines = vim.fn.readfile(path)
 	if todo and session.sequence then
 		lines = session.sequence(lines)
@@ -55,29 +110,41 @@ function M.open(key, path, channel)
 			return
 		end
 	end
+	if not session.comment or session.comment == '' then
+		session.comment = infer_comment(lines)
+	end
 	local origin = api.nvim_get_current_win()
 	local buf = api.nvim_create_buf(false, true)
 	vim.cmd 'botright split'
 	local win = api.nvim_get_current_win()
 	api.nvim_win_set_buf(win, buf)
-	api.nvim_buf_set_name(buf, 'better-git-editor://' .. key .. '/' .. vim.fs.basename(path))
+	api.nvim_buf_set_name(buf, 'better-git-editor://' .. key .. '/' .. name)
 	vim.bo[buf].buftype = 'acwrite'
 	vim.bo[buf].bufhidden = 'hide'
-	vim.bo[buf].filetype = todo and 'gitrebase' or 'gitcommit'
+	vim.bo[buf].filetype = todo and 'gitrebase' or is_commit and 'gitcommit' or 'git'
 	api.nvim_buf_set_lines(buf, 0, -1, false, lines)
 	vim.bo[buf].modified = false
 	local compose = require 'better_git.compose'
-	local action
-	if todo then
-		action = compose.todo(buf, session)
-	else
-		action = compose.message(session, buf, drafts[session.repo.root])
-	end
+	local view = require 'better_git.view'
 	local bar = 'Git editor   ? actions   <C-c><C-c> finish   <C-c><C-k> abort'
-	vim.wo[win].winbar = bar
+	view.set_winbar(buf, win, bar)
+	local wrote, recorded = false, false
+	local function record_commit(buf_lines)
+		if is_commit and not recorded then
+			recorded = true
+			compose.record_message(session.repo, buf_lines, session.comment)
+		end
+	end
 	local function save()
 		assert(vim.fn.writefile(api.nvim_buf_get_lines(buf, 0, -1, false), path) == 0, 'Cannot save Git draft')
 		vim.bo[buf].modified = false
+		wrote = true
+	end
+	local function reopen()
+		vim.cmd 'botright split'
+		win = api.nvim_get_current_win()
+		api.nvim_win_set_buf(win, buf)
+		view.set_winbar(buf, win, bar)
 	end
 	local function release(code)
 		if not session.abort then
@@ -90,13 +157,19 @@ function M.open(key, path, channel)
 	end
 	local function finish(code)
 		if code == 0 then
-			local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+			local current = api.nvim_buf_get_lines(buf, 0, -1, false)
 			if todo then
-				compose.validate(lines, session.comment)
-			else
-				session.message = lines
+				compose.validate(current, session.comment)
+			elseif is_commit then
+				session.message = current
 			end
 			save()
+			record_commit(current)
+		elseif is_commit and api.nvim_buf_is_valid(buf) then
+			record_commit(api.nvim_buf_get_lines(buf, 0, -1, false))
+		end
+		if vim.fn.mode():sub(1, 1) == 'i' then
+			vim.cmd.stopinsert()
 		end
 		if session.preview and api.nvim_buf_is_valid(session.preview) then
 			for _, previewwin in ipairs(vim.fn.win_findbuf(session.preview)) do
@@ -118,19 +191,42 @@ function M.open(key, path, channel)
 			api.nvim_set_current_win(origin)
 		end
 	end
-	local views = require('better_git.view').buffers
+	local action
+	if todo then
+		action = compose.todo(buf, session)
+	elseif is_commit then
+		action = compose.message(session, buf, drafts[session.repo.root])
+	else
+		vim.keymap.set('n', '?', function()
+			require('better_git.jobs').start(function()
+				local choice = require('better_git.jobs').choose('Git editor', { 'Finish', 'Abort Git operation' })
+				if choice == 'Finish' then
+					local ok, err = pcall(finish, 0)
+					if not ok then
+						vim.notify(tostring(err), vim.log.levels.ERROR)
+					end
+				elseif choice == 'Abort Git operation' then
+					finish(1)
+				end
+			end)
+		end, { buffer = buf })
+		action = function()
+			error('Unavailable in this editor', 0)
+		end
+	end
+	local views = view.buffers
 	views[buf] = {
 		repo = session.repo,
 		buf = buf,
-		title = todo and 'Sequence editor' or 'Commit editor',
-		editor = function(name)
-			if name == 'with-editor-finish' then
+		title = todo and 'Sequence editor' or is_commit and 'Commit editor' or 'Git editor',
+		editor = function(name_action)
+			if name_action == 'with-editor-finish' then
 				return finish(0)
 			end
-			if name == 'with-editor-cancel' then
+			if name_action == 'with-editor-cancel' then
 				return finish(1)
 			end
-			return action(name)
+			return action(name_action)
 		end,
 	}
 	session.abort = function()
@@ -146,25 +242,36 @@ function M.open(key, path, channel)
 				if not session.abort or not api.nvim_buf_is_valid(buf) or #vim.fn.win_findbuf(buf) > 0 then
 					return
 				end
-				require('better_git.jobs').start(function()
-					local resume = vim.bo[buf].modified
-						and require('better_git.jobs').choose(
-								'Unfinished Git editor',
-								{ 'Resume editing', 'Abort Git operation' }
-							)
-							~= 'Abort Git operation'
-					if not session.abort then
-						return
+				if vim.bo[buf].modified then
+					require('better_git.jobs').start(function()
+						local choice = require('better_git.jobs').choose(
+							'Unfinished Git editor',
+							{ 'Resume editing', 'Finish', 'Abort Git operation' }
+						)
+						if not session.abort then
+							return
+						end
+						if choice == 'Finish' then
+							local ok, err = pcall(finish, 0)
+							if not ok then
+								vim.notify(tostring(err), vim.log.levels.ERROR)
+								reopen()
+							end
+						elseif choice == 'Abort Git operation' then
+							finish(1)
+						else
+							reopen()
+						end
+					end)
+				elseif wrote then
+					local ok, err = pcall(finish, 0)
+					if not ok then
+						vim.notify(tostring(err), vim.log.levels.ERROR)
+						reopen()
 					end
-					if resume then
-						vim.cmd 'botright split'
-						win = api.nvim_get_current_win()
-						api.nvim_win_set_buf(win, buf)
-						vim.wo[win].winbar = bar
-					else
-						finish(1)
-					end
-				end)
+				else
+					finish(1)
+				end
 			end)
 		end,
 	})
@@ -172,13 +279,19 @@ function M.open(key, path, channel)
 		buffer = buf,
 		once = true,
 		callback = function()
+			if is_commit and api.nvim_buf_is_valid(buf) then
+				record_commit(api.nvim_buf_get_lines(buf, 0, -1, false))
+			end
 			views[buf] = nil
 			release(1)
 		end,
 	})
 	for _, mode in ipairs { 'n', 'i' } do
 		vim.keymap.set(mode, '<C-c><C-c>', function()
-			finish(0)
+			local ok, err = pcall(finish, 0)
+			if not ok then
+				vim.notify(tostring(err), vim.log.levels.ERROR)
+			end
 		end, { buffer = buf })
 		vim.keymap.set(mode, '<C-c><C-k>', function()
 			finish(1)

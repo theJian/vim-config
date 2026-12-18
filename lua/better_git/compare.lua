@@ -62,13 +62,14 @@ local function index_editor(v, path, raw, mode, oid, work_mode)
 	local initial = dos and raw:gsub('\r\n', '\n') or raw
 	vim.bo[buf].readonly, vim.bo[buf].modifiable = false, true
 	vim.bo[buf].buftype, vim.bo[buf].bufhidden = 'acwrite', 'hide'
-	vim.bo[buf].fileformat, vim.bo[buf].endofline = dos and 'dos' or 'unix', raw:sub(-1) == '\n'
+	vim.bo[buf].fileformat, vim.bo[buf].endofline = dos and 'dos' or 'unix', raw ~= '' and raw:sub(-1) == '\n'
 	api.nvim_buf_set_lines(buf, 0, -1, false, jobs.lines(initial))
 	vim.bo[buf].modified = false
 	local function save()
 		local eol = vim.bo[buf].fileformat == 'dos' and '\r\n' or '\n'
 		local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
-		local data = table.concat(lines, eol) .. (vim.bo[buf].endofline and eol or '')
+		local data = (#lines == 1 and lines[1] == '' and not vim.bo[buf].endofline) and ''
+			or table.concat(lines, eol) .. (vim.bo[buf].endofline and eol or '')
 		assert(not data:find('\0', 1, true), 'Use a whole-file action for binary data')
 		local tick = api.nvim_buf_get_changedtick(buf)
 		jobs.transaction(repo, function()
@@ -76,23 +77,35 @@ local function index_editor(v, path, raw, mode, oid, work_mode)
 			assert(current_mode == mode and current_oid == oid, 'Index entry changed. Reopen the comparison.')
 			if data ~= raw or not oid then
 				local new_mode = mode or (work_mode and bit.band(work_mode, 64) ~= 0 and '100755' or '100644')
-				local left, right = quote('a/' .. path), quote('b/' .. path)
-				local header = { 'diff --git ' .. left .. ' ' .. right }
-				if not oid then
-					table.insert(header, 'new file mode ' .. new_mode)
+				if data == '' then
+					local written = vim.trim(
+						jobs.git(repo, { 'hash-object', '-w', '--stdin' }, { write = true, stdin = '' }).stdout
+					)
+					jobs.git(
+						repo,
+						{ 'update-index', '-z', '--index-info' },
+						{ write = true, stdin = ('%s %s\t%s\0'):format(new_mode, written, path) }
+					)
+					oid = written
+				else
+					local left, right = quote('a/' .. path), quote('b/' .. path)
+					local header = { 'diff --git ' .. left .. ' ' .. right }
+					if not oid then
+						table.insert(header, 'new file mode ' .. new_mode)
+					end
+					local diff = vim.text.diff(raw, data, { result_type = 'unified', ctxlen = math.max(#raw, #data) })
+					if diff ~= '' then
+						table.insert(header, '--- ' .. (oid and left or '/dev/null'))
+						table.insert(header, '+++ ' .. right)
+					end
+					jobs.git(
+						repo,
+						{ 'apply', '--cached', '--whitespace=nowarn', '-' },
+						{ write = true, stdin = table.concat(header, '\n') .. '\n' .. diff }
+					)
+					-- Remember precisely what we wrote even if another process stages again.
+					oid = vim.trim(jobs.git(repo, { 'hash-object', '--stdin' }, { stdin = data }).stdout)
 				end
-				local diff = vim.text.diff(raw, data, { result_type = 'unified', ctxlen = math.max(#raw, #data) })
-				if diff ~= '' then
-					table.insert(header, '--- ' .. (oid and left or '/dev/null'))
-					table.insert(header, '+++ ' .. right)
-				end
-				jobs.git(
-					repo,
-					{ 'apply', '--cached', '--whitespace=nowarn', '-' },
-					{ write = true, stdin = table.concat(header, '\n') .. '\n' .. diff }
-				)
-				-- Remember precisely what we wrote even if another process stages again.
-				oid = vim.trim(jobs.git(repo, { 'hash-object', '--stdin' }, { stdin = data }).stdout)
 				mode, raw = new_mode, data
 			end
 			if api.nvim_buf_is_valid(buf) and api.nvim_buf_get_changedtick(buf) == tick then
@@ -136,7 +149,24 @@ function M.open(repo, path, revisions, edit, old_path)
 		if api.nvim_get_current_tabpage() ~= tab then
 			return
 		end
-		vim.cmd.tabclose { bang = true }
+		if #api.nvim_list_tabpages() > 1 then
+			vim.cmd.tabclose { bang = true }
+		else
+			for i = #panes, 2, -1 do
+				for _, w in ipairs(vim.fn.win_findbuf(panes[i].buf)) do
+					if #api.nvim_list_wins() > 1 then
+						api.nvim_win_close(w, true)
+					end
+				end
+			end
+			vim.wo.diff = false
+			if api.nvim_buf_is_valid(origin) then
+				api.nvim_win_set_buf(0, origin)
+			else
+				vim.cmd.enew()
+			end
+			vim.wo.winbar = ''
+		end
 		for _, v in ipairs(panes) do
 			if api.nvim_buf_is_valid(v.buf) and #vim.fn.win_findbuf(v.buf) == 0 then
 				api.nvim_buf_delete(v.buf, { force = true })
@@ -148,21 +178,19 @@ function M.open(repo, path, revisions, edit, old_path)
 	end
 	for i, rev in ipairs(revisions) do
 		local label = rev .. '  ' .. (i == 1 and old_path or path)
-		local v = view.source(repo, 'Compare', data[i].text, i == 1 and 'tab' or 'vsplit')
+		local v = view.source(repo, 'Compare', data[i].text, i == 1 and 'tab' or 'vsplit', { allow_empty = true })
 		tab = api.nvim_get_current_tabpage()
 		table.insert(panes, v)
 		v.path = i == 1 and old_path or path
-		vim.wo.winbar = jobs.display(label):gsub('%%', '%%%%')
+		local bar = jobs.display(label):gsub('%%', '%%%%')
 		if edit and rev == 'INDEX' then
 			editor, destination = v, api.nvim_get_current_win()
-			index_editor(v, path, data[i].text, data[i].mode, data[i].oid, data[3].mode)
-			vim.wo.winbar = vim.wo.winbar .. '   :write stage'
+			index_editor(v, path, data[i].text, data[i].mode, data[i].oid, data[3] and data[3].mode)
+			bar = bar .. '   :write stage'
 		else
 			vim.bo[v.buf].bufhidden = 'wipe'
-			if data[i].text == '' then
-				view.render(v, { { text = '' } })
-			end
 		end
+		view.set_winbar(v.buf, 0, bar)
 		vim.cmd.diffthis()
 		v.back = close
 		view.bind(v, 'q', close)

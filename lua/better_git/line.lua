@@ -1,9 +1,10 @@
 local api = vim.api
 local jobs = require 'better_git.jobs'
+local status = require 'better_git.status'
 local M = {}
 local echoes = {}
 
-local function blame(repo, path, number, revision, contents)
+local function blame(repo, path, number, revision, contents, allow_failure)
 	if revision == ':index' then
 		contents = jobs.git(repo, { 'show', ':' .. path }).stdout
 		revision = nil
@@ -15,9 +16,25 @@ local function blame(repo, path, number, revision, contents)
 		table.insert(args, revision)
 	end
 	vim.list_extend(args, { '--', path })
-	local raw = jobs.git(repo, args, { stdin = contents }).stdout
-	local oid = assert(raw:match '^(%x+) ', 'No blame attribution at this line')
-	return oid, raw:match '\nauthor ([^\n]*)', raw:match '\nsummary ([^\n]*)'
+	local res = jobs.git(repo, args, { stdin = contents, allow_failure = allow_failure })
+	if res.code ~= 0 then
+		return nil
+	end
+	local raw = res.stdout
+	local oid, original = raw:match '^(%x+) (%d+)'
+	if not oid then
+		if allow_failure then
+			return nil
+		end
+		error('No blame attribution at this line', 0)
+	end
+	local author = raw:match '\nauthor ([^\n]*)' or ''
+	local summary = raw:match '\nsummary ([^\n]*)' or ''
+	local timestamp = tonumber(raw:match '\nauthor%-time (%d+)')
+	local date = timestamp and os.date('%Y-%m-%d', timestamp) or ''
+	local filename = raw:match '\nfilename ([^\n]*)'
+	filename = filename and jobs.unquote(filename) or nil
+	return oid, author, summary, date, tonumber(original), filename
 end
 
 function M.echo(repo, path)
@@ -27,8 +44,10 @@ function M.echo(repo, path)
 		echoes[buf] = nil
 		return
 	end
+	local name = api.nvim_buf_get_name(buf)
+	local target = repo.root .. '/' .. path
 	assert(
-		vim.bo[buf].buftype == '' and api.nvim_buf_get_name(buf) == repo.root .. '/' .. path,
+		vim.bo[buf].buftype == '' and (name == target or status.canonical(name) == status.canonical(target)),
 		'Visit the working file first'
 	)
 	local group = api.nvim_create_augroup('BetterGitBlame' .. buf, { clear = true })
@@ -49,7 +68,7 @@ function M.echo(repo, path)
 					contents = table.concat(api.nvim_buf_get_lines(buf, 0, -1, false), '\n')
 						.. (vim.bo[buf].endofline and '\n' or '')
 				end
-				local oid, author, subject = blame(repo, path, pos, nil, contents)
+				local oid, author, subject, date = blame(repo, path, pos, nil, contents, true)
 				if
 					request == generation
 					and echoes[buf] == group
@@ -57,7 +76,15 @@ function M.echo(repo, path)
 					and api.nvim_buf_get_changedtick(buf) == tick
 					and api.nvim_win_get_cursor(0)[1] == pos
 				then
-					api.nvim_echo({ { jobs.display(oid:sub(1, 10) .. '  ' .. author .. '  ' .. subject) } }, false, {})
+					local text
+					if not oid or oid:match '^0+$' then
+						text = 'Not Committed Yet'
+					else
+						text = jobs.display(
+							oid:sub(1, 10) .. '  ' .. (author or '') .. '  ' .. (date or '') .. '  ' .. (subject or '')
+						)
+					end
+					api.nvim_echo({ { text } }, false, {})
 				end
 			end)
 		end, 90)
@@ -104,7 +131,7 @@ function M.trace(v, path, number, revision)
 end
 
 function M.edit(v, path, number, revision)
-	local oid = blame(v.repo, path, number, revision)
+	local oid, _, _, _, original, filename = blame(v.repo, path, number, revision)
 	assert(not oid:match '^0+$', 'The selected line has uncommitted changes')
 	local reachable = jobs.git(v.repo, { 'merge-base', '--is-ancestor', oid, 'HEAD' }, { allow_failure = true })
 	if reachable.code == 0 then
@@ -114,16 +141,18 @@ function M.edit(v, path, number, revision)
 	else
 		if
 			jobs.choose('Check out ' .. oid .. ' detached?', { 'Cancel', 'Check out' }) ~= 'Check out'
-			or not require('better_git.status').saved(v.repo)
+			or not status.saved(v.repo)
 		then
 			return
 		end
 		jobs.git(v.repo, { 'switch', '--detach', oid }, { write = true })
 	end
-	local filename = v.repo.root .. '/' .. path
-	if vim.fn.filereadable(filename) == 1 then
-		vim.cmd.edit(vim.fn.fnameescape(filename))
-		api.nvim_win_set_cursor(0, { math.min(number, api.nvim_buf_line_count(0)), 0 })
+	local target_path = filename or path
+	local target_line = original or number
+	local full = v.repo.root .. '/' .. target_path
+	if vim.fn.filereadable(full) == 1 then
+		vim.cmd.edit(vim.fn.fnameescape(full))
+		api.nvim_win_set_cursor(0, { math.max(1, math.min(target_line, api.nvim_buf_line_count(0))), 0 })
 	end
 end
 return M

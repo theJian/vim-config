@@ -1163,7 +1163,7 @@ function M.menu(v, family, parent, subset)
 			end
 		end, { buffer = buf })
 	end
-	vim.wo[win].winbar = '<CR> choose   <Esc> back   q close'
+	views.set_winbar(buf, win, '<CR> choose   <Esc> back   q close')
 	vim.keymap.set('n', '<CR>', function()
 		local cursor = api.nvim_win_get_cursor(win)
 		local fn = handlers[cursor[1]]

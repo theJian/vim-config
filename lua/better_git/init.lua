@@ -130,7 +130,7 @@ function M.open(dir, placement)
 end
 
 local function execute(opts)
-	assert(vim.fn.has 'nvim-0.13' == 1, 'Better Git requires Neovim 0.13')
+	assert(vim.fn.has 'nvim-0.12' == 1, 'Better Git requires Neovim 0.12')
 	local jobs = require 'better_git.jobs'
 	local commands = require 'better_git.commands'
 	local action = opts.fargs[1] or 'status'
@@ -163,9 +163,14 @@ local function execute(opts)
 			end
 			assert(repo, err)
 			view = { repo = repo, line = api.nvim_win_get_cursor(0)[1] }
+			local canonical = require('better_git.status').canonical
 			local name = api.nvim_buf_get_name(0)
+			local real = canonical(name)
+			local real_root = canonical(repo.root)
 			if vim.startswith(name, repo.root .. '/') then
 				view.path = name:sub(#repo.root + 2)
+			elseif vim.startswith(real, real_root .. '/') then
+				view.path = real:sub(#real_root + 2)
 			end
 		end
 		if action == 'file' then

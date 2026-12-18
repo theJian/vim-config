@@ -20,6 +20,7 @@ local todo_names = {
 	squish = 'fixup -c',
 	fixup = 'fixup',
 	alter = 'fixup -C',
+	drop = 'drop',
 	['kill-line'] = 'Toggle comment',
 	exec = 'exec',
 	['break'] = 'break',
@@ -72,9 +73,10 @@ for _, v in pairs(verbs) do
 end
 
 function M.validate(lines, comment)
+	local mark = (comment and comment ~= '' and comment ~= 'auto') and comment or '#'
 	for number, line in ipairs(lines) do
 		local text = vim.trim(line)
-		if text ~= '' and not vim.startswith(text, comment or '#') then
+		if text ~= '' and not vim.startswith(text, mark) then
 			local word, arg = text:match '^(%S+)%s*(.*)$'
 			local verb = verbs[word] or word
 			assert(allowed[verb], 'Unknown instruction at line ' .. number)
@@ -83,11 +85,75 @@ function M.validate(lines, comment)
 	end
 end
 
+local function comment_mark(comment)
+	return (comment and comment ~= '' and comment ~= 'auto') and comment or '#'
+end
+
+---Record non-comment commit message lines in the per-repo history ring, avoiding duplicates with the latest entry.
+---@param repo table Repository metadata with `root`.
+---@param lines string[] Buffer lines.
+---@param comment? string Comment prefix string.
+function M.record_message(repo, lines, comment)
+	local mark = comment_mark(comment)
+	local cleaned = {}
+	for _, line in ipairs(lines) do
+		if not vim.startswith(line, mark) then
+			table.insert(cleaned, line)
+		end
+	end
+	while #cleaned > 0 and vim.trim(cleaned[1]) == '' do
+		table.remove(cleaned, 1)
+	end
+	while #cleaned > 0 and vim.trim(cleaned[#cleaned]) == '' do
+		table.remove(cleaned)
+	end
+	if #cleaned == 0 then
+		return
+	end
+	local history = histories[repo.root] or {}
+	histories[repo.root] = history
+	if history[1] and vim.deep_equal(history[1], cleaned) then
+		return
+	end
+	table.insert(history, 1, cleaned)
+	if #history > 30 then
+		table.remove(history)
+	end
+end
+
+local commit_verbs = {
+	p = true,
+	pick = true,
+	r = true,
+	reword = true,
+	e = true,
+	edit = true,
+	s = true,
+	squash = true,
+	f = true,
+	fixup = true,
+	d = true,
+	drop = true,
+}
+
+local function parse_commit_line(line, comment)
+	local mark = comment_mark(comment)
+	local stripped = vim.startswith(line, mark) and line:sub(#mark + 1):gsub('^%s+', '') or line
+	local verb, rest = stripped:match '^(%S+)%s+(.*)$'
+	if not verb or not commit_verbs[verb] then
+		return nil
+	end
+	if verb == 'f' or verb == 'fixup' then
+		rest = rest:gsub('^%-[cC]%s+', '', 1)
+	end
+	local id, subject = rest:match '^(%x+)%f[%s%z](.*)$'
+	return id, subject
+end
+
 function M.todo(buf, session)
 	local function menu(choice)
 		local labels = vim.tbl_values(todo_names)
 		table.sort(labels)
-		table.insert(labels, 'drop')
 		local row = api.nvim_win_get_cursor(0)[1]
 		choice = choice or jobs.choose('Edit sequence', labels)
 		if not choice then
@@ -95,7 +161,9 @@ function M.todo(buf, session)
 		end
 		local line = api.nvim_buf_get_lines(buf, row - 1, row, false)[1]
 		if choice == 'Show revision' or choice:match '^Preview' then
-			local oid = line:match '^%S+%s+%-%a%s+(%x+)' or line:match '^%S+%s+(%x+)'
+			local oid = parse_commit_line(line, session.comment)
+				or line:match '^%S+%s+%-%a%s+(%x+)'
+				or line:match '^%S+%s+(%x+)'
 			assert(oid, 'Choose a commit instruction')
 			local origin = api.nvim_get_current_win()
 			if
@@ -119,7 +187,7 @@ function M.todo(buf, session)
 		elseif choice == 'Previous line' or choice == 'Next line' then
 			vim.cmd.normal { choice == 'Next line' and 'j' or 'k', bang = true }
 		elseif choice == 'Toggle comment' then
-			local mark = session.comment or '#'
+			local mark = comment_mark(session.comment)
 			line = vim.startswith(line, mark) and line:sub(#mark + 1):gsub('^ ', '') or mark .. ' ' .. line
 			api.nvim_buf_set_lines(buf, row - 1, row, false, { line })
 		elseif choice == 'Toggle merge message' then
@@ -169,7 +237,7 @@ function M.todo(buf, session)
 			end
 			api.nvim_buf_set_lines(buf, row, row, false, { op })
 		else
-			local id, subject = line:gsub('^fixup %-([cC]) ', 'fixup '):match '^%S+%s+(%x+)(.*)$'
+			local id, subject = parse_commit_line(line, session.comment)
 			assert(id, 'Select a commit instruction')
 			api.nvim_buf_set_lines(buf, row - 1, row, false, { choice .. ' ' .. id .. subject })
 		end
@@ -177,12 +245,54 @@ function M.todo(buf, session)
 	vim.keymap.set('n', '?', function()
 		jobs.start(menu)
 	end, { buffer = buf })
+	for lhs, action in pairs {
+		p = 'pick',
+		r = 'reword',
+		e = 'edit',
+		s = 'squash',
+		f = 'fixup',
+		F = 'fixup -c',
+		A = 'fixup -C',
+		d = 'drop',
+		x = 'exec',
+		b = 'break',
+		c = 'Toggle comment',
+		K = 'Move up',
+		J = 'Move down',
+		['<M-k>'] = 'Move up',
+		['<M-j>'] = 'Move down',
+		['<CR>'] = 'Show revision',
+		['<Space>'] = 'Preview down',
+		u = 'Undo',
+	} do
+		vim.keymap.set('n', lhs, function()
+			jobs.start(function()
+				menu(action)
+			end)
+		end, { buffer = buf, silent = true, nowait = true })
+	end
 	return function(name)
 		if name == 'forward-line' then
 			return menu 'Next line'
 		end
 		return menu(assert(todo_names[name:gsub('^git%-rebase%-', '')], 'Unavailable in sequence editor'))
 	end
+end
+
+local function insert_trailer(session, buf, trailer)
+	if not trailer or trailer == '' then
+		return
+	end
+	local mark = comment_mark(session.comment)
+	local cfg_key = #mark == 1 and 'core.commentChar' or 'core.commentString'
+	local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+	local input = table.concat(lines, '\n') .. '\n'
+	local out = jobs.git(
+		session.repo,
+		{ '-c', cfg_key .. '=' .. mark, 'interpret-trailers', '--trailer', trailer },
+		{ stdin = input }
+	).stdout
+	api.nvim_buf_set_lines(buf, 0, -1, false, jobs.lines(out))
 end
 
 function M.message(session, buf, previous)
@@ -218,15 +328,7 @@ function M.message(session, buf, previous)
 			else
 				trailer = jobs.input 'Trailer (Name: value): '
 			end
-			if trailer then
-				api.nvim_buf_set_lines(
-					buf,
-					api.nvim_win_get_cursor(assert(vim.fn.win_findbuf(buf)[1], 'Commit editor closed'))[1],
-					api.nvim_win_get_cursor(assert(vim.fn.win_findbuf(buf)[1], 'Commit editor closed'))[1],
-					false,
-					{ '', trailer }
-				)
-			end
+			insert_trailer(session, buf, trailer)
 		end
 	end
 	vim.keymap.set('n', '?', function()
@@ -237,10 +339,7 @@ function M.message(session, buf, previous)
 			return menu 'Preview staged changes'
 		end
 		if name == 'git-commit-save-message' then
-			table.insert(history, 1, api.nvim_buf_get_lines(buf, 0, -1, false))
-			if #history > 30 then
-				table.remove(history)
-			end
+			M.record_message(session.repo, api.nvim_buf_get_lines(buf, 0, -1, false), session.comment)
 			cursor = 0
 		elseif name == 'git-commit-prev-message' or name == 'git-commit-next-message' then
 			if #history == 0 then
@@ -254,14 +353,8 @@ function M.message(session, buf, previous)
 			local tag = assert(trailers[name:gsub('^git%-commit%-', '')], 'Unavailable in commit editor')
 			local default = jobs.git(session.repo, { 'var', 'GIT_COMMITTER_IDENT' }).stdout:match '^(.- <.->)'
 			local identity = jobs.input(tag .. ': ', default)
-			if identity then
-				api.nvim_buf_set_lines(
-					buf,
-					api.nvim_win_get_cursor(assert(vim.fn.win_findbuf(buf)[1], 'Commit editor closed'))[1],
-					api.nvim_win_get_cursor(assert(vim.fn.win_findbuf(buf)[1], 'Commit editor closed'))[1],
-					false,
-					{ tag .. ': ' .. identity }
-				)
+			if identity and identity ~= '' then
+				insert_trailer(session, buf, tag .. ': ' .. identity)
 			end
 		end
 	end

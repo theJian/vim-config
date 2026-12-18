@@ -63,6 +63,10 @@ function M.input(prompt, default)
 end
 
 function M.choose(prompt, items, format)
+	if type(items) ~= 'table' or #items == 0 then
+		vim.notify(('No %s available'):format(tostring(prompt or 'items'):lower()), vim.log.levels.INFO)
+		return nil
+	end
 	return answer(coroutine.yield(function(done)
 		vim.ui.select(items, { prompt = prompt, format_item = format }, done)
 	end))
@@ -73,8 +77,54 @@ function M.history(repo)
 	return histories[repo.common]
 end
 
+---Return true when a write transaction holds the lock for this repository.
+---@param repo table
+---@return boolean
+function M.is_locked(repo)
+	return locks[repo.common] ~= nil
+end
+
 function M.redact(text)
 	return (text:gsub('(%a[%w+.-]*://)[^/%s]+@', '%1[redacted]@'))
+end
+
+local function normalize_cr(text)
+	text = text:gsub('\r\n', '\n')
+	local out = {}
+	for _, line in ipairs(vim.split(text, '\n', { plain = true })) do
+		line = line:gsub('\r+$', '')
+		line = line:gsub('.*\r', '')
+		table.insert(out, line)
+	end
+	return table.concat(out, '\n')
+end
+
+---Decode Git C-quoted porcelain path strings back to raw path bytes.
+---@param s string
+---@return string
+function M.unquote(s)
+	if s:sub(1, 1) ~= '"' then
+		return s
+	end
+	local out, i = {}, 2
+	local escaped = { t = '\t', n = '\n', r = '\r', a = '\a', b = '\b', f = '\f', v = '\v' }
+	while i < #s do
+		local c = s:sub(i, i)
+		if c == '\\' then
+			local digits = s:sub(i + 1, i + 3)
+			if digits:match '^[0-7][0-7][0-7]$' then
+				c = string.char(tonumber(digits, 8))
+				i = i + 3
+			else
+				i = i + 1
+				local e = s:sub(i, i)
+				c = escaped[e] or e
+			end
+		end
+		table.insert(out, c)
+		i = i + 1
+	end
+	return table.concat(out)
 end
 
 -- Preserve bytes in stdout (diffs and path names can contain CRs).
@@ -140,7 +190,7 @@ local function run(repo, args, opts)
 	local argv = { M.executable, '--no-pager', '--literal-pathspecs' }
 	vim.list_extend(argv, args)
 	local log
-	if opts.write or opts.log then
+	if (opts.write or opts.log) and not opts.snapshot then
 		log = {
 			command = M.redact(table.concat(argv, ' ')),
 			root = repo.root,
@@ -185,7 +235,7 @@ local function run(repo, args, opts)
 					end
 					local complete = (stdout:match '^(.*\n)' or '') .. (stderr:match '^(.*\n)' or '')
 					log.output = (log.truncated and '[earlier output truncated]\n' or '')
-						.. M.redact(complete:sub(-output_limit))
+						.. normalize_cr(M.redact(complete:sub(-output_limit)))
 					M.process_changed(repo)
 				end, 80)
 			end
@@ -228,7 +278,8 @@ local function run(repo, args, opts)
 		log.state = result.code == 0 and 'finished' or 'failed'
 		local body = result.stdout .. result.stderr
 		log.truncated = log.truncated or #body > output_limit
-		log.output = (log.truncated and '[earlier output truncated]\n' or '') .. M.redact(body:sub(-output_limit))
+		log.output = (log.truncated and '[earlier output truncated]\n' or '')
+			.. normalize_cr(M.redact(body:sub(-output_limit)))
 		M.process_changed(repo)
 	end
 	if result.code ~= 0 and not opts.allow_failure then

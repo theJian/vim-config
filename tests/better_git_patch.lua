@@ -107,6 +107,143 @@ jobs.start(function()
 		whole('Staged', 'after', 'unstage')
 		assert(git('ls-files', '--', 'before', 'after') == 'before\n')
 		assert(vim.fn.filereadable(root .. '/after') == 1 and vim.fn.filereadable(root .. '/before') == 0)
+
+		-- Verify Y on a staged hunk yanks a forward-applicable patch and whole-file reasons display cleanly.
+		write_bytes('empty_new', '')
+		git('add', '--', 'empty_new')
+		local st_data = assert(status.discover(root))
+		local sv = status.open(st_data)
+		assert(vim.wait(3000, function()
+			return sv.generation >= 1
+		end))
+		local function find_row(layer, target_path)
+			for i, row in ipairs(sv.rows) do
+				if row.entry and row.entry.layer == layer and row.entry.path == target_path then
+					return i
+				end
+			end
+		end
+		local empty_i = assert(find_row('Staged', 'empty_new'))
+		vim.api.nvim_win_set_cursor(0, { empty_i, 0 })
+		vim.api.nvim_feedkeys(vim.keycode '<Tab>', 'mx', false)
+		assert(vim.wait(3000, function()
+			return sv.rows[empty_i + 1] and sv.rows[empty_i + 1].text:find('(empty file)', 1, true)
+		end))
+		local exec_i = assert(find_row('Staged', 'executable'))
+		vim.api.nvim_win_set_cursor(0, { exec_i, 0 })
+		vim.api.nvim_feedkeys(vim.keycode '<Tab>', 'mx', false)
+		assert(vim.wait(3000, function()
+			return sv.rows[exec_i + 1] and sv.rows[exec_i + 1].text:find('(mode change)', 1, true)
+		end))
+		sv.back()
+		git('reset', '--hard', 'HEAD')
+
+		write_bytes('yank.txt', 'one\ntwo\nthree\n')
+		git('add', '--', 'yank.txt')
+		git('-c', 'user.name=Test', '-c', 'user.email=t@localhost', 'commit', '-qm', 'yank base')
+		write_bytes('yank.txt', 'one\nTWO\nthree\n')
+		git('add', '--', 'yank.txt')
+		sv = status.open(assert(status.discover(root)))
+		assert(vim.wait(3000, function()
+			return sv.generation >= 1
+		end))
+		local yank_i = assert(find_row('Staged', 'yank.txt'))
+		vim.api.nvim_win_set_cursor(0, { yank_i, 0 })
+		vim.api.nvim_feedkeys(vim.keycode '<Tab>', 'mx', false)
+		assert(vim.wait(3000, function()
+			return sv.rows[yank_i + 1] and sv.rows[yank_i + 1].hunk == 1
+		end))
+		vim.fn.setreg('"', '')
+		vim.api.nvim_win_set_cursor(0, { yank_i + 1, 0 })
+		vim.api.nvim_feedkeys('Y', 'mx', false)
+		assert(vim.wait(3000, function()
+			return vim.fn.getreg '"' ~= ''
+		end))
+		local yanked = vim.fn.getreg '"'
+		sv.back()
+		git('reset', '-q', 'HEAD', '--', 'yank.txt')
+		jobs.git(repo, { 'apply', '--cached', '--whitespace=nowarn' }, { stdin = yanked })
+		assert(git('show', ':yank.txt') == 'one\nTWO\nthree\n')
+		git('reset', '--hard', 'HEAD')
+
+		-- Verify \ No newline at end of file partial replacement in forward and reverse.
+		write_bytes('noeol', 'a\nold')
+		git('add', '--', 'noeol')
+		git('-c', 'user.name=Test', '-c', 'user.email=t@localhost', 'commit', '-qm', 'noeol base')
+		write_bytes('noeol', 'a\nnew')
+		local noeol_u = { layer = 'Unstaged', code = 'M', path = 'noeol' }
+		local raw_noeol_u = patch.read(repo, noeol_u)
+		patch.apply(repo, noeol_u, raw_noeol_u, 1, 4, 4, 'stage')
+		assert(git('show', ':noeol') == 'a\noldnew')
+		write_bytes('noeol', 'a\nnew')
+		git('add', '--', 'noeol')
+		local noeol_s = { layer = 'Staged', code = 'M', path = 'noeol' }
+		patch.apply(repo, noeol_s, patch.read(repo, noeol_s), 1, 4, 4, 'unstage')
+		assert(git('show', ':noeol') == 'a\n')
+		git('add', '--', 'noeol')
+		patch.apply(repo, noeol_s, patch.read(repo, noeol_s), 1, 2, 2, 'unstage')
+		assert(git('show', ':noeol') == 'a\noldnew')
+		git('reset', '--hard', 'HEAD')
+
+		-- Verify multi-file staged discard in a single confirmation.
+		write_bytes('d1.txt', 'base1\n')
+		write_bytes('d2.txt', 'base2\n')
+		git('add', '--', 'd1.txt', 'd2.txt')
+		git('-c', 'user.name=Test', '-c', 'user.email=t@localhost', 'commit', '-qm', 'discard base')
+		write_bytes('d1.txt', 'staged1\n')
+		write_bytes('d2.txt', 'staged2\n')
+		git('add', '--', 'd1.txt', 'd2.txt')
+		vim.ui.select = function(items, _, cb)
+			assert(vim.list_contains(items, 'Confirm'))
+			cb 'Confirm'
+		end
+		sv = status.open(assert(status.discover(root)))
+		assert(vim.wait(3000, function()
+			return sv.generation >= 1
+		end))
+		local d1_i = assert(find_row('Staged', 'd1.txt'))
+		local d2_i = assert(find_row('Staged', 'd2.txt'))
+		assert(d2_i == d1_i + 1)
+		vim.api.nvim_win_set_cursor(0, { d1_i, 0 })
+		vim.api.nvim_feedkeys(vim.keycode 'Vjx', 'mx', false)
+		assert(vim.wait(3000, function()
+			return git('diff', '--cached') == ''
+		end))
+		assert(vim.fn.readfile(root .. '/d1.txt')[1] == 'base1')
+		assert(vim.fn.readfile(root .. '/d2.txt')[1] == 'base2')
+		sv.back()
+
+		-- Verify untracked directory discard cleans the directory and its contents.
+		vim.fn.mkdir(root .. '/untracked_dir/nested', 'p')
+		write_bytes('untracked_dir/nested/file.txt', 'temp\n')
+		local dir_repo = {
+			root = root,
+			common = root .. '/.git',
+			gitdir = root .. '/.git',
+			branch = 'main',
+			oid = git('rev-parse', 'HEAD'),
+			upstream = '',
+			divergence = '',
+			bare = false,
+			operation = 'Clean',
+			entries = { { layer = 'Untracked', code = '?', old = 'untracked_dir', path = 'untracked_dir' } },
+		}
+		local dir_view = status.open(dir_repo)
+		dir_view.generation = 999
+		vim.ui.select = function(items, prompt_opts, cb)
+			assert(prompt_opts.prompt:find('untracked_dir', 1, true))
+			assert(vim.list_contains(items, 'Confirm'))
+			cb 'Confirm'
+		end
+		for i, row in ipairs(dir_view.rows) do
+			if row.entry and row.entry.path == 'untracked_dir' then
+				vim.api.nvim_win_set_cursor(0, { i, 0 })
+				break
+			end
+		end
+		status.action(dir_view, 'discard')
+		assert(vim.fn.isdirectory(root .. '/untracked_dir') == 0)
+		dir_view.back()
 	end)
 	done, failure = true, not ok and err
 end)

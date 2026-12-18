@@ -76,5 +76,25 @@ end)
 assert(vim.bo.readonly and #api.nvim_list_tabpages() == 2)
 keys 'q'
 assert(api.nvim_get_current_win() == origin)
+-- Verify 0-byte index write when clearing buffer with noeol, and safe close when only 1 tab remains.
+vim.cmd 'BetterGit do ediff-stage'
+wait(function()
+	return vim.bo.buftype == 'acwrite'
+end)
+api.nvim_buf_set_lines(0, 0, -1, false, { '' })
+vim.bo.endofline = false
+vim.cmd.write()
+wait(function()
+	return not vim.bo.modified
+end)
+assert(git('show', ':' .. path) == '', 'Expected 0-byte staged blob')
+for _, tab in ipairs(api.nvim_list_tabpages()) do
+	if tab ~= api.nvim_get_current_tabpage() then
+		vim.cmd((api.nvim_tabpage_get_number(tab)) .. 'tabclose!')
+	end
+end
+assert(#api.nvim_list_tabpages() == 1)
+keys 'q'
+assert(#api.nvim_list_tabpages() == 1 and vim.bo.buftype ~= 'acwrite')
 vim.fn.delete(root, 'rf')
 print 'Better Git editable index, CRLF, stale write and comparison navigation passed'

@@ -23,6 +23,25 @@ end
 local function revision(e)
 	return e and (e.layer == 'Recent commits' or e.layer == 'Incoming' or e.layer == 'Outgoing' or e.layer == 'Stashes')
 end
+local function expandable(e)
+	return e and (e.layer == 'Staged' or e.layer == 'Unstaged' or e.layer == 'Untracked')
+end
+
+---Canonicalize a filesystem path, resolving an existing ancestor when the leaf does not exist yet.
+---@param path? string
+---@return string
+function M.canonical(path)
+	if not path or path == '' then
+		return ''
+	end
+	local real = vim.uv.fs_realpath(path)
+	if real then
+		return real
+	end
+	local dir = vim.fs.dirname(path)
+	local real_dir = dir and vim.uv.fs_realpath(dir)
+	return real_dir and vim.fs.joinpath(real_dir, vim.fs.basename(path)) or path
+end
 
 local function render(v)
 	local r = v.repo
@@ -62,18 +81,17 @@ local function render(v)
 					if e.old ~= e.path and not revision(e) then
 						name = jobs.display(e.old) .. ' -> ' .. name
 					end
-					add(
-						('  %s %s  %s'):format(
-							v.open[key] and 'v' or '>',
-							revision(e) and e.old:sub(1, 10) or e.code,
-							name
-						),
-						{ entry = e, id = key, parent = layer }
-					)
+					local text
+					if expandable(e) then
+						text = ('  %s %s  %s'):format(v.open[key] and 'v' or '>', e.code, name)
+					else
+						text = ('    %s  %s'):format(revision(e) and e.old:sub(1, 10) or e.code, name)
+					end
+					add(text, { entry = e, id = key, parent = layer })
 					local diff = v.diffs[key]
 					if v.open[key] and diff then
 						if #diff.hunks == 0 then
-							add('      (whole-file change)', { entry = e, parent = key })
+							add('      ' .. patch.describe_empty(e, diff.raw), { entry = e, parent = key })
 						end
 						for h, hunk in ipairs(diff.hunks) do
 							local hid = key .. '\0' .. hunk.title
@@ -208,9 +226,7 @@ local function toggle(v, row)
 	elseif row.hunk then
 		local key = row.layer or id(row.entry) .. '\0' .. v.diffs[id(row.entry)].hunks[row.hunk].title
 		v.fold[key] = not v.fold[key]
-	elseif
-		row.entry and (row.entry.layer == 'Staged' or row.entry.layer == 'Unstaged' or row.entry.layer == 'Untracked')
-	then
+	elseif expandable(row.entry) then
 		local key = id(row.entry)
 		v.open[key] = not v.open[key]
 		if v.open[key] and not v.diffs[key] then
@@ -225,13 +241,24 @@ local function confirm(prompt)
 end
 
 function M.saved(repo, paths)
+	local real_root = M.canonical(repo.root)
 	local wanted = {}
 	for _, path in ipairs(paths or {}) do
 		wanted[repo.root .. '/' .. path] = true
+		wanted[real_root .. '/' .. path] = true
+		wanted[M.canonical(repo.root .. '/' .. path)] = true
 	end
 	for _, buf in ipairs(api.nvim_list_bufs()) do
 		local name = api.nvim_buf_get_name(buf)
-		if vim.bo[buf].modified and (wanted[name] or (not paths and vim.startswith(name, repo.root .. '/'))) then
+		local real = M.canonical(name)
+		if
+			vim.bo[buf].modified
+			and (
+				wanted[name]
+				or wanted[real]
+				or (not paths and (vim.startswith(name, repo.root .. '/') or vim.startswith(real, real_root .. '/')))
+			)
+		then
 			if
 				jobs.choose('Unsaved edits in ' .. jobs.display(name), { 'Cancel', 'Save and recheck' })
 				~= 'Save and recheck'
@@ -373,18 +400,32 @@ local function mutate(v, action, first, last, visual)
 	elseif action == 'unstage' then
 		args = repo.oid == '' and { 'rm', '--cached', '-f' } or { 'restore', '--staged' }
 	elseif layer == 'Untracked' then
+		local has_dir = false
 		for _, path in ipairs(paths) do
 			local st = vim.uv.fs_lstat(repo.root .. '/' .. path)
-			assert(st and (st.type == 'file' or st.type == 'link'), 'Choose individual untracked files')
+			assert(
+				st and (st.type == 'file' or st.type == 'link' or st.type == 'directory'),
+				'Choose valid untracked paths'
+			)
+			if st.type == 'directory' then
+				has_dir = true
+			end
 		end
-		args = { 'clean', '-f' }
+		args = has_dir and { 'clean', '-fd' } or { 'clean', '-f' }
 	elseif layer == 'Unstaged' then
 		args = { 'restore', '--worktree' }
 	else
-		assert(#files == 1, 'Discard one staged file at a time')
-		local raw = patch.read(repo, files[1])
-		assert(raw ~= '', 'No staged patch')
-		return patch.discard_staged(repo, raw)
+		return jobs.transaction(repo, function()
+			local patches = {}
+			for _, file in ipairs(files) do
+				local raw = patch.read(repo, file)
+				assert(raw ~= '', 'No staged patch for ' .. jobs.display(file.path))
+				table.insert(patches, raw)
+			end
+			for _, raw in ipairs(patches) do
+				patch.discard_staged(repo, raw)
+			end
+		end)
 	end
 	table.insert(args, '--')
 	vim.list_extend(args, paths)
@@ -689,7 +730,7 @@ function M.open(repo, placement, layer)
 			vim.fn.setreg('"', jobs.git(v.repo, { 'show', '--format=', '--binary', e.old }).stdout)
 		else
 			local raw = patch.read(v.repo, e)
-			local data = row.hunk and patch.select(raw, row.hunk, nil, nil, e.layer == 'Staged') or raw
+			local data = row.hunk and patch.select(raw, row.hunk, nil, nil, false) or raw
 			vim.fn.setreg('"', data)
 		end
 	end)

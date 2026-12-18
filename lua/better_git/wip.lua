@@ -52,7 +52,14 @@ function M.toggle(repo)
 	vim.api.nvim_create_autocmd('BufWritePost', {
 		group = group,
 		callback = function(ev)
-			if vim.startswith(vim.api.nvim_buf_get_name(ev.buf), repo.root .. '/') then
+			if jobs.is_locked(repo) then
+				return
+			end
+			local status = require 'better_git.status'
+			local name = vim.api.nvim_buf_get_name(ev.buf)
+			local real = status.canonical(name)
+			local real_root = status.canonical(repo.root)
+			if vim.startswith(name, repo.root .. '/') or vim.startswith(real, real_root .. '/') then
 				jobs.start(function()
 					M.capture(repo, 'file saved')
 				end)

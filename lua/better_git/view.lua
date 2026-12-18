@@ -16,6 +16,7 @@ end
 function M.open(repo, title, placement)
 	local origin = api.nvim_get_current_buf()
 	local originwin = api.nvim_get_current_win()
+	local saved_wrap, saved_winbar = vim.wo[originwin].wrap, vim.wo[originwin].winbar
 	local saved = vim.fn.winsaveview()
 	if placement == 'split' then
 		vim.cmd.split()
@@ -45,6 +46,14 @@ function M.open(repo, title, placement)
 		elseif api.nvim_buf_is_valid(origin) then
 			api.nvim_win_set_buf(0, origin)
 			vim.fn.winrestview(saved)
+			vim.wo[0].wrap = saved_wrap
+			if
+				not package.loaded.better_statusline
+				or vim.b[buf].better_statusline_skip_winbar
+				or vim.b[origin].better_statusline_skip_winbar
+			then
+				vim.wo[0].winbar = saved_winbar
+			end
 		else
 			vim.cmd.enew()
 		end
@@ -181,12 +190,25 @@ function M.render(view, rows)
 	end
 end
 
+---Set a buffer-specific window bar and opt out of better_statusline's winbar refresh.
+---@param buf integer? Buffer handle (defaults to the window's buffer).
+---@param win integer? Window handle (defaults to 0, the current window).
+---@param text string Winbar format string.
+function M.set_winbar(buf, win, text)
+	win = win or 0
+	buf = buf or api.nvim_win_get_buf(win)
+	vim.b[buf].better_statusline_skip_winbar = true
+	vim.wo[win].winbar = text
+end
+
 -- Diff windows need literal source lines so :diffget preserves indentation.
-function M.source(repo, title, raw, placement)
+function M.source(repo, title, raw, placement, opts)
 	local v = M.open(repo, title, placement)
 	local rows = {}
 	if raw:find('\0', 1, true) then
 		rows[1] = { text = '(binary blob, ' .. #raw .. ' bytes)', hl = 'Comment' }
+	elseif raw == '' and opts and opts.allow_empty then
+		rows[1] = { text = '' }
 	else
 		for _, line in ipairs(jobs.lines(raw)) do
 			table.insert(rows, { text = line:gsub('\r$', '') })

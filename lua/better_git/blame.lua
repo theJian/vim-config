@@ -3,33 +3,6 @@ local jobs = require 'better_git.jobs'
 local view = require 'better_git.view'
 local M = {}
 
--- Git quotes unusual porcelain path fields with C escapes, even with
--- core.quotePath=false. Keep the original bytes for a rename or parent visit.
-local function pathname(s)
-	if s:sub(1, 1) ~= '"' then
-		return s
-	end
-	local out, i = {}, 2
-	local escaped = { t = '\t', n = '\n', r = '\r', a = '\a', b = '\b', f = '\f', v = '\v' }
-	while i < #s do
-		local c = s:sub(i, i)
-		if c == '\\' then
-			local digits = s:sub(i + 1, i + 3)
-			if digits:match '^[0-7][0-7][0-7]$' then
-				c = string.char(tonumber(digits, 8))
-				i = i + 3
-			else
-				i = i + 1
-				local e = s:sub(i, i)
-				c = escaped[e] or e
-			end
-		end
-		table.insert(out, c)
-		i = i + 1
-	end
-	return table.concat(out)
-end
-
 function M.open(repo, path, rev, reverse, position, removal)
 	local args = { 'blame', '--line-porcelain' }
 	if removal then
@@ -58,10 +31,10 @@ function M.open(repo, path, rev, reverse, position, removal)
 			elseif l:match '^author%-time ' then
 				record.date = os.date('%Y-%m-%d', tonumber(l:sub(13)))
 			elseif l:match '^filename ' then
-				record.path = pathname(l:sub(10))
+				record.path = jobs.unquote(l:sub(10))
 			elseif l:match '^previous ' then
 				local previous, old = l:match '^previous (%x+) (.*)$'
-				record.previous, record.old = previous, pathname(old)
+				record.previous, record.old = previous, jobs.unquote(old)
 			end
 		end
 	end

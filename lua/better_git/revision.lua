@@ -12,33 +12,6 @@ function M.read(repo, kind, rev, path, offset)
 	return assert(raw, err)
 end
 
-function M.blob(repo, rev, path, placement, line)
-	local raw = M.read(repo, 'blob', rev, path)
-	local v = view.source(repo, 'Blob', raw, placement)
-	v.path, v.rev = path, rev
-	vim.wo.winbar = jobs.display(rev .. ':' .. path):gsub('%%', '%%%%')
-	api.nvim_win_set_cursor(0, { math.max(1, math.min(line or 1, api.nvim_buf_line_count(0))), 0 })
-	view.bind(v, '?', function()
-		require('better_git.commands').menu(v, require('better_git.commands').families.File)
-	end)
-	view.bind(v, 'p', function()
-		M.blob(repo, rev == ':index' and 'HEAD' or rev .. '^', path, nil, api.nvim_win_get_cursor(0)[1])
-	end)
-	view.bind(v, 'n', function()
-		local log =
-			jobs.git(repo, { 'log', '--ancestry-path', '--reverse', '--format=%H', rev .. '..HEAD', '--', path })
-		local next_oid = jobs.lines(log.stdout)[1]
-		assert(next_oid, 'No later commit for this path')
-		M.blob(repo, next_oid, path, nil, api.nvim_win_get_cursor(0)[1])
-	end)
-	view.bind(v, 'w', function()
-		local pos = api.nvim_win_get_cursor(0)[1]
-		vim.cmd.edit(vim.fn.fnameescape(repo.root .. '/' .. path))
-		api.nvim_win_set_cursor(0, { math.min(pos, api.nvim_buf_line_count(0)), 0 })
-	end)
-	return v
-end
-
 local function changed(repo, revisions)
 	local args = { 'diff-tree', '--root', '--no-commit-id', '-r', '-M', '-z', '--name-status' }
 	vim.list_extend(args, revisions)
@@ -54,6 +27,86 @@ local function changed(repo, revisions)
 		table.insert(files, { code = code, old = old, path = path })
 	end
 	return files
+end
+
+local function follow_entries(repo, args)
+	local raw = jobs.git(repo, args).stdout
+	local entries = {}
+	for block in raw:gmatch '\x1e([^\x1e]+)' do
+		local oid, file = block:match '^(%x+)%z\n?(.-)%z'
+		if oid then
+			table.insert(entries, { oid = oid, path = file })
+		end
+	end
+	return entries
+end
+
+function M.blob(repo, rev, path, placement, line)
+	local raw = M.read(repo, 'blob', rev, path)
+	local v = view.source(repo, 'Blob', raw, placement)
+	v.path, v.rev = path, rev
+	view.set_winbar(v.buf, 0, jobs.display(rev .. ':' .. path):gsub('%%', '%%%%'))
+	api.nvim_win_set_cursor(0, { math.max(1, math.min(line or 1, api.nvim_buf_line_count(0))), 0 })
+	view.bind(v, '?', function()
+		require('better_git.commands').menu(v, require('better_git.commands').families.File)
+	end)
+	view.bind(v, 'p', function()
+		local line_no = api.nvim_win_get_cursor(0)[1]
+		local target
+		if rev == ':index' then
+			local entries = follow_entries(
+				repo,
+				{ 'log', '-n', '1', '--follow', '--name-only', '-z', '--format=%x1e%H', 'HEAD', '--', path }
+			)
+			target = entries[1]
+		else
+			local rev_oid = vim.trim(jobs.git(repo, { 'rev-parse', '--verify', rev .. '^{commit}' }).stdout)
+			local entries = follow_entries(
+				repo,
+				{ 'log', '-n', '2', '--follow', '--name-only', '-z', '--format=%x1e%H', rev_oid, '--', path }
+			)
+			if entries[1] and entries[1].oid == rev_oid then
+				target = entries[2]
+			else
+				target = entries[1]
+			end
+		end
+		assert(target, 'No earlier commit for this path')
+		local prev_path = target.path ~= '' and target.path or path
+		local prev_view = M.blob(repo, target.oid, prev_path, nil, line_no)
+		prev_view.next_blob = { rev = rev, path = path }
+	end)
+	view.bind(v, 'n', function()
+		if rev == ':index' then
+			error('Already at index', 0)
+		end
+		local line_no = api.nvim_win_get_cursor(0)[1]
+		local rev_oid = vim.trim(jobs.git(repo, { 'rev-parse', '--verify', rev .. '^{commit}' }).stdout)
+		local log = jobs.git(
+			repo,
+			{ 'log', '--follow', '--ancestry-path', '--reverse', '--format=%H', rev_oid .. '..HEAD', '--', path }
+		)
+		local next_oid = jobs.lines(log.stdout)[1]
+		local next_path = path
+		if next_oid then
+			for _, file in ipairs(changed(repo, { next_oid })) do
+				if file.code:match '^[RC]' and file.old == path then
+					next_path = file.path
+					break
+				end
+			end
+		elseif v.next_blob and v.next_blob.rev ~= ':index' then
+			next_oid, next_path = v.next_blob.rev, v.next_blob.path
+		end
+		assert(next_oid, 'No later commit for this path')
+		M.blob(repo, next_oid, next_path, nil, line_no)
+	end)
+	view.bind(v, 'w', function()
+		local pos = api.nvim_win_get_cursor(0)[1]
+		vim.cmd.edit(vim.fn.fnameescape(repo.root .. '/' .. path))
+		api.nvim_win_set_cursor(0, { math.min(pos, api.nvim_buf_line_count(0)), 0 })
+	end)
+	return v
 end
 
 function M.open(repo, rev, placement)
@@ -92,7 +145,7 @@ function M.open(repo, rev, placement)
 			{ text = 'Commit  ' .. oid, hl = 'Title' },
 			{ text = 'Author  ' .. jobs.display(meta[2] .. ' <' .. meta[3] .. '>') },
 			{ text = 'Date    ' .. os.date('%Y-%m-%d %H:%M', tonumber(meta[4])) },
-			{ text = 'Parent  ' .. (parent or '(root commit)') },
+			{ text = 'Parent  ' .. (#parents > 0 and table.concat(parents, ' ') or '(root commit)') },
 			{ text = '' },
 		}
 		for _, line in ipairs(jobs.lines(meta[6])) do
@@ -100,12 +153,18 @@ function M.open(repo, rev, placement)
 		end
 		table.insert(rows, { text = ('Files (%d)'):format(#files), hl = 'Title' })
 		for _, file in ipairs(files) do
+			local label = (file.code:match '^[RC]' and file.old ~= file.path)
+					and (jobs.display(file.old) .. ' -> ' .. jobs.display(file.path))
+				or jobs.display(file.path)
 			table.insert(rows, {
-				text = ('  %s %s  %s'):format(file.open and 'v' or '>', file.code, jobs.display(file.path)),
+				text = ('  %s %s  %s'):format(file.open and 'v' or '>', file.code, label),
 				file = file,
 				id = file.path,
 			})
 			if file.open then
+				if #file.hunks == 0 then
+					table.insert(rows, { text = '    ' .. patch.describe_empty(file, file.raw), file = file })
+				end
 				for i, h in ipairs(file.hunks) do
 					table.insert(rows, { text = '    ' .. h.title, file = file, h = i, hl = 'Title' })
 					for j, l in ipairs(h.lines) do
