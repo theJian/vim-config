@@ -143,6 +143,9 @@ pub unsafe extern "C" fn ffi_git_snapshot_v1(
                 data.extend_from_slice(err.message().as_bytes());
                 data
             });
+        if bytes.len() > isize::MAX as usize {
+            return BUFFER_TOO_SMALL as isize;
+        }
         if bytes.len() <= capacity {
             unsafe {
                 std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len());
@@ -195,6 +198,9 @@ pub unsafe extern "C" fn ffi_git_read_v1(
             bytes.extend_from_slice(e.message().as_bytes());
             bytes
         });
+        if data.len() > isize::MAX as usize {
+            return BUFFER_TOO_SMALL as isize;
+        }
         if data.len() <= capacity {
             unsafe {
                 std::ptr::copy_nonoverlapping(data.as_ptr(), out, data.len());

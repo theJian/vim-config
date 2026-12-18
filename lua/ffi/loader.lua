@@ -50,6 +50,8 @@ function M.load()
 		local lib = ffi.load(M.path)
 		assert(lib.ffi_git_branch, 'native library is missing the Git branch symbol')
 		assert(lib.ffi_git_status, 'native library is missing the Git status symbol')
+		assert(lib.ffi_git_snapshot_v1, 'native library is missing the Git snapshot symbol')
+		assert(lib.ffi_git_read_v1, 'native library is missing the Git read symbol')
 		return lib
 	end)
 	if ok then

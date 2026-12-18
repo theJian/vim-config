@@ -23,13 +23,15 @@ pub(crate) fn snapshot(dir: &Path) -> Result<Vec<u8>, git2::Error> {
         })
         .unwrap_or(b"(detached)");
     let oid = head.as_ref().and_then(|h| h.target());
-    let upstream = repo
-        .find_branch(
-            std::str::from_utf8(branch).unwrap_or(""),
-            git2::BranchType::Local,
-        )
-        .and_then(|b| b.upstream())
-        .ok();
+    let upstream = if head.as_ref().is_some_and(|h| h.is_branch()) {
+        head.as_ref()
+            .and_then(|h| h.name().ok())
+            .and_then(|name| name.strip_prefix("refs/heads/"))
+            .and_then(|name| repo.find_branch(name, git2::BranchType::Local).ok())
+            .and_then(|b| b.upstream().ok())
+    } else {
+        None
+    };
     let divergence = oid
         .zip(upstream.as_ref().and_then(|b| b.get().target()))
         .and_then(|(a, b)| repo.graph_ahead_behind(a, b).ok())
@@ -126,6 +128,7 @@ pub(crate) fn snapshot(dir: &Path) -> Result<Vec<u8>, git2::Error> {
     }
     if let Some(id) = oid {
         let mut walk = repo.revwalk()?;
+        walk.set_sorting(git2::Sort::TIME)?;
         walk.push(id)?;
         for id in walk.take(5) {
             let commit = repo.find_commit(id?)?;
@@ -194,7 +197,7 @@ pub(crate) fn read(
             field(&mut out, commit.id().to_string().as_bytes());
             field(&mut out, commit.author().name_bytes());
             field(&mut out, commit.author().email_bytes());
-            field(&mut out, commit.time().seconds().to_string().as_bytes());
+            field(&mut out, commit.author().when().seconds().to_string().as_bytes());
             field(
                 &mut out,
                 commit

@@ -218,6 +218,74 @@ local ok, err = xpcall(function()
 	status(changes, expected_status('changes', 0, 0, 0, 1))
 	git(changes, 'branch', '--unset-upstream')
 	status(changes, expected_status 'changes')
+	-- Verify snapshot Recent commits sorting, author timestamp in commit reads, and detached HEAD upstream isolation.
+	local review_repo = temp .. '/review'
+	vim.fn.mkdir(review_repo, 'p')
+	git(review_repo, 'init', '-b', 'main')
+	git(review_repo, 'config', 'user.name', 'Test')
+	git(review_repo, 'config', 'user.email', 'test@example.com')
+	local function timed_commit(msg, author_ts, committer_ts)
+		local res = vim.system({ 'git', '-C', review_repo, 'commit', '--allow-empty', '-m', msg }, {
+			env = {
+				GIT_AUTHOR_DATE = author_ts .. ' +0000',
+				GIT_COMMITTER_DATE = committer_ts .. ' +0000',
+			},
+			text = true,
+		}):wait()
+		assert(res.code == 0, res.stderr)
+		return git(review_repo, 'rev-parse', 'HEAD')
+	end
+	local c1 = timed_commit('first', 1700000100, 1700000150)
+	local c2 = timed_commit('second', 1700000200, 1700000300)
+	local c3 = timed_commit('third', 1700000300, 1700000500)
+	git(review_repo, 'branch', 'side', c1)
+	git(review_repo, 'checkout', 'side')
+	local c4_older = timed_commit('older-side', 1700000050, 1700000050)
+	git(review_repo, 'checkout', 'main')
+	local merge_res = vim.system({ 'git', '-C', review_repo, 'merge', '--no-ff', '-m', 'merge-newest', 'side' }, {
+		env = {
+			GIT_AUTHOR_DATE = '1700000800 +0000',
+			GIT_COMMITTER_DATE = '1700000800 +0000',
+		},
+		text = true,
+	}):wait()
+	assert(merge_res.code == 0, merge_res.stderr)
+	local c5 = git(review_repo, 'rev-parse', 'HEAD')
+	local read = require 'ffi.git_read'
+	local commit_done, commit_raw
+	read(review_repo, 'commit', c1, '', 0, function(res, diagnostic)
+		assert(res and not diagnostic, diagnostic)
+		commit_raw, commit_done = res, true
+	end)
+	assert(vim.wait(5000, function()
+		return commit_done
+	end))
+	local commit_fields = vim.split(commit_raw, '\0', { plain = true })
+	assert(commit_fields[4] == '1700000100', 'Expected author timestamp 1700000100, got ' .. tostring(commit_fields[4]))
+	-- Ensure detached HEAD never matches a branch literally named "(detached)".
+	git(review_repo, 'branch', '(detached)', c2)
+	git(review_repo, 'branch', '--set-upstream-to=side', '(detached)')
+	git(review_repo, 'checkout', '--detach', c5)
+	local snap_done, snap_data
+	require('ffi.git_snapshot')(review_repo, function(res, diagnostic)
+		assert(res and not diagnostic, diagnostic)
+		snap_data, snap_done = res, true
+	end)
+	assert(vim.wait(5000, function()
+		return snap_done
+	end))
+	assert(snap_data.branch == '(detached)', 'Expected (detached), got ' .. tostring(snap_data.branch))
+	assert(snap_data.upstream == '', 'Expected empty upstream on detached HEAD, got ' .. tostring(snap_data.upstream))
+	local recent = {}
+	for _, entry in ipairs(snap_data.entries) do
+		if entry.layer == 'Recent commits' then
+			table.insert(recent, entry.old)
+		end
+	end
+	assert(
+		vim.deep_equal(recent, { c5, c3, c2, c1, c4_older }),
+		'Expected newest-first Recent commits: ' .. vim.inspect(recent)
+	)
 	completed = 0
 	for _ = 1, 16 do
 		assert(ffi_git.status(changes, function(value, diagnostic)
