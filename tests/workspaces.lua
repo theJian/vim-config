@@ -360,13 +360,25 @@ test('save project buffers and refuse dirty project kills', function()
 	assert(not vim.bo.modified)
 end)
 
-test('project configuration creates editable JSON and applies local settings', function()
+test('project configuration creates editable JSON for command defaults', function()
 	press 'pe'
 	assert(api.nvim_buf_get_name(0) == beta .. '/.nvim-project.json')
-	api.nvim_buf_set_lines(0, 0, -1, false, { '{"compile":"printf compiled", "options":{"shiftwidth":7}}' })
+	local template = vim.json.decode(table.concat(api.nvim_buf_get_lines(0, 0, -1, false), '\n'))
+	assert(template.compile == '' and template.options == nil)
+	api.nvim_buf_set_lines(
+		0,
+		0,
+		-1,
+		false,
+		{ '{"compile":"printf compiled","options":{"textwidth":100,"spell":true,"shiftwidth":7}}' }
+	)
 	vim.cmd.write()
+	vim.wo.spell = false
 	vim.cmd.edit(vim.fn.fnameescape(beta .. '/file.lua'))
-	assert(vim.bo.shiftwidth == 7)
+	assert(vim.bo.textwidth ~= 100)
+	assert(not vim.wo.spell)
+	assert(vim.bo.shiftwidth ~= 7)
+	assert(vim.b.project_indent_options == nil)
 	assert(p.config(beta).compile == 'printf compiled')
 end)
 

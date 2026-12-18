@@ -31,5 +31,15 @@ require 'ui'
 require 'keymaps'
 require('workspaces').setup()
 require('projects').setup()
+require('indent').setup()
 require('better_git').setup()
 require 'autocmds'
+
+require('which_key').setup {
+	groups = {
+		['<leader>p'] = 'Projects',
+		['<leader><Tab>'] = 'Workspaces',
+		['<leader>w'] = 'Windows',
+		['<leader>b'] = 'Buffers',
+	},
+}

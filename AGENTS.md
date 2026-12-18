@@ -6,6 +6,8 @@ Better Start Nvim is a minimalist Lua configuration for Neovim 0.12+ using built
 Its long-term goal is reusable boilerplate with no third-party Neovim plugin
 dependencies. The current checkout still loads configured packages.
 
+Use native Lua loops for iteration. Avoid `vim.iter` until its upstream bug is fixed.
+
 ## Documentation
 
 Keep module and feature documentation in `doc/` as native Vim help (`.txt`).
@@ -23,10 +25,12 @@ Read the relevant source before changing behavior or bindings; avoid duplicating
 - `doc/better-start-nvim.txt` - Help index and installation
 - `doc/better_statusline.txt` - Native bars, refresh model, and verification
 - `doc/better_select.txt` - Picker behavior and verification
+- `doc/which-key.txt` - Native prefix hints, input semantics, and verification
 - `doc/prelude.txt` - Common utilities and table package API
 - `doc/better_git.txt` - First-party Git interface for Neovim 0.13+
 - `doc/ffi.txt` - Rust library, Lua module API, build, and verification
 - `doc/projects-workspaces.txt` - Project and workspace bindings, settings, persistence, and verification
+- `doc/indent.txt` - Language indentation baselines, sniffing, precedence, and verification
 
 ## Architecture
 
@@ -37,11 +41,14 @@ Read the relevant source before changing behavior or bindings; avoid duplicating
 - `lua/options.lua` - Editor options
 - `lua/keymaps.lua` - Keyboard mappings and leader setup
 - `lua/autocmds.lua` - Automatic behavior, including auto-save
+- `lua/indent.lua` - Indentation baseline helper, buffer sniffer, and :DetectIndent
+- `after/ftplugin/*.lua` - Native per-filetype indentation baselines
 - `after/plugin/*.lua` - Native plugin configuration scripts
 - `lua/ui.lua` - UI options and colorscheme installation and setup
 - `lua/better_statusline.lua` - Cached native statusline, window bars, and tabline
 - `lua/better_select.lua` - Native ui2 picker
 - `lua/better_git/` - Git status, patch selection, jobs, editor bridge and action menus
+- `lua/which_key.lua` - Native Normal/Visual prefix hints
 - `lua/projects.lua` - Project commands
 - `lua/workspaces.lua` - Named tab workspaces and session snapshots
 - `lua/workspace_store.lua` - JSON persistence and selection lists
@@ -71,6 +78,7 @@ nvim --headless -u NONE -i NONE -l tests/better_git_advanced.lua
 nvim --headless -u NONE -i NONE -l tests/better_git_scale.lua
 nvim --headless -u NONE -i NONE -l tests/better_statusline.lua
 nvim --headless -u NONE -i NONE -l tests/prelude.lua
+nvim --headless -u NONE -i NONE -l tests/indent.lua
 nvim --headless -u NONE -i NONE -l tests/workspaces.lua
 nvim --headless -u NONE -i NONE -l tests/workspaces_restart.lua
 nvim --headless -u NONE -i NONE -l tests/workspaces_review.lua
@@ -78,6 +86,9 @@ nvim --headless -u NONE -i NONE -l tests/better_select.lua
 nvim --headless -u NONE -i NONE -l tests/completion.lua
 nvim --headless -u NONE -i NONE -l tests/pairs.lua
 nvim --headless -u NONE -i NONE -l tests/fff.lua
+nvim --headless -u NONE -i NONE -l tests/which_key.lua
+nvim --headless -u NONE -i NONE -l tests/which_key_ui.lua
+nvim --headless -u NONE -i NONE -l tests/which_key_bench.lua
 ```
 
 Run keyboard/UI tests in an attached terminal:

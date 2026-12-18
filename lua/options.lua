@@ -10,9 +10,10 @@ vim.opt.cpoptions:append 'y'
 vim.opt.cpoptions:remove ';'
 
 -- Tab
-vim.o.softtabstop = 4
+vim.o.expandtab = false
 vim.o.tabstop = 4
-vim.o.shiftwidth = 4
+vim.o.shiftwidth = 0
+vim.o.softtabstop = 0
 
 -- Open new splits on the right/bottom
 vim.o.splitbelow = true
@@ -86,3 +87,6 @@ vim.opt.spelllang = 'en_us'
 
 -- Disable showing mode like -- INSERT -- or -- VISUAL --
 vim.o.showmode = false
+
+-- Resolve ambiguous mappings and show prefix hints after a short pause.
+vim.o.timeoutlen = 400
