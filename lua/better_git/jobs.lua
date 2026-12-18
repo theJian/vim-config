@@ -195,6 +195,7 @@ local function run(repo, args, opts)
 			command = M.redact(table.concat(argv, ' ')),
 			root = repo.root,
 			state = 'running',
+			started_at = vim.uv.hrtime(),
 			output = '',
 			args = M.redact(table.concat(args, ' ')) == table.concat(args, ' ') and vim.deepcopy(args) or nil,
 			replay = opts.replay,
@@ -275,6 +276,7 @@ local function run(repo, args, opts)
 	result.stdout, result.stderr = result.stdout or '', result.stderr or ''
 	if log then
 		log.job, log.code = nil, result.code
+		log.finished_at = vim.uv.hrtime()
 		log.state = result.code == 0 and 'finished' or 'failed'
 		local body = result.stdout .. result.stderr
 		log.truncated = log.truncated or #body > output_limit

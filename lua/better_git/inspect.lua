@@ -1,6 +1,8 @@
 local api = vim.api
+local highlights = require 'better_git.highlights'
 local jobs = require 'better_git.jobs'
 local view = require 'better_git.view'
+local word_diff = require 'better_git.word_diff'
 local M = {}
 M.names = {
 	'log-refresh',
@@ -20,6 +22,71 @@ M.names = {
 	'log-bury-buffer',
 }
 local log_defaults = {}
+local margin_cycle = { 'author+age', 'author+date', 'age', 'author', 'hidden' }
+
+local function format_age(ts, now)
+	if not ts then
+		return ''
+	end
+	local diff = math.max(0, (now or os.time()) - ts)
+	if diff < 60 then
+		return diff .. 's'
+	elseif diff < 3600 then
+		return math.floor(diff / 60) .. 'm'
+	elseif diff < 86400 then
+		return math.floor(diff / 3600) .. 'h'
+	elseif diff < 604800 then
+		return math.floor(diff / 86400) .. 'd'
+	elseif diff < 2592000 then
+		return math.floor(diff / 604800) .. 'w'
+	elseif diff < 31536000 then
+		return math.floor(diff / 2592000) .. 'mo'
+	end
+	return math.floor(diff / 31536000) .. 'y'
+end
+
+local function compact_author(name)
+	if vim.fn.strchars(name) <= 16 then
+		return name
+	end
+	return vim.fn.strcharpart(name, 0, 15) .. '…'
+end
+
+local function add_graph_spans(spans, text, limit)
+	for i = 1, limit do
+		local ch = text:sub(i, i)
+		if ch == '*' or ch == '|' or ch == '/' or ch == '\\' or ch == '_' then
+			local col = math.floor((i - 1) / 2) % 6 + 1
+			table.insert(spans, { i - 1, i, 'BetterGitGraph' .. col })
+		end
+	end
+end
+
+local function format_duration(started_at, finished_at)
+	if not started_at then
+		return ''
+	end
+	local ms = ((finished_at or vim.uv.hrtime()) - started_at) / 1e6
+	if ms < 1000 then
+		return ('%dms'):format(math.floor(ms + 0.5))
+	elseif ms < 60000 then
+		return ('%.1fs'):format(ms / 1000)
+	end
+	local secs = math.floor(ms / 1000)
+	return ('%dm%ds'):format(math.floor(secs / 60), secs % 60)
+end
+
+local function is_patch_meta(line)
+	return vim.startswith(line, 'diff ')
+		or vim.startswith(line, 'index ')
+		or vim.startswith(line, '--- ')
+		or vim.startswith(line, '+++ ')
+		or vim.startswith(line, 'old mode ')
+		or vim.startswith(line, 'new mode ')
+		or vim.startswith(line, 'new file mode ')
+		or vim.startswith(line, 'deleted file mode ')
+		or vim.startswith(line, '\\ ')
+end
 
 function M.log(repo, argv)
 	local v = view.open(repo, 'Log')
@@ -28,15 +95,68 @@ function M.log(repo, argv)
 	local defaults = log_defaults[repo.root] or require('better_git.config').options(repo.root, 'Log view')
 	local limit = defaults.limit or require('better_git.config').page_size
 	local margin = defaults.margin ~= false
-	local style = defaults.style or 'author'
+	local style = defaults.style or 'author+age'
+	local details = defaults.details == true
+	if style == 'hidden' then
+		margin = false
+	end
+	local remotes = {}
+	for _, remote in ipairs(jobs.lines(jobs.git(repo, { 'remote' }, { allow_failure = true }).stdout)) do
+		remotes[remote] = true
+	end
+	local function build_margin(r, now)
+		if not margin or style == 'hidden' or not r.oid then
+			return nil
+		end
+		local author_raw = jobs.display(r.author or '')
+		if details then
+			local date_full = (r.iso_date and r.iso_date ~= '') and r.iso_date or (r.date or '')
+			if author_raw ~= '' and date_full ~= '' then
+				return { { author_raw, 'BetterGitAuthor' }, { '  ', 'Normal' }, { date_full, 'BetterGitDate' } }
+			elseif author_raw ~= '' then
+				return { { author_raw, 'BetterGitAuthor' } }
+			elseif date_full ~= '' then
+				return { { date_full, 'BetterGitDate' } }
+			end
+			return nil
+		end
+		local author_text = compact_author(author_raw)
+		local age_text = r.ts and format_age(r.ts, now) or (r.date or '')
+		if style == 'author+age' then
+			return { { author_text, 'BetterGitAuthor' }, { '  ', 'Normal' }, { age_text, 'BetterGitDate' } }
+		elseif style == 'author+date' then
+			return { { author_text, 'BetterGitAuthor' }, { '  ', 'Normal' }, { r.date or '', 'BetterGitDate' } }
+		elseif style == 'age' then
+			return { { age_text, 'BetterGitDate' } }
+		elseif style == 'date' then
+			return { { r.date or '', 'BetterGitDate' } }
+		elseif style == 'author' then
+			return { { author_text, 'BetterGitAuthor' } }
+		end
+		return nil
+	end
 	local function redraw(has_more)
-		local visible = vim.list_slice(rows)
-		for _, r in ipairs(visible) do
-			r.text = jobs.display(r.label .. (margin and '    ' .. (style == 'author' and r.author or r.date) or ''))
+		local now = os.time()
+		local visible = {}
+		for i, r in ipairs(rows) do
+			local virt = build_margin(r, now)
+			visible[i] = {
+				text = r.text,
+				spans = r.spans,
+				hl = r.hl,
+				id = r.id,
+				oid = r.oid,
+				virt_text = virt,
+				virt_text_pos = virt and 'right_align' or nil,
+			}
 		end
 		if has_more then
-			table.insert(visible, { text = 'Load ' .. limit .. ' more commits', more = true, hl = 'Title' })
+			table.insert(
+				visible,
+				{ text = 'Load ' .. limit .. ' more commits', more = true, hl = 'BetterGitSectionHeading' }
+			)
 		end
+		v.margin_options = { margin = margin, style = style, details = details }
 		view.render(v, visible)
 	end
 	local function page()
@@ -48,29 +168,38 @@ function M.log(repo, argv)
 			local fields =
 				vim.split(require('better_git.revision').read(repo, 'log', tip, '', offset), '\0', { plain = true })
 			local count = math.min(limit, (#fields - 1) / 3)
-			local args = { 'log', '--no-walk=unsorted', '--format=%H%x00%as%x00%D' }
+			local args = { 'log', '--no-walk=unsorted', '--format=%H%x00%at%x00%as%x00%ai%x00%D' }
 			local by_id = {}
 			for i = 1, count * 3, 3 do
 				local oid = fields[i]
 				local row = {
-					label = oid:sub(1, 10) .. '  ' .. fields[i + 2],
+					short = oid:sub(1, 10),
+					summary = jobs.display(fields[i + 2]),
 					author = fields[i + 1],
 					date = '',
+					iso_date = '',
 					oid = oid,
 					id = oid,
 				}
+				row.text = row.short .. '  ' .. row.summary
+				row.spans = { { 0, #row.short, 'BetterGitHash' } }
 				table.insert(next_rows, row)
 				table.insert(args, oid)
 				by_id[oid] = row
 			end
 			if count > 0 then
 				for _, line in ipairs(jobs.lines(jobs.git(repo, args).stdout)) do
-					local oid, date, refs = line:match '^(%x+)%z(.-)%z(.*)$'
+					local oid, ts, date, iso_date, refs = line:match '^(%x+)%z(.-)%z(.-)%z(.-)%z(.*)$'
 					local row = by_id[oid]
 					if row then
+						row.ts = tonumber(ts)
 						row.date = date
+						row.iso_date = iso_date
 						if refs ~= '' then
-							row.label = row.label .. ' (' .. refs .. ')'
+							local refs_disp = jobs.display(refs)
+							local off = #row.text + 2
+							row.text = row.text .. ' (' .. refs_disp .. ')'
+							highlights.add_decoration_spans(row.spans, refs_disp, off, remotes)
 						end
 					end
 				end
@@ -78,20 +207,111 @@ function M.log(repo, argv)
 			return next_rows, count
 		end
 		local reflog = vim.list_contains(argv, '-g')
-		local format = '--format=%H%x00%an%x00%as%x00%h %d ' .. (reflog and '%gd %gs' or '%s')
+		local format = '--format=%H%x00%an%x00%at%x00%as%x00%ai%x00%D%x00%h%x00' .. (reflog and '%gd%x00%gs' or '%s')
 		local args = { 'log', '--no-color', '--decorate=short', format, '-n' .. limit, '--skip=' .. offset }
 		vim.list_extend(args, argv)
 		local count = 0
+		local in_hunk, hunk_rows = false, {}
+		local function flush_hunk()
+			if #hunk_rows == 0 then
+				return
+			end
+			local lines = {}
+			for idx, hr in ipairs(hunk_rows) do
+				lines[idx] = hr.text
+			end
+			local refine = word_diff.refine_hunk(lines, 0, true)
+			for idx, hr in ipairs(hunk_rows) do
+				hr.spans = refine[idx]
+			end
+			hunk_rows = {}
+		end
 		for _, line in ipairs(jobs.lines(jobs.git(repo, args).stdout)) do
-			local prefix, oid, author, date, label = line:match '^(.-)(%x+)%z(.-)%z(.-)%z(.*)$'
-			if oid then
+			local prefix, rest = line:match '^(.-)(%x%x%x%x%x%x%x+%z.*)$'
+			if rest then
+				flush_hunk()
+				in_hunk = false
+				local parts = vim.split(rest, '\0', { plain = true })
+				local oid, author, ts, date, iso_date, refs, short =
+					parts[1], parts[2], tonumber(parts[3]), parts[4], parts[5], parts[6], parts[7]
+				local selector, subject
+				if reflog then
+					selector, subject = parts[8], parts[9] or ''
+				else
+					subject = parts[8] or ''
+				end
 				count = count + 1
 				local id = reflog and (oid .. ':' .. (offset + count)) or oid
-				table.insert(next_rows, { label = prefix .. label, author = author, date = date, id = id, oid = oid })
+				local prefix_disp = jobs.display(prefix)
+				local short_disp = jobs.display(short)
+				local spans = {}
+				add_graph_spans(spans, prefix_disp, #prefix_disp)
+				local text = prefix_disp .. short_disp
+				table.insert(spans, { #prefix_disp, #text, 'BetterGitHash' })
+				if refs ~= '' then
+					local refs_disp = jobs.display(refs)
+					local off = #text + 2
+					text = text .. ' (' .. refs_disp .. ')'
+					highlights.add_decoration_spans(spans, refs_disp, off, remotes)
+				end
+				if selector and selector ~= '' then
+					local sel_disp = jobs.display(selector)
+					local off = #text + 1
+					text = text .. ' ' .. sel_disp
+					table.insert(spans, { off, #text, 'BetterGitStash' })
+				end
+				if subject ~= '' then
+					text = text .. '  ' .. jobs.display(subject)
+				end
+				table.insert(next_rows, {
+					text = text,
+					spans = spans,
+					author = author,
+					ts = ts,
+					date = date,
+					iso_date = iso_date,
+					id = id,
+					oid = oid,
+				})
 			elseif line ~= '' then
-				table.insert(next_rows, { label = line, author = '', date = '' })
+				local dline = jobs.display(line)
+				if
+					not in_hunk
+					and not is_patch_meta(line)
+					and not line:match '^@@'
+					and line:match '^[%*|/\\%._ ]+$'
+				then
+					local spans = {}
+					add_graph_spans(spans, dline, #dline)
+					table.insert(next_rows, { text = dline, spans = spans })
+				elseif vim.startswith(line, 'diff ') then
+					flush_hunk()
+					in_hunk = false
+					table.insert(next_rows, { text = dline, hl = 'BetterGitSectionHeading' })
+				elseif line:match '^@@' then
+					flush_hunk()
+					in_hunk = true
+					table.insert(next_rows, { text = dline, hl = 'BetterGitHunkHeader' })
+				elseif is_patch_meta(line) then
+					flush_hunk()
+					in_hunk = false
+					table.insert(next_rows, { text = dline, hl = 'Comment' })
+				elseif in_hunk then
+					local mark = dline:sub(1, 1)
+					local row = {
+						text = dline,
+						hl = mark == '+' and 'BetterGitDiffAdd'
+							or mark == '-' and 'BetterGitDiffDelete'
+							or 'BetterGitDiffContext',
+					}
+					table.insert(next_rows, row)
+					table.insert(hunk_rows, row)
+				else
+					table.insert(next_rows, { text = dline })
+				end
 			end
 		end
+		flush_hunk()
 		return next_rows, count
 	end
 	local function more()
@@ -176,22 +396,36 @@ function M.log(repo, argv)
 				end
 			end
 			return
-		elseif name == 'toggle-margin' or name == 'toggle-margin-details' then
+		elseif name == 'toggle-margin' then
 			margin = not margin
+			if margin and style == 'hidden' then
+				style = 'author+age'
+			end
+			return redraw(has_more)
+		elseif name == 'toggle-margin-details' then
+			details = not details
 			return redraw(has_more)
 		elseif name == 'cycle-margin-style' then
-			style = style == 'date' and 'author' or 'date'
+			local idx
+			for i, s in ipairs(margin_cycle) do
+				if s == style then
+					idx = i
+					break
+				end
+			end
+			style = idx and margin_cycle[(idx % #margin_cycle) + 1] or margin_cycle[1]
+			margin = style ~= 'hidden'
 			return redraw(has_more)
 		elseif name == 'margin-settings' then
-			local chosen = jobs.choose('Log margin', { 'Hidden', 'Author', 'Date' })
+			local chosen = jobs.choose('Log margin', { 'Author+Age', 'Author+Date', 'Age', 'Author', 'Date', 'Hidden' })
 			if chosen then
-				margin = chosen ~= 'Hidden'
 				style = chosen:lower()
+				margin = style ~= 'hidden'
 				redraw(has_more)
 			end
 			return
 		elseif name == 'log-save-default-arguments' or name == 'log-set-default-arguments' then
-			log_defaults[repo.root] = { limit = limit, margin = margin, style = style }
+			log_defaults[repo.root] = { limit = limit, margin = margin, style = style, details = details }
 			if name == 'log-save-default-arguments' then
 				require('better_git.config').persist(repo.root, 'Log view', log_defaults[repo.root])
 			end
@@ -223,6 +457,7 @@ function M.log(repo, argv)
 		v.log 'toggle-margin'
 	end)
 	more()
+	return v
 end
 
 function M.worktrees(repo)
@@ -325,16 +560,35 @@ function M.process(repo)
 	local function refresh()
 		local rows = {}
 		for _, item in ipairs(jobs.history(repo)) do
-			local state = item.state:upper()
-			local exit = item.code and '  exit ' .. item.code or ''
+			local waiting = vim.startswith(item.state, 'waiting')
+			local state = waiting and 'WAITING...' or item.state:upper()
+			local state_hl = item.state == 'running' and 'BetterGitProcessRunning'
+				or waiting and 'DiagnosticWarn'
+				or item.state == 'finished' and 'BetterGitProcessDone'
+				or 'BetterGitProcessFailed'
+			local exit = item.code and ('  exit ' .. item.code) or ''
+			local dur = item.started_at and ('  ' .. format_duration(item.started_at, item.finished_at)) or ''
 			folded[item] = folded[item] == nil and (item.state == 'finished') or folded[item]
-			local label = (folded[item] and '> ' or 'v ') .. state .. '  ' .. jobs.display(item.command) .. exit
-			table.insert(
-				rows,
-				{ text = label, item = item, id = item, hl = item.state == 'failed' and 'DiagnosticError' or 'Title' }
-			)
+			local prefix = folded[item] and '> ' or 'v '
+			local cmd = jobs.display(item.command)
+			local label = prefix .. state .. '  ' .. cmd .. exit .. dur
+			local spans = {
+				{ #prefix, #prefix + #state, state_hl },
+			}
+			if exit ~= '' then
+				local es = #prefix + #state + 2 + #cmd
+				table.insert(
+					spans,
+					{ es, es + #exit, item.code == 0 and 'BetterGitProcessDone' or 'BetterGitProcessFailed' }
+				)
+			end
+			if dur ~= '' then
+				local ds = #prefix + #state + 2 + #cmd + #exit
+				table.insert(spans, { ds, ds + #dur, 'Comment' })
+			end
+			table.insert(rows, { text = label, item = item, id = item, spans = spans })
 			if not folded[item] then
-				table.insert(rows, { text = '  ' .. jobs.display(item.root), item = item })
+				table.insert(rows, { text = '  ' .. jobs.display(item.root), item = item, hl = 'Comment' })
 				for _, line in ipairs(jobs.lines(item.output or '')) do
 					table.insert(rows, { text = '  ' .. jobs.display(line), item = item })
 				end
@@ -408,6 +662,7 @@ function M.process(repo)
 		end,
 	})
 	refresh()
+	return v
 end
 
 function M.conflict(repo, path, rebuild)
@@ -465,7 +720,7 @@ function M.conflict(repo, path, rebuild)
 	vim.cmd.diffthis()
 	local function side(i, place)
 		local s = sides[i]
-		local sv = view.source(repo, s.name, s.data, place, { allow_empty = true })
+		local sv = view.source(repo, s.name, s.data, place, { allow_empty = true, path = path })
 		view.set_winbar(sv.buf, 0, s.name .. (s.absent and ' [deleted]' or ' [read-only]'))
 		vim.cmd.diffthis()
 	end

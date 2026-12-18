@@ -1,10 +1,12 @@
 local api = vim.api
+local config = require 'better_git.config'
+local highlights = require 'better_git.highlights'
 local jobs = require 'better_git.jobs'
 local patch = require 'better_git.patch'
 local snapshot = require 'ffi.git_snapshot'
 local view = require 'better_git.view'
+local word_diff = require 'better_git.word_diff'
 local M = {}
-local config = require 'better_git.config'
 
 function M.discover(dir)
 	return coroutine.yield(function(done)
@@ -21,7 +23,15 @@ local function entries(repo, layer)
 	end, repo.entries)
 end
 local function revision(e)
-	return e and (e.layer == 'Recent commits' or e.layer == 'Incoming' or e.layer == 'Outgoing' or e.layer == 'Stashes')
+	return e
+		and (
+			e.layer == 'Recent commits'
+			or e.layer == 'Incoming'
+			or e.layer == 'Outgoing'
+			or e.layer == 'Unpulled from pushRemote'
+			or e.layer == 'Unpushed to pushRemote'
+			or e.layer == 'Stashes'
+		)
 end
 local function expandable(e)
 	return e and (e.layer == 'Staged' or e.layer == 'Unstaged' or e.layer == 'Untracked')
@@ -43,20 +53,89 @@ function M.canonical(path)
 	return real_dir and vim.fs.joinpath(real_dir, vim.fs.basename(path)) or path
 end
 
+local function section_label(r, layer)
+	if layer == 'Unpulled from pushRemote' and r.push then
+		return 'Unpulled from ' .. jobs.display(r.push)
+	end
+	if layer == 'Unpushed to pushRemote' and r.push then
+		return 'Unpushed to ' .. jobs.display(r.push)
+	end
+	return layer
+end
+
 local function render(v)
 	local r = v.repo
 	local rows = {}
 	local function add(text, opts)
 		table.insert(rows, vim.tbl_extend('force', { text = text }, opts or {}))
 	end
-	add((r.bare and 'Bare repo  ' or 'Worktree   ') .. jobs.display(r.root), { hl = 'Title' })
-	add('Head       ' .. jobs.display(r.branch) .. '  ' .. (r.oid == '' and '(no commits yet)' or r.oid:sub(1, 10)))
-	add('Upstream   ' .. (r.upstream ~= '' and jobs.display(r.upstream) .. '  ' .. r.divergence or '(none)'))
+	local root_key = r.bare and 'Bare repo' or 'Worktree'
+	local root_text = (r.bare and 'Bare repo  ' or 'Worktree   ') .. jobs.display(r.root)
+	add(root_text, {
+		spans = {
+			{ 0, #root_key, 'BetterGitHeaderKey' },
+			{ 11, #root_text, 'BetterGitSectionHeading' },
+		},
+	})
+	local branch_disp = jobs.display(r.branch)
+	local head_spans = {
+		{ 0, 4, 'BetterGitHeaderKey' },
+		{ 11, 11 + #branch_disp, 'BetterGitBranch' },
+	}
+	local head_tail
+	if r.oid == '' then
+		head_tail = '(no commits yet)'
+		table.insert(head_spans, { 13 + #branch_disp, 13 + #branch_disp + #head_tail, 'Comment' })
+	else
+		local short = r.oid:sub(1, 10)
+		local hs = 13 + #branch_disp
+		table.insert(head_spans, { hs, hs + #short, 'BetterGitHash' })
+		head_tail = short
+		if r.head_summary and r.head_summary ~= '' then
+			head_tail = head_tail .. '  ' .. jobs.display(r.head_summary)
+		end
+	end
+	add('Head       ' .. branch_disp .. '  ' .. head_tail, { spans = head_spans })
+	local up_spans = { { 0, 8, 'BetterGitHeaderKey' } }
+	local up_text = 'Upstream   '
+	if r.upstream ~= '' then
+		local up_disp = jobs.display(r.upstream)
+		table.insert(up_spans, { 11, 11 + #up_disp, 'BetterGitRemote' })
+		up_text = up_text .. up_disp
+		if r.divergence and r.divergence ~= '' then
+			highlights.add_divergence_spans(up_spans, r.divergence, #up_text + 2)
+			up_text = up_text .. '  ' .. r.divergence
+		end
+		if r.upstream_summary and r.upstream_summary ~= '' then
+			up_text = up_text .. '  ' .. jobs.display(r.upstream_summary)
+		end
+	else
+		table.insert(up_spans, { 11, 17, 'Comment' })
+		up_text = up_text .. '(none)'
+	end
+	add(up_text, { spans = up_spans })
 	if r.push then
-		add('Push to    ' .. jobs.display(r.push))
+		local push_disp = jobs.display(r.push)
+		local push_spans = {
+			{ 0, 7, 'BetterGitHeaderKey' },
+			{ 11, 11 + #push_disp, 'BetterGitRemote' },
+		}
+		local push_text = 'Push to    ' .. push_disp
+		if r.push_divergence and r.push_divergence ~= '' then
+			highlights.add_divergence_spans(push_spans, r.push_divergence, #push_text + 2)
+			push_text = push_text .. '  ' .. r.push_divergence
+		end
+		if r.push_summary and r.push_summary ~= '' then
+			push_text = push_text .. '  ' .. jobs.display(r.push_summary)
+		end
+		add(push_text, { spans = push_spans })
 	end
 	if r.operation ~= 'Clean' then
-		add('Operation  ' .. r.operation .. '   <CR> actions', { operation = true, hl = 'DiagnosticWarn' })
+		add('Operation  ' .. r.operation .. '   <CR> actions', {
+			operation = true,
+			hl = 'DiagnosticWarn',
+			spans = { { 0, 9, 'BetterGitHeaderKey' } },
+		})
 		if r.progress then
 			add('           ' .. jobs.display(r.progress))
 		end
@@ -70,44 +149,89 @@ local function render(v)
 		if #group > 0 then
 			dirty = dirty or (not revision(group[1]))
 			add ''
-			add(
-				(v.fold[layer] and '> ' or 'v ') .. layer .. ' (' .. #group .. ')',
-				{ layer = layer, id = layer, hl = 'Title' }
-			)
+			local prefix = v.fold[layer] and '> ' or 'v '
+			local label = section_label(r, layer)
+			local count = ' (' .. #group .. ')'
+			local heading = prefix .. label .. count
+			add(heading, {
+				layer = layer,
+				id = layer,
+				spans = {
+					{ 0, #prefix + #label, 'BetterGitSectionHeading' },
+					{ #prefix + #label, #heading, 'Comment' },
+				},
+			})
 			if not v.fold[layer] then
 				for _, e in ipairs(group) do
 					local key = id(e)
 					local name = jobs.display(e.path)
-					if e.old ~= e.path and not revision(e) then
-						name = jobs.display(e.old) .. ' -> ' .. name
+					local renamed = e.old ~= e.path and not revision(e)
+					local old_disp
+					if renamed then
+						old_disp = jobs.display(e.old)
+						name = old_disp .. ' -> ' .. name
 					end
 					local text
+					local spans = {}
 					if expandable(e) then
 						text = ('  %s %s  %s'):format(v.open[key] and 'v' or '>', e.code, name)
+						table.insert(spans, { 4, 4 + #e.code, highlights.file_badge(e.code, e.layer) })
+						if renamed then
+							local arrow = 4 + #e.code + 2 + #old_disp
+							table.insert(spans, { arrow, arrow + 4, 'Comment' })
+						end
+					elseif revision(e) then
+						local short = e.old:sub(1, 10)
+						text = ('    %s  %s'):format(short, name)
+						table.insert(spans, { 4, 4 + #short, 'BetterGitHash' })
+						if e.layer == 'Stashes' then
+							local ss, se = name:find '^stash@{%d+}'
+							if ss then
+								local base = 4 + #short + 2
+								table.insert(spans, { base + ss - 1, base + se, 'BetterGitStash' })
+							end
+						end
 					else
-						text = ('    %s  %s'):format(revision(e) and e.old:sub(1, 10) or e.code, name)
+						text = ('    %s  %s'):format(e.code, name)
+						table.insert(spans, { 4, 4 + #e.code, highlights.file_badge(e.code, e.layer) })
 					end
-					add(text, { entry = e, id = key, parent = layer })
+					add(text, { entry = e, id = key, parent = layer, spans = spans })
 					local diff = v.diffs[key]
 					if v.open[key] and diff then
 						if #diff.hunks == 0 then
-							add('      ' .. patch.describe_empty(e, diff.raw), { entry = e, parent = key })
+							add('      ' .. patch.describe_empty(e, diff.raw), {
+								entry = e,
+								parent = key,
+								hl = 'Comment',
+							})
 						end
 						for h, hunk in ipairs(diff.hunks) do
 							local hid = key .. '\0' .. hunk.title
-							add(
-								'    ' .. (v.fold[hid] and '> ' or 'v ') .. hunk.title,
-								{ id = hid, parent = key, entry = e, hunk = h, hl = 'DiffText' }
-							)
+							add('    ' .. (v.fold[hid] and '> ' or 'v ') .. hunk.title, {
+								id = hid,
+								parent = key,
+								entry = e,
+								hunk = h,
+								hl = 'BetterGitHunkHeader',
+							})
 							if not v.fold[hid] then
+								local dlines = {}
 								for n, line in ipairs(hunk.lines) do
-									add('      ' .. jobs.display(line), {
+									dlines[n] = jobs.display(line)
+								end
+								local refine = word_diff.refine_hunk(dlines, 6, v.refine ~= false)
+								for n, dline in ipairs(dlines) do
+									local mark = dline:sub(1, 1)
+									add('      ' .. dline, {
 										id = hid .. '\0' .. n,
 										parent = hid,
 										entry = e,
 										hunk = h,
 										n = n,
-										hl = line:match '^%+' and 'DiffAdd' or line:match '^%-' and 'DiffDelete',
+										hl = mark == '+' and 'BetterGitDiffAdd'
+											or mark == '-' and 'BetterGitDiffDelete'
+											or 'BetterGitDiffContext',
+										spans = refine[n],
 									})
 								end
 							end
@@ -179,10 +303,28 @@ function M.refresh(v, snapshot_repo)
 			end
 		end
 	end
+	if repo.oid ~= '' then
+		for _, e in ipairs(repo.entries) do
+			if e.layer == 'Recent commits' and e.old == repo.oid then
+				repo.head_summary = e.path
+				break
+			end
+		end
+		if not repo.head_summary then
+			local head_log = jobs.git(repo, { 'log', '-1', '--format=%s', 'HEAD' }, { allow_failure = true })
+			if head_log.code == 0 then
+				repo.head_summary = vim.trim(head_log.stdout)
+			end
+		end
+	end
 	extra('Stashes', { 'stash', 'list', '-n50', '--format=%H %gd %s' })
 	if repo.upstream ~= '' then
 		extra('Incoming', { 'log', '-n50', '--format=%H %s', 'HEAD..@{upstream}' })
 		extra('Outgoing', { 'log', '-n50', '--format=%H %s', '@{upstream}..HEAD' })
+		local up_log = jobs.git(repo, { 'log', '-1', '--format=%s', '@{upstream}' }, { allow_failure = true })
+		if up_log.code == 0 then
+			repo.upstream_summary = vim.trim(up_log.stdout)
+		end
 	end
 	local push = jobs.git(
 		repo,
@@ -191,6 +333,25 @@ function M.refresh(v, snapshot_repo)
 	)
 	if push.code == 0 then
 		repo.push = vim.trim(push.stdout)
+		if repo.push ~= '' and repo.push ~= repo.upstream then
+			extra('Unpulled from pushRemote', { 'log', '-n50', '--format=%H %s', 'HEAD..@{push}' })
+			extra('Unpushed to pushRemote', { 'log', '-n50', '--format=%H %s', '@{push}..HEAD' })
+			local counts = jobs.git(
+				repo,
+				{ 'rev-list', '--left-right', '--count', 'HEAD...@{push}' },
+				{ allow_failure = true }
+			)
+			if counts.code == 0 then
+				local ahead, behind = vim.trim(counts.stdout):match '^(%d+)%s+(%d+)$'
+				if ahead then
+					repo.push_divergence = ('+%s -%s'):format(ahead, behind)
+				end
+			end
+			local push_log = jobs.git(repo, { 'log', '-1', '--format=%s', '@{push}' }, { allow_failure = true })
+			if push_log.code == 0 then
+				repo.push_summary = vim.trim(push_log.stdout)
+			end
+		end
 	end
 	if v.generation ~= generation or not api.nvim_buf_is_valid(v.buf) then
 		return
@@ -517,7 +678,11 @@ function M.open(repo, placement, layer)
 	for _, name in ipairs(config.folded) do
 		v.fold[name] = true
 	end
-	v.open, v.diffs, v.generation = {}, {}, 0
+	v.open, v.diffs, v.generation, v.refine = {}, {}, 0, true
+	v.toggle_refine = function()
+		v.refine = not v.refine
+		render(v)
+	end
 	v.location = function()
 		return location(v)
 	end

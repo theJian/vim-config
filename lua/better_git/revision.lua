@@ -1,8 +1,10 @@
 local api = vim.api
+local highlights = require 'better_git.highlights'
 local jobs = require 'better_git.jobs'
 local native = require 'ffi.git_read'
 local patch = require 'better_git.patch'
 local view = require 'better_git.view'
+local word_diff = require 'better_git.word_diff'
 local M = {}
 
 function M.read(repo, kind, rev, path, offset)
@@ -43,7 +45,7 @@ end
 
 function M.blob(repo, rev, path, placement, line)
 	local raw = M.read(repo, 'blob', rev, path)
-	local v = view.source(repo, 'Blob', raw, placement)
+	local v = view.source(repo, 'Blob', raw, placement, { path = path })
 	v.path, v.rev = path, rev
 	view.set_winbar(v.buf, 0, jobs.display(rev .. ':' .. path):gsub('%%', '%%%%'))
 	api.nvim_win_set_cursor(0, { math.max(1, math.min(line or 1, api.nvim_buf_line_count(0))), 0 })
@@ -109,13 +111,79 @@ function M.blob(repo, rev, path, placement, line)
 	return v
 end
 
+local sig_labels = {
+	G = { 'Good', 'BetterGitAhead' },
+	B = { 'Bad', 'DiagnosticError' },
+	U = { 'Untrusted', 'BetterGitAhead' },
+	X = { 'Expired', 'DiagnosticWarn' },
+	Y = { 'Expired key', 'DiagnosticWarn' },
+	R = { 'Revoked key', 'DiagnosticError' },
+	E = { 'Cannot verify', 'DiagnosticError' },
+}
+
+local function diffstat(repo, revisions)
+	local args = { 'diff-tree', '--root', '--no-commit-id', '-r', '-M', '-z', '--numstat' }
+	vim.list_extend(args, revisions)
+	local raw = jobs.git(repo, args).stdout
+	local fields = vim.split(raw, '\0', { plain = true })
+	if fields[#fields] == '' then
+		table.remove(fields)
+	end
+	local stats, total_add, total_del, i = {}, 0, 0, 1
+	while fields[i] do
+		local added, deleted, file_path = fields[i]:match '^(%S+)\t(%S+)\t(.*)$'
+		if added then
+			if file_path == '' then
+				file_path = fields[i + 2] or ''
+				i = i + 3
+			else
+				i = i + 1
+			end
+			if added ~= '-' and deleted ~= '-' then
+				local a, d = tonumber(added) or 0, tonumber(deleted) or 0
+				total_add = total_add + a
+				total_del = total_del + d
+				stats[file_path] = { added = a, deleted = d }
+			else
+				stats[file_path] = { binary = true }
+			end
+		else
+			i = i + 1
+		end
+	end
+	return stats, total_add, total_del
+end
+
 function M.open(repo, rev, placement)
 	local meta = vim.split(M.read(repo, 'commit', rev), '\0', { plain = true })
 	local oid, parents = meta[1], vim.split(meta[5], ' ', { plain = true, trimempty = true })
 	local parent = parents[1]
+	local extra_raw = jobs.git(
+		repo,
+		{ 'log', '-1', '--format=%cn%x00%ce%x00%ct%x00%D%x00%G?%x00%GS%x00%N', '--end-of-options', oid },
+		{ allow_failure = true }
+	).stdout
+	extra_raw = extra_raw:gsub('\n$', '')
+	local extra = vim.split(extra_raw, '\0', { plain = true })
+	local c_name, c_email, c_time, refs_deco, sig_code, sig_signer, notes_raw =
+		extra[1] or '',
+		extra[2] or '',
+		extra[3] or '',
+		extra[4] or '',
+		extra[5] or '',
+		extra[6] or '',
+		extra[7] or ''
+	notes_raw = notes_raw:gsub('\n+$', '')
+	local remotes = {}
+	if refs_deco:find('/', 1, true) then
+		for _, remote in ipairs(jobs.lines(jobs.git(repo, { 'remote' }, { allow_failure = true }).stdout)) do
+			remotes[remote] = true
+		end
+	end
 	local v = view.open(repo, 'Revision', placement)
 	v.rev = oid
-	local files
+	local files, stats, total_add, total_del = {}, {}, 0, 0
+	local files_folded, hunk_folded, depth_level = false, {}, 2
 	local function revisions()
 		return parent and { parent, oid } or { oid }
 	end
@@ -140,49 +208,184 @@ function M.open(repo, rev, placement)
 		end
 		return jobs.git(repo, args).stdout
 	end
+	local function ensure_loaded(file)
+		if not file.raw then
+			file.raw = raw(file)
+			local _, hunks = patch.parse(file.raw)
+			file.hunks = hunks
+		end
+	end
+	local function hunk_key(file, h)
+		return file.path .. '\0' .. h.title
+	end
 	local function draw()
-		local rows = {
-			{ text = 'Commit  ' .. oid, hl = 'Title' },
-			{ text = 'Author  ' .. jobs.display(meta[2] .. ' <' .. meta[3] .. '>') },
-			{ text = 'Date    ' .. os.date('%Y-%m-%d %H:%M', tonumber(meta[4])) },
-			{ text = 'Parent  ' .. (#parents > 0 and table.concat(parents, ' ') or '(root commit)') },
-			{ text = '' },
-		}
+		local rows = {}
+		local function add_kv(key, value, spans)
+			local text = key .. '  ' .. value
+			local row_spans = { { 0, #key, 'BetterGitHeaderKey' } }
+			if spans then
+				for _, s in ipairs(spans) do
+					table.insert(row_spans, { #key + 2 + s[1], #key + 2 + s[2], s[3] })
+				end
+			end
+			table.insert(rows, { text = text, spans = row_spans })
+		end
+		add_kv('Commit', oid, { { 0, #oid, 'BetterGitHash' } })
+		if refs_deco ~= '' then
+			local refs_disp = jobs.display(refs_deco)
+			local deco_spans = {}
+			highlights.add_decoration_spans(deco_spans, refs_disp, 0, remotes)
+			add_kv('Refs', refs_disp, deco_spans)
+		end
+		local author_name = jobs.display(meta[2])
+		local author_val = author_name .. ' <' .. jobs.display(meta[3]) .. '>'
+		add_kv('Author', author_val, { { 0, #author_name, 'BetterGitAuthor' } })
+		local author_date = os.date('%Y-%m-%d %H:%M', tonumber(meta[4]))
+		add_kv('AuthorDate', author_date, { { 0, #author_date, 'BetterGitDate' } })
+		if c_name ~= '' and (c_name ~= meta[2] or c_email ~= meta[3] or c_time ~= meta[4]) then
+			local cname_disp = jobs.display(c_name)
+			add_kv('Committer', cname_disp .. ' <' .. jobs.display(c_email) .. '>', {
+				{ 0, #cname_disp, 'BetterGitAuthor' },
+			})
+			local committer_date = os.date('%Y-%m-%d %H:%M', tonumber(c_time))
+			add_kv('CommitDate', committer_date, { { 0, #committer_date, 'BetterGitDate' } })
+		end
+		if #parents > 0 then
+			local p_str = table.concat(parents, ' ')
+			local p_spans, pos = {}, 1
+			for _, p in ipairs(parents) do
+				table.insert(p_spans, { pos - 1, pos - 1 + #p, 'BetterGitHash' })
+				pos = pos + #p + 1
+			end
+			add_kv('Parent', p_str, p_spans)
+		else
+			add_kv('Parent', '(root commit)', { { 0, 13, 'Comment' } })
+		end
+		if sig_code ~= '' and sig_code ~= 'N' then
+			local info = sig_labels[sig_code] or { sig_code, 'Comment' }
+			local sig_val = info[1] .. (sig_signer ~= '' and (' (' .. jobs.display(sig_signer) .. ')') or '')
+			add_kv('Signature', sig_val, { { 0, #sig_val, info[2] } })
+		end
+		table.insert(rows, { text = '' })
 		for _, line in ipairs(jobs.lines(meta[6])) do
 			table.insert(rows, { text = jobs.display(line) })
 		end
-		table.insert(rows, { text = ('Files (%d)'):format(#files), hl = 'Title' })
-		for _, file in ipairs(files) do
-			local label = (file.code:match '^[RC]' and file.old ~= file.path)
-					and (jobs.display(file.old) .. ' -> ' .. jobs.display(file.path))
-				or jobs.display(file.path)
-			table.insert(rows, {
-				text = ('  %s %s  %s'):format(file.open and 'v' or '>', file.code, label),
-				file = file,
-				id = file.path,
-			})
-			if file.open then
-				if #file.hunks == 0 then
-					table.insert(rows, { text = '    ' .. patch.describe_empty(file, file.raw), file = file })
+		if notes_raw ~= '' then
+			table.insert(rows, { text = '' })
+			table.insert(rows, { text = 'Notes', spans = { { 0, 5, 'BetterGitSectionHeading' } } })
+			for _, line in ipairs(jobs.lines(notes_raw)) do
+				table.insert(rows, { text = '  ' .. jobs.display(line) })
+			end
+		end
+		table.insert(rows, { text = '' })
+		local fprefix = files_folded and '> ' or 'v '
+		local ftitle = ('Files (%d)'):format(#files)
+		local fheader = fprefix .. ftitle
+		local fspans = { { 0, #fheader, 'BetterGitSectionHeading' } }
+		if #files > 0 then
+			local add_str = '+' .. total_add
+			local del_str = '-' .. total_del
+			local add_off = #fheader + 2
+			fheader = fheader .. '  ' .. add_str .. ' ' .. del_str
+			table.insert(fspans, { add_off, add_off + #add_str, 'BetterGitFileAdded' })
+			table.insert(fspans, { add_off + #add_str + 1, #fheader, 'BetterGitFileDeleted' })
+		end
+		table.insert(rows, { text = fheader, files_header = true, id = 'Files', spans = fspans })
+		if not files_folded then
+			for _, file in ipairs(files) do
+				local renamed = file.code:match '^[RC]' and file.old ~= file.path
+				local old_disp = renamed and jobs.display(file.old) or nil
+				local new_disp = jobs.display(file.path)
+				local label = renamed and (old_disp .. ' -> ' .. new_disp) or new_disp
+				local f_spans = { { 4, 4 + #file.code, highlights.file_badge(file.code) } }
+				if renamed then
+					local arrow = 4 + #file.code + 2 + #old_disp
+					table.insert(f_spans, { arrow, arrow + 4, 'Comment' })
 				end
-				for i, h in ipairs(file.hunks) do
-					table.insert(rows, { text = '    ' .. h.title, file = file, h = i, hl = 'Title' })
-					for j, l in ipairs(h.lines) do
+				local fstat = stats[file.path]
+				local virt
+				if fstat and not fstat.binary then
+					virt = {
+						{ '+' .. fstat.added, 'BetterGitFileAdded' },
+						{ ' ', 'Normal' },
+						{ '-' .. fstat.deleted, 'BetterGitFileDeleted' },
+					}
+				elseif fstat and fstat.binary then
+					virt = { { 'binary', 'Comment' } }
+				end
+				table.insert(rows, {
+					text = ('  %s %s  %s'):format(file.open and 'v' or '>', file.code, label),
+					file = file,
+					id = file.path,
+					spans = f_spans,
+					virt_text = virt,
+					virt_text_pos = virt and 'right_align' or nil,
+				})
+				if file.open then
+					if #file.hunks == 0 then
+						table.insert(
+							rows,
+							{ text = '    ' .. patch.describe_empty(file, file.raw), file = file, hl = 'Comment' }
+						)
+					end
+					for i, h in ipairs(file.hunks) do
+						local hk = hunk_key(file, h)
+						local hf = hunk_folded[hk] == true
 						table.insert(rows, {
-							text = '      ' .. jobs.display(l),
+							text = '    ' .. (hf and '> ' or 'v ') .. h.title,
 							file = file,
 							h = i,
-							n = j,
-							hl = l:match '^%+' and 'DiffAdd' or l:match '^%-' and 'DiffDelete',
+							id = hk,
+							hl = 'BetterGitHunkHeader',
 						})
+						if not hf then
+							local dlines = {}
+							for j, l in ipairs(h.lines) do
+								dlines[j] = jobs.display(l)
+							end
+							local refine = word_diff.refine_hunk(dlines, 6, true)
+							for j, dl in ipairs(dlines) do
+								local mark = dl:sub(1, 1)
+								table.insert(rows, {
+									text = '      ' .. dl,
+									file = file,
+									h = i,
+									n = j,
+									id = hk .. '\0' .. j,
+									hl = mark == '+' and 'BetterGitDiffAdd'
+										or mark == '-' and 'BetterGitDiffDelete'
+										or 'BetterGitDiffContext',
+									spans = refine[j],
+								})
+							end
+						end
 					end
 				end
 			end
 		end
 		view.render(v, rows)
 	end
+	local function set_depth(level)
+		depth_level = level
+		files_folded = level == 1
+		if level >= 2 then
+			for _, file in ipairs(files) do
+				file.open = level >= 3
+				if file.open then
+					ensure_loaded(file)
+					for _, h in ipairs(file.hunks) do
+						hunk_folded[hunk_key(file, h)] = level == 3
+					end
+				end
+			end
+		end
+		draw()
+	end
 	local function refresh()
-		files = changed(repo, revisions())
+		local revs = revisions()
+		files = changed(repo, revs)
+		stats, total_add, total_del = diffstat(repo, revs)
+		hunk_folded = {}
 		draw()
 	end
 	local function selection(reverse, visual, copy)
@@ -235,17 +438,35 @@ function M.open(repo, rev, placement)
 	end
 	view.bind(v, '<Tab>', function()
 		local row = view.row(v)
-		if not row or not row.file then
+		if not row then
 			return
+		end
+		if row.files_header then
+			files_folded = not files_folded
+			return draw()
+		end
+		if not row.file then
+			return
+		end
+		if row.h then
+			local hk = hunk_key(row.file, row.file.hunks[row.h])
+			hunk_folded[hk] = not hunk_folded[hk]
+			return draw()
 		end
 		local file = row.file
 		file.open = not file.open
-		if file.open and not file.raw then
-			file.raw = raw(file)
-			local _, hunks = patch.parse(file.raw)
-			file.hunks = hunks
+		if file.open then
+			ensure_loaded(file)
 		end
 		draw()
+	end)
+	for i = 1, 4 do
+		view.bind(v, tostring(i), function()
+			set_depth(i)
+		end)
+	end
+	view.bind(v, '<S-Tab>', function()
+		set_depth((depth_level or 2) % 4 + 1)
 	end)
 	v.location = function()
 		local r = view.row(v)

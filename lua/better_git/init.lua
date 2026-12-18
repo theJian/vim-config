@@ -191,6 +191,7 @@ function M.setup(opts)
 	if next(opts) then
 		require('better_git.config').configure(opts)
 	end
+	require('better_git.highlights').setup()
 	api.nvim_create_user_command('BetterGit', execute, {
 		nargs = '*',
 		complete = function(lead, line)

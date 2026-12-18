@@ -1,7 +1,9 @@
 local api = vim.api
+local highlights = require 'better_git.highlights'
 local jobs = require 'better_git.jobs'
 local M = { buffers = {} }
 local ns = api.nvim_create_namespace 'better_git'
+M.ns = ns
 
 function M.bind(view, key, fn, modes)
 	if modes == nil or modes == 'n' then
@@ -14,6 +16,7 @@ function M.bind(view, key, fn, modes)
 end
 
 function M.open(repo, title, placement)
+	highlights.ensure()
 	local origin = api.nvim_get_current_buf()
 	local originwin = api.nvim_get_current_win()
 	local saved_wrap, saved_winbar = vim.wo[originwin].wrap, vim.wo[originwin].winbar
@@ -151,8 +154,29 @@ function M.render(view, rows)
 	api.nvim_buf_set_lines(view.buf, 0, -1, false, lines)
 	api.nvim_buf_clear_namespace(view.buf, ns, 0, -1)
 	for i, row in ipairs(rows) do
+		local line_idx = i - 1
+		local len = #lines[i]
 		if row.hl then
-			api.nvim_buf_set_extmark(view.buf, ns, i - 1, 0, { line_hl_group = row.hl })
+			api.nvim_buf_set_extmark(view.buf, ns, line_idx, 0, { line_hl_group = row.hl, priority = 50 })
+		end
+		if row.spans then
+			for _, s in ipairs(row.spans) do
+				local s1 = math.max(0, math.min(s[1], len))
+				local s2 = math.max(0, math.min(s[2], len))
+				if s1 < s2 and s[3] then
+					api.nvim_buf_set_extmark(view.buf, ns, line_idx, s1, {
+						end_col = s2,
+						hl_group = s[3],
+						priority = 150,
+					})
+				end
+			end
+		end
+		if row.virt_text and #row.virt_text > 0 then
+			api.nvim_buf_set_extmark(view.buf, ns, line_idx, 0, {
+				virt_text = row.virt_text,
+				virt_text_pos = row.virt_text_pos or 'eol',
+			})
 		end
 	end
 	view.rows = rows
@@ -205,7 +229,8 @@ end
 function M.source(repo, title, raw, placement, opts)
 	local v = M.open(repo, title, placement)
 	local rows = {}
-	if raw:find('\0', 1, true) then
+	local is_binary = raw:find('\0', 1, true) ~= nil
+	if is_binary then
 		rows[1] = { text = '(binary blob, ' .. #raw .. ' bytes)', hl = 'Comment' }
 	elseif raw == '' and opts and opts.allow_empty then
 		rows[1] = { text = '' }
@@ -215,6 +240,13 @@ function M.source(repo, title, raw, placement, opts)
 		end
 	end
 	M.render(v, rows)
+	if not is_binary and opts and opts.path and opts.path ~= '' then
+		local ok, ft = pcall(vim.filetype.match, { filename = opts.path, buf = v.buf })
+		if ok and ft and ft ~= '' then
+			vim.bo[v.buf].filetype = ft
+			pcall(vim.treesitter.start, v.buf)
+		end
+	end
 	vim.bo[v.buf].readonly = true
 	return v
 end

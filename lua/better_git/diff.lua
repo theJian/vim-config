@@ -1,6 +1,7 @@
 local api = vim.api
 local jobs = require 'better_git.jobs'
 local view = require 'better_git.view'
+local word_diff = require 'better_git.word_diff'
 local M = {}
 M.names = {
 	'diff-refresh',
@@ -18,11 +19,64 @@ M.names = {
 }
 local defaults = {}
 
+local function diffstat_spans(dline)
+	local bar = dline:find(' | ', 1, true)
+	if bar then
+		local gs, ge = dline:find('[+-]+$', bar + 3)
+		if not gs then
+			return nil
+		end
+		local spans, pos = {}, gs
+		while pos <= ge do
+			local ch = dline:sub(pos, pos)
+			local run_end = pos
+			while run_end < ge and dline:sub(run_end + 1, run_end + 1) == ch do
+				run_end = run_end + 1
+			end
+			table.insert(spans, { pos - 1, run_end, ch == '+' and 'BetterGitFileAdded' or 'BetterGitFileDeleted' })
+			pos = run_end + 1
+		end
+		return spans
+	end
+	if dline:match '^ %d+ files? changed' then
+		local spans = {}
+		local s1, e1 = dline:find '%d+ insertions?%(%+%)'
+		if s1 then
+			table.insert(spans, { s1 - 1, e1, 'BetterGitFileAdded' })
+		end
+		local s2, e2 = dline:find '%d+ deletions?%(%-%)'
+		if s2 then
+			table.insert(spans, { s2 - 1, e2, 'BetterGitFileDeleted' })
+		end
+		return #spans > 0 and spans or nil
+	end
+	return nil
+end
+
+local function is_patch_meta(line)
+	return vim.startswith(line, 'index ')
+		or vim.startswith(line, '--- ')
+		or vim.startswith(line, '+++ ')
+		or vim.startswith(line, 'old mode ')
+		or vim.startswith(line, 'new mode ')
+		or vim.startswith(line, 'new file mode ')
+		or vim.startswith(line, 'deleted file mode ')
+		or vim.startswith(line, 'rename from ')
+		or vim.startswith(line, 'rename to ')
+		or vim.startswith(line, 'copy from ')
+		or vim.startswith(line, 'copy to ')
+		or vim.startswith(line, 'similarity index ')
+		or vim.startswith(line, 'dissimilarity index ')
+		or vim.startswith(line, 'Binary files ')
+		or line == 'GIT binary patch'
+end
+
 function M.open(repo, args)
 	local v = view.open(repo, 'Diff')
 	local options = vim.deepcopy(defaults[repo.root] or require('better_git.config').options(repo.root, 'Diff view'))
 	local context = options.context or 3
-	local reverse, word = false, options.word
+	local reverse = false
+	local mode = options.word and 'word' or (options.refine == false and 'plain' or 'inline')
 	local paths, use_filter = {}, false
 	local base = {}
 	for _, arg in ipairs(vim.list_slice(args, 2)) do
@@ -35,7 +89,7 @@ function M.open(repo, args)
 			assert(size, 'Enter a nonnegative number of context lines')
 			context = tonumber(size)
 		elseif arg == '--word-diff' or arg == '--word-diff=plain' then
-			word = true
+			mode = 'word'
 		else
 			table.insert(base, arg)
 		end
@@ -50,7 +104,7 @@ function M.open(repo, args)
 		if reverse then
 			table.insert(argv, '-R')
 		end
-		if word then
+		if mode == 'word' then
 			table.insert(argv, '--word-diff=plain')
 		end
 		if use_filter and #paths > 0 then
@@ -61,19 +115,54 @@ function M.open(repo, args)
 		if request ~= generation or not api.nvim_buf_is_valid(v.buf) then
 			return
 		end
-		local rows = { { text = jobs.display(table.concat(argv, ' ')), hl = 'Title' } }
+		local rows = { { text = jobs.display(table.concat(argv, ' ')), hl = 'BetterGitSectionHeading' } }
 		patch_start = nil
+		local in_hunk = false
+		local hunk_lines = {}
+		local function flush_hunk()
+			if #hunk_lines == 0 then
+				return
+			end
+			local refine_spans = word_diff.refine_hunk(hunk_lines, 0, mode == 'inline')
+			for idx, dline in ipairs(hunk_lines) do
+				local mark = dline:sub(1, 1)
+				table.insert(rows, {
+					text = dline,
+					hl = mark == '+' and 'BetterGitDiffAdd'
+						or mark == '-' and 'BetterGitDiffDelete'
+						or mark == '\\' and 'Comment'
+						or 'BetterGitDiffContext',
+					spans = refine_spans[idx],
+				})
+			end
+			hunk_lines = {}
+		end
 		for _, line in ipairs(jobs.lines(output)) do
+			local dline = jobs.display(line)
 			if not patch_start and vim.startswith(line, 'diff --git ') then
 				patch_start = #rows + 1
 			end
-			table.insert(rows, {
-				text = jobs.display(line),
-				hl = line:match '^%+' and 'DiffAdd'
-					or line:match '^%-' and 'DiffDelete'
-					or line:match '^@@' and 'Title',
-			})
+			if not patch_start then
+				table.insert(rows, { text = dline, spans = diffstat_spans(dline) })
+			elseif vim.startswith(line, 'diff --git ') then
+				flush_hunk()
+				in_hunk = false
+				table.insert(rows, { text = dline, hl = 'BetterGitSectionHeading' })
+			elseif line:match '^@@' then
+				flush_hunk()
+				in_hunk = true
+				table.insert(rows, { text = dline, hl = 'BetterGitHunkHeader' })
+			elseif not in_hunk or is_patch_meta(line) then
+				flush_hunk()
+				in_hunk = false
+				table.insert(rows, { text = dline, hl = is_patch_meta(line) and 'Comment' or nil })
+			elseif mode == 'word' then
+				table.insert(rows, { text = dline, spans = word_diff.parse_word_diff_line(dline) })
+			else
+				table.insert(hunk_lines, dline)
+			end
 		end
+		flush_hunk()
 		view.render(v, rows)
 	end
 	v.diff = function(name)
@@ -103,7 +192,13 @@ function M.open(repo, args)
 			end
 			assert(found, 'Open a revision range diff')
 		elseif name == 'diff-toggle-refine-hunk' then
-			word = not word
+			if mode == 'inline' then
+				mode = 'word'
+			elseif mode == 'word' then
+				mode = 'plain'
+			else
+				mode = 'inline'
+			end
 		elseif name == 'diff-toggle-fontify-hunk' then
 			vim.bo[v.buf].syntax = vim.bo[v.buf].syntax == 'diff' and '' or 'diff'
 			return
@@ -122,7 +217,7 @@ function M.open(repo, args)
 			end
 			return
 		elseif name == 'diff-save-default-arguments' or name == 'diff-set-default-arguments' then
-			defaults[repo.root] = { context = context, word = word }
+			defaults[repo.root] = { context = context, word = mode == 'word', refine = mode ~= 'plain' }
 			if name == 'diff-save-default-arguments' then
 				require('better_git.config').persist(repo.root, 'Diff view', defaults[repo.root])
 			end

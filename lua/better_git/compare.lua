@@ -177,11 +177,18 @@ function M.open(repo, path, revisions, edit, old_path)
 		end
 	end
 	for i, rev in ipairs(revisions) do
-		local label = rev .. '  ' .. (i == 1 and old_path or path)
-		local v = view.source(repo, 'Compare', data[i].text, i == 1 and 'tab' or 'vsplit', { allow_empty = true })
+		local side_path = i == 1 and old_path or path
+		local label = rev .. '  ' .. side_path
+		local v = view.source(
+			repo,
+			'Compare',
+			data[i].text,
+			i == 1 and 'tab' or 'vsplit',
+			{ allow_empty = true, path = side_path }
+		)
 		tab = api.nvim_get_current_tabpage()
 		table.insert(panes, v)
-		v.path = i == 1 and old_path or path
+		v.path = side_path
 		local bar = jobs.display(label):gsub('%%', '%%%%')
 		if edit and rev == 'INDEX' then
 			editor, destination = v, api.nvim_get_current_win()
