@@ -274,6 +274,37 @@ local ok, err = xpcall(function()
 	assert(vim.wait(3000, function()
 		return status():find(hash, 1, true) ~= nil
 	end))
+	-- Verify better_statusline_skip_winbar on buffer and window leaves custom winbars untouched.
+	local skip_buf = api.nvim_create_buf(false, true)
+	local skip_win = api.nvim_get_current_win()
+	api.nvim_win_set_buf(skip_win, skip_buf)
+	vim.b[skip_buf].better_statusline_skip_winbar = true
+	vim.wo[skip_win].winbar = 'CustomBufBar'
+	m.refresh()
+	settle()
+	assert(vim.wo[skip_win].winbar == 'CustomBufBar', 'buffer skip_winbar was overwritten: ' .. vim.wo[skip_win].winbar)
+	vim.b[skip_buf].better_statusline_skip_winbar = nil
+	vim.w[skip_win].better_statusline_skip_winbar = true
+	vim.wo[skip_win].winbar = 'CustomWinBar'
+	m.refresh()
+	settle()
+	assert(vim.wo[skip_win].winbar == 'CustomWinBar', 'window skip_winbar was overwritten: ' .. vim.wo[skip_win].winbar)
+	vim.w[skip_win].better_statusline_skip_winbar = nil
+	-- Verify better-git:// views resolve Git status from view.repo.root even when cwd is outside any repo.
+	git('checkout', 'status-test')
+	local outside = vim.fn.tempname()
+	vim.fn.mkdir(outside, 'p')
+	local prev_cwd = vim.fn.getcwd()
+	vim.cmd.cd(vim.fn.fnameescape(outside))
+	local v = require('better_git.view').open({ root = temp, common = temp .. '/.git' }, 'Status')
+	m.setup()
+	assert(vim.wait(3000, function()
+		return status():find('status-test', 1, true) ~= nil
+	end), 'better-git:// buffer did not resolve repo branch: ' .. status())
+	v.back()
+	vim.cmd.cd(vim.fn.fnameescape(prev_cwd))
+	vim.fn.delete(outside, 'rf')
+	api.nvim_buf_delete(skip_buf, { force = true })
 end, debug.traceback)
 vim.fn.delete(temp, 'rf')
 if not ok then

@@ -187,3 +187,4 @@ require('better_select').setup {
 		end
 	end,
 }
+vim.ui.select = require('better_select').select

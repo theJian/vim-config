@@ -360,10 +360,12 @@ local function refresh_winbars()
 		---@cast relative string
 		if relative == '' then
 			local buf = api.nvim_win_get_buf(win)
-			winbars[win] = build_winbar(win, buf)
-			local expression = winbars[win] == '' and '' or "%!v:lua.require'better_statusline'.winbar()"
-			if vim.wo[win].winbar ~= expression then
-				vim.wo[win].winbar = expression
+			if not vim.w[win].better_statusline_skip_winbar and not vim.b[buf].better_statusline_skip_winbar then
+				winbars[win] = build_winbar(win, buf)
+				local expression = winbars[win] == '' and '' or "%!v:lua.require'better_statusline'.winbar()"
+				if vim.wo[win].winbar ~= expression then
+					vim.wo[win].winbar = expression
+				end
 			end
 		end
 	end
@@ -395,7 +397,14 @@ end
 local function build_statusline()
 	local buf = api.nvim_get_current_buf()
 	local name = api.nvim_buf_get_name(buf)
-	local dir = vim.bo[buf].buftype == '' and name ~= '' and vim.fn.fnamemodify(name, ':h') or vim.fn.getcwd()
+	local dir
+	if vim.bo[buf].buftype == '' and name ~= '' then
+		dir = vim.fn.fnamemodify(name, ':h')
+	else
+		local views = package.loaded['better_git.view']
+		local view = views and views.buffers[buf]
+		dir = view and view.repo and view.repo.root or vim.fn.getcwd()
+	end
 	local git = cached_git(dir)
 	local parts = {}
 	local mode = api.nvim_get_mode().mode
