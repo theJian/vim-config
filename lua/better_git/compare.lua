@@ -1,24 +1,8 @@
 local api = vim.api
+local fugitive = require 'better_git.fugitive'
 local jobs = require 'better_git.jobs'
 local view = require 'better_git.view'
 local M = {}
-
--- Keep control bytes out of patch headers while retaining literal Unix paths.
-local function quote(path)
-	return '"' .. path:gsub('[%c"\\\128-\255]', function(byte)
-		return ('\\%03o'):format(byte:byte())
-	end) .. '"'
-end
-
-local function index_entry(repo, path)
-	local raw = jobs.git(repo, { 'ls-files', '--stage', '-z', '--', path }).stdout
-	if raw == '' then
-		return nil, nil
-	end
-	local mode, oid, stage, name = raw:match '^(%d+) (%x+) (%d)\t(.-)%z$'
-	assert(stage == '0' and name == path, 'Resolve unmerged index stages first')
-	return mode, oid
-end
 
 local function worktree(path)
 	local stat, err, code = vim.uv.fs_lstat(path)
@@ -41,7 +25,7 @@ local function side(repo, revision, path)
 		assert(not repo.bare, 'A bare repository has no worktree')
 		return worktree(repo.root .. '/' .. path)
 	elseif revision == 'INDEX' then
-		local mode, oid = index_entry(repo, path)
+		local mode, oid = fugitive.index_entry(repo, path)
 		return oid and jobs.git(repo, { 'cat-file', 'blob', oid }).stdout or '', mode, oid
 	elseif revision == 'EMPTY' then
 		return ''
@@ -56,62 +40,22 @@ local function side(repo, revision, path)
 end
 
 local function index_editor(v, path, raw, mode, oid, work_mode)
-	assert(not raw:find('\0', 1, true), 'Use a whole-file action for a binary index entry')
 	local buf, repo = v.buf, v.repo
-	local dos = raw:find('\r\n', 1, true) and not raw:gsub('\r\n', ''):find('\n', 1, true)
-	local initial = dos and raw:gsub('\r\n', '\n') or raw
-	vim.bo[buf].readonly, vim.bo[buf].modifiable = false, true
-	vim.bo[buf].buftype, vim.bo[buf].bufhidden = 'acwrite', 'hide'
-	vim.bo[buf].fileformat, vim.bo[buf].endofline = dos and 'dos' or 'unix', raw ~= '' and raw:sub(-1) == '\n'
-	api.nvim_buf_set_lines(buf, 0, -1, false, jobs.lines(initial))
-	vim.bo[buf].modified = false
+	fugitive.load_raw_into_buffer(buf, raw, {
+		path = path,
+		buftype = 'acwrite',
+		bufhidden = 'hide',
+		readonly = false,
+		reject_binary = true,
+	})
+	local state = { mode = mode, oid = oid, raw = raw, work_mode = work_mode }
 	local function save()
-		local eol = vim.bo[buf].fileformat == 'dos' and '\r\n' or '\n'
-		local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
-		local data = (#lines == 1 and lines[1] == '' and not vim.bo[buf].endofline) and ''
-			or table.concat(lines, eol) .. (vim.bo[buf].endofline and eol or '')
-		assert(not data:find('\0', 1, true), 'Use a whole-file action for binary data')
+		local data = fugitive.buffer_bytes(buf)
 		local tick = api.nvim_buf_get_changedtick(buf)
-		jobs.transaction(repo, function()
-			local current_mode, current_oid = index_entry(repo, path)
-			assert(current_mode == mode and current_oid == oid, 'Index entry changed. Reopen the comparison.')
-			if data ~= raw or not oid then
-				local new_mode = mode or (work_mode and bit.band(work_mode, 64) ~= 0 and '100755' or '100644')
-				if data == '' then
-					local written = vim.trim(
-						jobs.git(repo, { 'hash-object', '-w', '--stdin' }, { write = true, stdin = '' }).stdout
-					)
-					jobs.git(
-						repo,
-						{ 'update-index', '-z', '--index-info' },
-						{ write = true, stdin = ('%s %s\t%s\0'):format(new_mode, written, path) }
-					)
-					oid = written
-				else
-					local left, right = quote('a/' .. path), quote('b/' .. path)
-					local header = { 'diff --git ' .. left .. ' ' .. right }
-					if not oid then
-						table.insert(header, 'new file mode ' .. new_mode)
-					end
-					local diff = vim.text.diff(raw, data, { result_type = 'unified', ctxlen = math.max(#raw, #data) })
-					if diff ~= '' then
-						table.insert(header, '--- ' .. (oid and left or '/dev/null'))
-						table.insert(header, '+++ ' .. right)
-					end
-					jobs.git(
-						repo,
-						{ 'apply', '--cached', '--whitespace=nowarn', '-' },
-						{ write = true, stdin = table.concat(header, '\n') .. '\n' .. diff }
-					)
-					-- Remember precisely what we wrote even if another process stages again.
-					oid = vim.trim(jobs.git(repo, { 'hash-object', '--stdin' }, { stdin = data }).stdout)
-				end
-				mode, raw = new_mode, data
-			end
-			if api.nvim_buf_is_valid(buf) and api.nvim_buf_get_changedtick(buf) == tick then
-				vim.bo[buf].modified = false
-			end
-		end)
+		fugitive.write_index_blob(repo, path, data, state, 'Index entry changed. Reopen the comparison.')
+		if api.nvim_buf_is_valid(buf) and api.nvim_buf_get_changedtick(buf) == tick then
+			vim.bo[buf].modified = false
+		end
 	end
 	api.nvim_create_autocmd('BufWriteCmd', {
 		buffer = buf,
@@ -139,16 +83,42 @@ function M.open(repo, path, revisions, edit, old_path)
 	if api.nvim_get_current_win() ~= win or api.nvim_get_current_buf() ~= origin then
 		return
 	end
-	local panes, editor, destination, tab = {}
+	local panes, editor, worktree_pane, destination, tab = {}
+	local function restore_worktree()
+		if not worktree_pane or not api.nvim_buf_is_valid(worktree_pane.buf) then
+			return
+		end
+		local wb = worktree_pane.buf
+		vim.b[wb].better_statusline_skip_winbar = worktree_pane.prev_skip
+		if worktree_pane.prev_q and next(worktree_pane.prev_q) then
+			vim.fn.mapset('n', false, worktree_pane.prev_q)
+		else
+			pcall(vim.keymap.del, 'n', 'q', { buffer = wb })
+		end
+	end
 	local function close()
-		if editor and vim.bo[editor.buf].modified then
+		if editor and api.nvim_buf_is_valid(editor.buf) and vim.bo[editor.buf].modified then
 			if jobs.choose('Discard unsaved index edits?', { 'Keep editing', 'Discard' }) ~= 'Discard' then
+				return
+			end
+		end
+		if worktree_pane and api.nvim_buf_is_valid(worktree_pane.buf) and vim.bo[worktree_pane.buf].modified then
+			local choice = jobs.choose(
+				'Unsaved edits in ' .. jobs.display(path),
+				{ 'Keep editing', 'Save and close', 'Close without saving' }
+			)
+			if choice == 'Save and close' then
+				api.nvim_buf_call(worktree_pane.buf, function()
+					vim.cmd.write()
+				end)
+			elseif choice ~= 'Close without saving' then
 				return
 			end
 		end
 		if api.nvim_get_current_tabpage() ~= tab then
 			return
 		end
+		restore_worktree()
 		if #api.nvim_list_tabpages() > 1 then
 			vim.cmd.tabclose { bang = true }
 		else
@@ -167,9 +137,9 @@ function M.open(repo, path, revisions, edit, old_path)
 			end
 			vim.wo.winbar = ''
 		end
-		for _, v in ipairs(panes) do
-			if api.nvim_buf_is_valid(v.buf) and #vim.fn.win_findbuf(v.buf) == 0 then
-				api.nvim_buf_delete(v.buf, { force = true })
+		for _, p in ipairs(panes) do
+			if not p.real and api.nvim_buf_is_valid(p.buf) and #vim.fn.win_findbuf(p.buf) == 0 then
+				api.nvim_buf_delete(p.buf, { force = true })
 			end
 		end
 		if api.nvim_win_is_valid(win) then
@@ -179,31 +149,73 @@ function M.open(repo, path, revisions, edit, old_path)
 	for i, rev in ipairs(revisions) do
 		local side_path = i == 1 and old_path or path
 		local label = rev .. '  ' .. side_path
-		local v = view.source(
-			repo,
-			'Compare',
-			data[i].text,
-			i == 1 and 'tab' or 'vsplit',
-			{ allow_empty = true, path = side_path }
-		)
-		tab = api.nvim_get_current_tabpage()
-		table.insert(panes, v)
-		v.path = side_path
 		local bar = jobs.display(label):gsub('%%', '%%%%')
-		if edit and rev == 'INDEX' then
-			editor, destination = v, api.nvim_get_current_win()
-			index_editor(v, path, data[i].text, data[i].mode, data[i].oid, data[3] and data[3].mode)
-			bar = bar .. '   :write stage'
+		local full = repo.root .. '/' .. side_path
+		local st = (rev == 'WORKTREE' and not old_path) and vim.uv.fs_lstat(full) or nil
+		if st and st.type == 'file' and st.size < 64 * 1024 * 1024 then
+			if i == 1 then
+				vim.cmd.tabnew()
+			else
+				vim.cmd.vsplit()
+			end
+			tab = api.nvim_get_current_tabpage()
+			local wb = vim.fn.bufadd(full)
+			vim.fn.bufload(wb)
+			api.nvim_win_set_buf(0, wb)
+			if vim.bo[wb].filetype == '' then
+				local ok, ft = pcall(vim.filetype.match, { filename = side_path, buf = wb })
+				if ok and ft and ft ~= '' then
+					vim.bo[wb].filetype = ft
+					pcall(vim.treesitter.start, wb)
+				end
+			end
+			local prev_q = vim.fn.maparg('q', 'n', false, true)
+			local prev_skip = vim.b[wb].better_statusline_skip_winbar
+			view.set_winbar(wb, 0, bar .. '   :write file')
+			vim.cmd.diffthis()
+			vim.keymap.set('n', 'q', function()
+				jobs.start(close)
+			end, { buffer = wb, silent = true, nowait = true })
+			worktree_pane = { buf = wb, real = true, prev_q = prev_q, prev_skip = prev_skip }
+			table.insert(panes, worktree_pane)
 		else
-			vim.bo[v.buf].bufhidden = 'wipe'
+			local v = view.source(
+				repo,
+				'Compare',
+				data[i].text,
+				i == 1 and 'tab' or 'vsplit',
+				{ allow_empty = true, path = side_path }
+			)
+			tab = api.nvim_get_current_tabpage()
+			table.insert(panes, v)
+			v.path = side_path
+			if edit and rev == 'INDEX' then
+				editor, destination = v, api.nvim_get_current_win()
+				index_editor(v, path, data[i].text, data[i].mode, data[i].oid, data[3] and data[3].mode)
+				bar = bar .. '   :write stage'
+			else
+				vim.bo[v.buf].bufhidden = 'wipe'
+			end
+			view.set_winbar(v.buf, 0, bar)
+			vim.cmd.diffthis()
+			v.back = close
+			view.bind(v, 'q', close)
 		end
-		view.set_winbar(v.buf, 0, bar)
-		vim.cmd.diffthis()
-		v.back = close
-		view.bind(v, 'q', close)
 	end
 	if destination then
 		api.nvim_set_current_win(destination)
+	end
+	if worktree_pane and tab then
+		local target_tab = tab
+		local watcher
+		watcher = api.nvim_create_autocmd('TabClosed', {
+			callback = function()
+				if not api.nvim_tabpage_is_valid(target_tab) then
+					pcall(api.nvim_del_autocmd, watcher)
+					restore_worktree()
+				end
+			end,
+		})
 	end
 end
 

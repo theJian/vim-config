@@ -208,6 +208,7 @@ function M.setup(opts)
 		require('better_git.config').configure(opts)
 	end
 	require('better_git.highlights').setup()
+	require('better_git.fugitive').setup()
 	api.nvim_create_user_command('BetterGit', execute, {
 		nargs = '*',
 		complete = function(lead, line)
