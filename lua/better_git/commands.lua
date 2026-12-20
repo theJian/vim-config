@@ -448,7 +448,9 @@ end
 
 local function special(v, name)
 	local repo = v.repo
-	if name == 'process-log' then
+	if name == 'browse' then
+		return require('better_git.browse').open_for_view(v)
+	elseif name == 'process-log' then
 		return inspect.process(repo)
 	elseif name:match '^show%-refs%-' or name == 'refs-set-show-commit-count' then
 		local base, counts
@@ -1055,6 +1057,7 @@ local function unavailable(repo, family, a)
 	end
 	if
 		repo.bare
+		and a[2] ~= 'browse'
 		and vim.tbl_contains({
 			'Commit',
 			'Rebase',
@@ -1332,6 +1335,12 @@ local function run_action(v, name)
 	end
 	if names.families[name] and not M.actions[name] then
 		return M.menu(v, M.families[names.families[name]])
+	end
+	if names.bindings.Blame[name] and v.title ~= 'Blame' then
+		local bv = package.loaded['better_git.blame'] and require('better_git.blame').for_buf(v.buf)
+		if bv then
+			v = bv
+		end
 	end
 	for title, bindings in pairs(names.bindings) do
 		if bindings[name] and (v.title == title or v.status and title == 'Status') then
@@ -1998,6 +2007,9 @@ function M.bind(v)
 		inspect.process(v.repo)
 	end)
 	if v.title ~= 'Processes' then
+		views.bind(v, 'go', function()
+			M.run(v, 'browse')
+		end)
 		views.bind(v, 'gu', function()
 			M.run(v, 'undo')
 		end)

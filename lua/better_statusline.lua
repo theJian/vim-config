@@ -451,7 +451,7 @@ end
 ---Returns immediately; requests made while an update is pending share that update.
 ---Does nothing before setup(). Git caches are not invalidated, so this is not a
 ---forced Git rescan. Ordinary editor events request throttled Git lookups;
----writes, focus gains, and FugitiveChanged bypass that throttle.
+---writes, focus gains, and BetterGitChanged bypass that throttle.
 ---
 ---Example: >lua
 ---  vim.t.tabname = 'Review'
@@ -550,7 +550,7 @@ function M.setup(opts)
 	on_event({ 'BufWritePost', 'FocusGained' }, { callback = invalidate_git })
 	on_event('OptionSet', { pattern = { 'modified', 'readonly', 'modifiable', 'buftype' }, callback = request_refresh })
 	on_event('User', {
-		pattern = { 'FugitiveChanged', 'BetterGitChanged' },
+		pattern = 'BetterGitChanged',
 		callback = invalidate_git,
 	})
 	on_event('ColorScheme', {

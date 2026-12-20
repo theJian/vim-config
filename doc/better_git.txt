@@ -27,7 +27,11 @@ by branch or path, gr refreshes, and <CR> opens status. Mark rows with m,
 unmark with u, then press f to fetch from each marked repository.
 
 Use :vertical BetterGit to open a split or :tab BetterGit for a new tab.
-Use <Plug>(better-git-status) and <Plug>(better-git-file) to set shortcuts.
+Use <Plug>(better-git-status), <Plug>(better-git-file),
+<Plug>(better-git-dispatch), <Plug>(better-git-blame), <Plug>(better-git-diff),
+and <Plug>(better-git-browse) to set custom shortcuts.
+:Git, :G, :Gedit, :Gdiffsplit, :Gread, :Gwrite, :Gwq, :GMove, :GRename,
+:GDelete, :Ggrep, :Gclog, and :GBrowse provide Fugitive-compatible commands.
 
 Status and revisions                              *better-start-nvim-git-keys*
 
@@ -57,8 +61,16 @@ tab. Select the last row to load another page. In a revision <Tab> expands
 a changed file, <CR> visits the corresponding blob and p chooses a comparison
 parent. Use a, R or Y to apply, reverse or copy a patch. In a blob, p and n
 visit earlier and later versions, w visits the worktree and ? opens file
-actions. In a blame view, ]c and [c move between attribution blocks, p
-follows earlier attribution, yy copies the commit ID and m toggles details.
+actions. In a blame view, c or m cycles gutter, virtual, eol and monolithic
+styles; ]c/[c and ]s/[s jump to the first line of attribution chunks; <CR>,
+o, O and D inspect commits and diffs; p, - and ~ reblame parents; -w, -M and -C
+toggle blame flags; A and C toggle columns; yy copies the ID; go opens the
+forge URL; and q exits cleanly.
+
+Use go in views or :GBrowse[!] [rev] [path] to open or copy remote forge URLs
+for GitHub, GitLab, Bitbucket, Codeberg/Gitea/Forgejo, Sourcehut and Azure
+DevOps. Configure browse_hosts in setup() for self-hosted instances or custom
+URL builders.
 
 E opens native diff comparisons. E u compares the index and worktree, E i
 compares HEAD and the index, and E w compares HEAD and the worktree. E r
@@ -137,12 +149,14 @@ Configuration                                   *better-start-nvim-git-setup*
         folded = { 'Recent commits', 'Stashes' },
         keys = { gS = 'stage' },
         defaults = { Fetch = { ['--prune'] = true } },
+        browse_hosts = { ['git.example.com'] = 'gitlab' },
     }
 <
 placement accepts current, split, vsplit or tab. page_size accepts 1 to 100.
 sections controls the order of status sections. folded lists sections that
 start collapsed. keys maps status-local keys to named actions, with false
 to remove a default binding. executable selects the Git executable.
+browse_hosts maps host names or patterns to forge presets or fn(ctx) builders.
 
 Menu options last for the session in each worktree. D saves a family's
 options under stdpath('state')/better-git for subsequent sessions.

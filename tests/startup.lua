@@ -17,6 +17,25 @@ vim.api.nvim_create_autocmd('VimEnter', {
 				assert(not package.loaded['blink.cmp'])
 				assert(package.loaded['blink.pairs'])
 				assert(vim.fn.maparg('<Tab>', 'i', false, true).desc == 'Select next completion or snippet tabstop')
+				assert(package.loaded.better_git)
+				assert(vim.g.loaded_fugitive == nil)
+				for _, cmd in ipairs { ':BetterGit', ':Git', ':G', ':Gedit', ':Gdiffsplit', ':GBrowse' } do
+					assert(vim.fn.exists(cmd) == 2, 'Missing command: ' .. cmd)
+				end
+				for _, plug in ipairs {
+					'<Plug>(better-git-status)',
+					'<Plug>(better-git-file)',
+					'<Plug>(better-git-dispatch)',
+					'<Plug>(better-git-blame)',
+					'<Plug>(better-git-diff)',
+					'<Plug>(better-git-browse)',
+				} do
+					assert(next(vim.fn.maparg(plug, 'n', false, true)) ~= nil, 'Missing Plug mapping: ' .. plug)
+				end
+				assert(
+					next(vim.fn.maparg('<Plug>(better-git-browse)', 'x', false, true)) ~= nil,
+					'Missing visual browse Plug mapping'
+				)
 
 				vim.keymap.set('i', '<F6>', function()
 					vim.fn.complete(1, { 'apple', 'apricot' })

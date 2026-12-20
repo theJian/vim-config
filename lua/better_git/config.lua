@@ -23,6 +23,7 @@ local M = {
 	keys = {},
 	defaults = {},
 	custom_commands = {},
+	browse_hosts = {},
 }
 local function path(root, family)
 	return vim.fn.stdpath 'state' .. '/better-git/' .. vim.fn.sha256(vim.json.encode { root, family }) .. '.json'
@@ -72,6 +73,23 @@ function M.configure(opts)
 			require('better_git.jobs').executable = v
 		elseif k == 'custom_commands' then
 			require('better_git.custom').validate(v)
+		elseif k == 'browse_hosts' then
+			assert(type(v) == 'table', 'browse_hosts must be a table')
+			local valid_forges = {
+				github = true,
+				gitlab = true,
+				bitbucket = true,
+				gitea = true,
+				sourcehut = true,
+				azure = true,
+			}
+			for host_key, spec in pairs(v) do
+				assert(type(host_key) == 'string' and host_key ~= '', 'browse_hosts keys must be non-empty strings')
+				assert(
+					type(spec) == 'function' or (type(spec) == 'string' and valid_forges[spec]),
+					'browse_hosts[' .. host_key .. '] must be a forge preset or builder function'
+				)
+			end
 		elseif k ~= 'keys' and k ~= 'sections' and k ~= 'folded' and k ~= 'defaults' then
 			error('Unknown Better Git option: ' .. k)
 		end

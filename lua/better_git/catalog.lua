@@ -492,6 +492,7 @@ return {
 		{ 'r', 'file-rename', 'confirm', 'mv -- $path $newpath' },
 		{ 'k', 'file-delete', 'confirm', 'rm -- $path' },
 		{ 'U', 'file-untrack', 'confirm', 'rm --cached -- $path' },
+		{ 'w', 'browse', 'special' },
 	},
 	{
 		'',

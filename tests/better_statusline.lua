@@ -101,7 +101,7 @@ local ok, err = xpcall(function()
 		if event then
 			api.nvim_exec_autocmds(event, {})
 		else
-			api.nvim_exec_autocmds('User', { pattern = 'FugitiveChanged' })
+			api.nvim_exec_autocmds('User', { pattern = 'BetterGitChanged' })
 		end
 		assert(
 			vim.wait(3000, function()

@@ -98,6 +98,12 @@ local function run_tests()
 		'BetterGitProcessRunning',
 		'BetterGitProcessDone',
 		'BetterGitProcessFailed',
+		'BetterGitBlameAge1',
+		'BetterGitBlameAge2',
+		'BetterGitBlameAge3',
+		'BetterGitBlameAge4',
+		'BetterGitBlameUncommitted',
+		'BetterGitBlameHeading',
 	}
 	for _, g in ipairs(expected_groups) do
 		assert(next(api.nvim_get_hl(0, { name = g, link = true })) ~= nil, 'Missing highlight group: ' .. g)

@@ -951,6 +951,7 @@ end
 
 local function route_blame(repo, rest, cur_rel, placement)
 	local path, rev, reverse = nil, nil, false
+	local blame_opts = {}
 	local after_sep = false
 	local positionals = {}
 	for _, a in ipairs(rest) do
@@ -960,6 +961,12 @@ local function route_blame(repo, rest, cur_rel, placement)
 			after_sep = true
 		elseif a == '--reverse' then
 			reverse = true
+		elseif a == '-w' or a == '--ignore-all-space' then
+			blame_opts.ignore_ws = true
+		elseif a == '-M' then
+			blame_opts.detect_moves = true
+		elseif a == '-C' then
+			blame_opts.detect_copies = true
 		elseif a == '--porcelain' or a == '--line-porcelain' or vim.startswith(a, '-L') then
 			return false
 		elseif a:sub(1, 1) ~= '-' then
@@ -989,7 +996,7 @@ local function route_blame(repo, rest, cur_rel, placement)
 	assert(path and path ~= '', 'Choose a file to blame')
 	local line = (path == cur_rel) and api.nvim_win_get_cursor(0)[1] or nil
 	open_placement(placement)
-	require('better_git.blame').open(repo, path, rev, reverse, line)
+	require('better_git.blame').open(repo, path, rev, reverse, line, false, blame_opts)
 	return true
 end
 
@@ -2131,6 +2138,7 @@ function M.setup()
 	api.nvim_create_user_command('Gllog', function(opts)
 		execute_gclog(true, opts)
 	end, { nargs = '*', range = true, bang = true, complete = complete_git })
+	require('better_git.browse').setup()
 end
 
 return M

@@ -35,6 +35,12 @@ M.groups = {
 	BetterGitProcessRunning = 'DiagnosticInfo',
 	BetterGitProcessDone = 'DiagnosticOk',
 	BetterGitProcessFailed = 'DiagnosticError',
+	BetterGitBlameAge1 = 'DiagnosticWarn',
+	BetterGitBlameAge2 = 'Identifier',
+	BetterGitBlameAge3 = 'Special',
+	BetterGitBlameAge4 = 'Comment',
+	BetterGitBlameUncommitted = 'DiagnosticInfo',
+	BetterGitBlameHeading = 'Title',
 }
 
 local function apply()

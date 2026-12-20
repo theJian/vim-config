@@ -170,7 +170,9 @@ local function execute(opts)
 		if action == 'status' then
 			return M.open(opts.fargs[2] or start, placement or nil)
 		end
-		local view = require('better_git.view').buffers[api.nvim_get_current_buf()]
+		local cur_buf = api.nvim_get_current_buf()
+		local view = require('better_git.view').buffers[cur_buf]
+			or (package.loaded['better_git.blame'] and require('better_git.blame').for_buf(cur_buf))
 		if not view then
 			local buf, win = api.nvim_get_current_buf(), api.nvim_get_current_win()
 			local repo, err = require('better_git.status').discover(start)
@@ -222,9 +224,33 @@ function M.setup(opts)
 			end, names)
 		end,
 	})
-	for _, key in ipairs { 'status', 'file' } do
-		vim.keymap.set('n', '<Plug>(better-git-' .. key .. ')', '<Cmd>BetterGit ' .. key .. '<CR>')
+	for _, key in ipairs { 'status', 'file', 'dispatch' } do
+		vim.keymap.set(
+			'n',
+			'<Plug>(better-git-' .. key .. ')',
+			'<Cmd>BetterGit ' .. key .. '<CR>',
+			{ silent = true, desc = 'BetterGit ' .. key }
+		)
 	end
+	vim.keymap.set('n', '<Plug>(better-git-blame)', '<Cmd>Git blame<CR>', { silent = true, desc = 'Git blame' })
+	vim.keymap.set('n', '<Plug>(better-git-diff)', function()
+		local buf = api.nvim_get_current_buf()
+		local v = require('better_git.view').buffers[buf]
+		if v then
+			require('better_git.jobs').start(function()
+				require('better_git.commands').run(v, 'diff-dwim')
+			end)
+		else
+			vim.cmd 'Gdiffsplit'
+		end
+	end, { silent = true, desc = 'Git diff' })
+	vim.keymap.set('n', '<Plug>(better-git-browse)', '<Cmd>GBrowse<CR>', { silent = true, desc = 'Browse on remote' })
+	vim.keymap.set(
+		'x',
+		'<Plug>(better-git-browse)',
+		':GBrowse<CR>',
+		{ silent = true, desc = 'Browse selection on remote' }
+	)
 	local group = api.nvim_create_augroup('BetterGit', { clear = true })
 	local function refresh(ev)
 		local views = package.loaded['better_git.view']
