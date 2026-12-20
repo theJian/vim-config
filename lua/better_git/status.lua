@@ -638,9 +638,12 @@ local function visit(v, placement, worktree)
 		local families = {
 			Merge = 'Merge',
 			Revert = 'Revert',
+			RevertSequence = 'Revert',
 			CherryPick = 'Cherry-pick',
+			CherryPickSequence = 'Cherry-pick',
 			Bisect = 'Bisect',
 			ApplyMailbox = 'Patches',
+			ApplyMailboxOrRebase = 'Rebase',
 		}
 		local family = families[v.repo.operation] or (v.repo.operation:match 'Rebase' and 'Rebase')
 		local commands = require 'better_git.commands'

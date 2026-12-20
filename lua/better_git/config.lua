@@ -48,6 +48,16 @@ function M.persist(root, family, options)
 	assert(vim.uv.fs_rename(temp, file))
 end
 
+---Remove any persisted menu defaults file for the repository and family.
+---@param root string
+---@param family string
+function M.reset(root, family)
+	local file = path(root, family)
+	if vim.uv.fs_stat(file) then
+		assert(vim.uv.fs_unlink(file))
+	end
+end
+
 function M.configure(opts)
 	for k, v in pairs(opts) do
 		if k == 'page_size' then

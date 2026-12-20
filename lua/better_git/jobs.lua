@@ -56,6 +56,19 @@ local function answer(value)
 	return value
 end
 
+---Return true when the current coroutine runs inside a transient menu prompt scope.
+---@return boolean
+function M.in_prompt_scope()
+	return cancel_context[coroutine.running()] == true
+end
+
+---Abort the active prompt scope so the caller can reopen the transient menu.
+function M.cancel()
+	if cancel_context[coroutine.running()] then
+		error(cancelled, 0)
+	end
+end
+
 function M.input(prompt, default)
 	return answer(coroutine.yield(function(done)
 		vim.ui.input({ prompt = prompt, default = default }, done)
@@ -187,7 +200,10 @@ end
 
 local function run(repo, args, opts)
 	opts = opts or {}
-	local argv = { M.executable, '--no-pager', '--literal-pathspecs' }
+	local argv = { M.executable, '--no-pager' }
+	if opts.literal_pathspecs ~= false then
+		table.insert(argv, '--literal-pathspecs')
+	end
 	vim.list_extend(argv, args)
 	local log
 	if (opts.write or opts.log) and not opts.snapshot then
@@ -199,6 +215,7 @@ local function run(repo, args, opts)
 			output = '',
 			args = M.redact(table.concat(args, ' ')) == table.concat(args, ' ') and vim.deepcopy(args) or nil,
 			replay = opts.replay,
+			literal_pathspecs = opts.literal_pathspecs,
 		}
 		local history = M.history(repo)
 		table.insert(history, 1, log)
@@ -318,6 +335,98 @@ function M.lines(raw)
 		table.remove(lines)
 	end
 	return lines
+end
+
+---Split a shell-style command string into an argument vector.
+---@param text string
+---@return string[]? args
+---@return string? err
+function M.split_args(text)
+	if type(text) ~= 'string' then
+		return nil, 'Expected command string'
+	end
+	local args, buf, has_token = {}, {}, false
+	local quote
+	local i, n = 1, #text
+	local function flush()
+		if has_token then
+			table.insert(args, table.concat(buf))
+			buf, has_token = {}, false
+		end
+	end
+	while i <= n do
+		local c = text:sub(i, i)
+		if quote == "'" then
+			if c == "'" then
+				quote = nil
+			else
+				table.insert(buf, c)
+			end
+		elseif quote == '"' then
+			if c == '"' then
+				quote = nil
+			elseif c == '\\' then
+				if i == n then
+					return nil, 'Unclosed double quote'
+				end
+				local next_c = text:sub(i + 1, i + 1)
+				if next_c == '"' or next_c == '\\' or next_c == '$' or next_c == '`' then
+					table.insert(buf, next_c)
+					i = i + 1
+				elseif next_c == '\n' then
+					i = i + 1
+				else
+					table.insert(buf, '\\')
+				end
+			else
+				table.insert(buf, c)
+			end
+		elseif c == ' ' or c == '\t' or c == '\n' or c == '\r' then
+			flush()
+		elseif c == "'" or c == '"' then
+			quote = c
+			has_token = true
+		elseif c == '\\' then
+			if i == n then
+				return nil, 'Trailing backslash'
+			end
+			local next_c = text:sub(i + 1, i + 1)
+			i = i + 1
+			if next_c ~= '\n' then
+				table.insert(buf, next_c)
+				has_token = true
+			end
+		else
+			table.insert(buf, c)
+			has_token = true
+		end
+		i = i + 1
+	end
+	if quote == "'" then
+		return nil, 'Unclosed single quote'
+	end
+	if quote == '"' then
+		return nil, 'Unclosed double quote'
+	end
+	flush()
+	return args
+end
+
+---Format an argument list as a shell-style command line compatible with split_args.
+---@param args string[]
+---@return string
+function M.join_args(args)
+	local out = {}
+	for _, arg in ipairs(args) do
+		if arg == '' then
+			table.insert(out, "''")
+		elseif arg:match '^[%w_./:=,@%+%-^~]+$' then
+			table.insert(out, arg)
+		else
+			table.insert(out, "'" .. arg:gsub("'", "'\\''") .. "'")
+		end
+	end
+	return table.concat(out, ' ')
 end
 
 function M.display(value)

@@ -1,6 +1,33 @@
 local jobs = require 'better_git.jobs'
 local M = {}
 
+local function remote_tracking_branch(repo, rev)
+	local full = jobs.git(
+		repo,
+		{ 'rev-parse', '--symbolic-full-name', '--verify', '--end-of-options', rev },
+		{ allow_failure = true }
+	)
+	if full.code ~= 0 then
+		return nil
+	end
+	local ref = vim.trim(full.stdout)
+	if not vim.startswith(ref, 'refs/remotes/') then
+		return nil
+	end
+	local best_branch, best_len = nil, -1
+	for _, remote in ipairs(jobs.lines(jobs.git(repo, { 'remote' }, { allow_failure = true }).stdout)) do
+		local prefix = 'refs/remotes/' .. remote .. '/'
+		if vim.startswith(ref, prefix) and #remote > best_len then
+			best_len = #remote
+			best_branch = ref:sub(#prefix + 1)
+		end
+	end
+	if not best_branch or best_branch == '' or best_branch == 'HEAD' then
+		return nil
+	end
+	return ref, best_branch
+end
+
 function M.checkout(repo, rev, create, choose_base)
 	local local_name = rev:gsub('^refs/heads/', '')
 	local local_ref = jobs.git(
@@ -12,12 +39,52 @@ function M.checkout(repo, rev, create, choose_base)
 	if local_ref.code == 0 then
 		args = { 'switch', '--', local_name }
 	else
+		local full_ref, track_name = remote_tracking_branch(repo, rev)
 		local resolved = jobs.git(
 			repo,
-			{ 'rev-parse', '--verify', '--end-of-options', rev .. '^{commit}' },
+			{ 'rev-parse', '--verify', '--end-of-options', (full_ref or rev) .. '^{commit}' },
 			{ allow_failure = true }
 		)
-		if resolved.code == 0 then
+		if full_ref and resolved.code == 0 then
+			local oid = vim.trim(resolved.stdout)
+			local existing = jobs.git(
+				repo,
+				{ 'show-ref', '--verify', '--quiet', 'refs/heads/' .. track_name },
+				{ allow_failure = true }
+			)
+			if existing.code ~= 0 then
+				local create_label = 'Create local tracking branch ' .. track_name
+				local choice =
+					jobs.choose('Checkout ' .. jobs.display(full_ref), { create_label, 'Checkout detached HEAD' })
+				if not choice then
+					return
+				end
+				args = choice == create_label and { 'switch', '-c', track_name, '--track', full_ref }
+					or { 'switch', '--detach', oid }
+			else
+				local switch_label = 'Switch to existing ' .. track_name
+				local rename_label = 'Create branch with new name...'
+				local choice = jobs.choose(
+					'Local branch ' .. jobs.display(track_name) .. ' already exists',
+					{ switch_label, rename_label, 'Checkout detached HEAD' }
+				)
+				if not choice then
+					return
+				end
+				if choice == switch_label then
+					args = { 'switch', '--', track_name }
+				elseif choice == rename_label then
+					local custom = jobs.input('New local branch name: ', track_name)
+					if not custom or custom == '' then
+						return
+					end
+					jobs.git(repo, { 'check-ref-format', '--branch', custom })
+					args = { 'switch', '-c', custom, '--track', full_ref }
+				else
+					args = { 'switch', '--detach', oid }
+				end
+			end
+		elseif resolved.code == 0 then
 			args = { 'switch', '--detach', vim.trim(resolved.stdout) }
 		elseif create then
 			jobs.git(repo, { 'check-ref-format', '--branch', rev })
@@ -35,7 +102,7 @@ function M.checkout(repo, rev, create, choose_base)
 	end
 end
 
-function M.pull_upstream(repo, approve)
+function M.pull_upstream(repo, approve, terminal)
 	local upstream = vim.trim(jobs.git(repo, { 'rev-parse', '--symbolic-full-name', '@{upstream}' }).stdout)
 	assert(vim.startswith(upstream, 'refs/heads/'), 'Set a local upstream branch first')
 	local function tracking()
@@ -52,11 +119,12 @@ function M.pull_upstream(repo, approve)
 	local args = { 'fetch', '--', fields[1], fields[2] .. ':' .. upstream }
 	if approve(repo, args) then
 		assert(before == tracking(), 'Upstream configuration or checkout changed')
-		return jobs.git(repo, args, { write = true })
+		return jobs.git(repo, args, { write = true, terminal = terminal })
 	end
 end
 
-function M.release(repo, terminal)
+function M.release(repo, terminal, opts)
+	opts = opts or {}
 	local latest
 	for _, tag in ipairs(jobs.lines(jobs.git(repo, { 'tag', '--list', '--sort=-version:refname' }).stdout)) do
 		if tag:match '^v?%d' then
@@ -78,12 +146,20 @@ function M.release(repo, terminal)
 		return
 	end
 	local args = { 'tag' }
+	if opts.force then
+		table.insert(args, '--force')
+	end
 	if kind ~= 'Lightweight' then
-		local message = jobs.input('Release message: ', vim.fs.basename(repo.root) .. ' ' .. tag)
+		local default_msg = opts.message and opts.message ~= '' and opts.message
+			or (vim.fs.basename(repo.root) .. ' ' .. tag)
+		local message = jobs.input('Release message: ', default_msg)
 		if not message then
 			return
 		end
 		vim.list_extend(args, { kind == 'Signed' and '-s' or '-a', '-m', message })
+		if kind == 'Signed' and opts.local_user and opts.local_user ~= '' then
+			table.insert(args, '--local-user=' .. opts.local_user)
+		end
 	end
 	vim.list_extend(args, { '--', tag, oid })
 	return jobs.git(repo, args, { write = true, terminal = terminal })

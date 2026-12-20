@@ -76,6 +76,48 @@ local function format_duration(started_at, finished_at)
 	return ('%dm%ds'):format(math.floor(secs / 60), secs % 60)
 end
 
+local function diffstat_spans(dline, graph_len)
+	local body = graph_len > 0 and dline:sub(graph_len + 1) or dline
+	local bar = body:find(' | ', 1, true)
+	if bar then
+		local gs, ge = body:find('[+-]+$', bar + 3)
+		if not gs then
+			return nil
+		end
+		local spans, pos = {}, gs
+		while pos <= ge do
+			local ch = body:sub(pos, pos)
+			local run_end = pos
+			while run_end < ge and body:sub(run_end + 1, run_end + 1) == ch do
+				run_end = run_end + 1
+			end
+			table.insert(
+				spans,
+				{
+					graph_len + pos - 1,
+					graph_len + run_end,
+					ch == '+' and 'BetterGitFileAdded' or 'BetterGitFileDeleted',
+				}
+			)
+			pos = run_end + 1
+		end
+		return spans
+	end
+	if body:match '^ ?%d+ files? changed' then
+		local spans = {}
+		local s1, e1 = body:find '%d+ insertions?%(%+%)'
+		if s1 then
+			table.insert(spans, { graph_len + s1 - 1, graph_len + e1, 'BetterGitFileAdded' })
+		end
+		local s2, e2 = body:find '%d+ deletions?%(%-%)'
+		if s2 then
+			table.insert(spans, { graph_len + s2 - 1, graph_len + e2, 'BetterGitFileDeleted' })
+		end
+		return #spans > 0 and spans or nil
+	end
+	return nil
+end
+
 local function is_patch_meta(line)
 	return vim.startswith(line, 'diff ')
 		or vim.startswith(line, 'index ')
@@ -99,6 +141,31 @@ function M.log(repo, argv)
 	local details = defaults.details == true
 	if style == 'hidden' then
 		margin = false
+	end
+	local flags, paths, has_sep = {}, {}, false
+	do
+		local list = argv or {}
+		local i = 1
+		while i <= #list do
+			local arg = list[i]
+			if has_sep then
+				table.insert(paths, arg)
+			elseif arg == '--' then
+				has_sep = true
+			elseif arg:match '^%-%-max%-count=%d+$' or arg:match '^%-n%d+$' then
+				local parsed = tonumber(arg:match '(%d+)$')
+				assert(parsed and parsed >= 1, 'Enter a positive commit count')
+				limit = math.max(1, math.min(100, parsed))
+			elseif (arg == '--max-count' or arg == '-n') and list[i + 1] and list[i + 1]:match '^%d+$' then
+				local parsed = tonumber(list[i + 1])
+				assert(parsed and parsed >= 1, 'Enter a positive commit count')
+				limit = math.max(1, math.min(100, parsed))
+				i = i + 1
+			else
+				table.insert(flags, arg)
+			end
+			i = i + 1
+		end
 	end
 	local remotes = {}
 	for _, remote in ipairs(jobs.lines(jobs.git(repo, { 'remote' }, { allow_failure = true }).stdout)) do
@@ -161,7 +228,7 @@ function M.log(repo, argv)
 	end
 	local function page()
 		local next_rows = {}
-		if not argv or #argv == 0 then
+		if #flags == 0 and not has_sep and #paths == 0 then
 			if tip == '' then
 				return next_rows, 0
 			end
@@ -206,10 +273,14 @@ function M.log(repo, argv)
 			end
 			return next_rows, count
 		end
-		local reflog = vim.list_contains(argv, '-g')
+		local reflog = vim.list_contains(flags, '-g')
 		local format = '--format=%H%x00%an%x00%at%x00%as%x00%ai%x00%D%x00%h%x00' .. (reflog and '%gd%x00%gs' or '%s')
 		local args = { 'log', '--no-color', '--decorate=short', format, '-n' .. limit, '--skip=' .. offset }
-		vim.list_extend(args, argv)
+		vim.list_extend(args, flags)
+		if has_sep or #paths > 0 then
+			table.insert(args, '--')
+			vim.list_extend(args, paths)
+		end
 		local count = 0
 		local in_hunk, hunk_rows = false, {}
 		local function flush_hunk()
@@ -307,7 +378,12 @@ function M.log(repo, argv)
 					table.insert(next_rows, row)
 					table.insert(hunk_rows, row)
 				else
-					table.insert(next_rows, { text = dline })
+					local gprefix = dline:match '^([%*|/\\%._ ]*[%*|/\\][%*|/\\%._ ]*)' or ''
+					local spans = diffstat_spans(dline, #gprefix)
+					if spans then
+						add_graph_spans(spans, dline, #gprefix)
+					end
+					table.insert(next_rows, { text = dline, spans = spans })
 				end
 			end
 		end
@@ -440,7 +516,7 @@ function M.log(repo, argv)
 		generation = generation + 1
 		local request = generation
 		loading = true
-		if not argv or #argv == 0 then
+		if #flags == 0 and not has_sep and #paths == 0 then
 			local head = jobs.git(repo, { 'rev-parse', '--verify', 'HEAD' }, { allow_failure = true })
 			if generation ~= request then
 				return
@@ -614,11 +690,18 @@ function M.process(repo)
 		if not r or not r.item.replay or not r.item.args or r.item.job then
 			return
 		end
-		local input = jobs.input('Review Git arguments (JSON): ', vim.json.encode(r.item.args))
+		local input = jobs.input('Review Git command: git ', jobs.join_args(r.item.args))
 		if not input then
 			return
 		end
-		local args = vim.json.decode(input)
+		local args
+		if vim.trim(input):sub(1, 1) == '[' then
+			args = vim.json.decode(input)
+		else
+			local err
+			args, err = jobs.split_args(input)
+			assert(args, err)
+		end
 		assert(vim.islist(args) and #args > 0, 'Expected a Git argument list')
 		for _, arg in ipairs(args) do
 			assert(type(arg) == 'string', 'Expected string operands')
@@ -632,7 +715,11 @@ function M.process(repo)
 		local actual, err = require('better_git.status').discover(r.item.root)
 		assert(actual, err)
 		if require('better_git.status').saved(actual) then
-			jobs.git(actual, args, { write = true, editor = true, replay = true })
+			jobs.git(
+				actual,
+				args,
+				{ write = true, editor = true, replay = true, literal_pathspecs = r.item.literal_pathspecs }
+			)
 		end
 	end)
 	view.bind(v, 'gr', refresh)

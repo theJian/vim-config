@@ -57,7 +57,23 @@ local function create_repo(clone, variant)
 				if opt == choices[4] then
 					assert(value:match '^[1-9]%d*$', 'Enter a positive depth')
 				end
-				table.insert(flags, (opt == choices[4] and '--depth=' or '--branch=') .. value)
+				local prefix = opt == choices[4] and '--depth=' or '--branch='
+				local idx
+				for i, flag in ipairs(flags) do
+					if vim.startswith(flag, prefix) then
+						idx = i
+						break
+					end
+				end
+				if value == '' then
+					if idx then
+						table.remove(flags, idx)
+					end
+				elseif idx then
+					flags[idx] = prefix .. value
+				else
+					table.insert(flags, prefix .. value)
+				end
 			else
 				local flag = opt == choices[2] and '--bare' or '--recurse-submodules'
 				local at = vim.fn.index(flags, flag)

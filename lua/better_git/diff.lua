@@ -78,33 +78,62 @@ function M.open(repo, args)
 	local reverse = false
 	local mode = options.word and 'word' or (options.refine == false and 'plain' or 'inline')
 	local paths, use_filter = {}, false
-	local base = {}
-	for _, arg in ipairs(vim.list_slice(args, 2)) do
+	local base, seen = {}, {}
+	local stat_requested, patch_requested = false, false
+	local i, slice = 1, vim.list_slice(args, 2)
+	while i <= #slice do
+		local arg = slice[i]
 		if use_filter then
 			table.insert(paths, arg)
 		elseif arg == '--' then
 			use_filter = true
+		elseif arg == '--stat' then
+			stat_requested = true
+		elseif arg == '--patch' or arg == '-p' then
+			patch_requested = true
 		elseif vim.startswith(arg, '--unified=') then
 			local size = arg:match '^%-%-unified=(%d+)$'
 			assert(size, 'Enter a nonnegative number of context lines')
 			context = tonumber(size)
+		elseif arg:match '^%-U(%d+)$' then
+			context = tonumber(arg:match '^%-U(%d+)$')
+		elseif arg == '-U' and slice[i + 1] then
+			local size = slice[i + 1]:match '^(%d+)$'
+			assert(size, 'Enter a nonnegative number of context lines')
+			context = tonumber(size)
+			i = i + 1
 		elseif arg == '--word-diff' or arg == '--word-diff=plain' then
 			mode = 'word'
 		else
-			table.insert(base, arg)
+			local canonical = arg == '-w' and '--ignore-all-space'
+				or arg == '-b' and '--ignore-space-change'
+				or arg == '-M' and '--find-renames'
+				or arg == '-C' and '--find-copies'
+				or arg
+			if not seen[canonical] then
+				seen[canonical] = true
+				table.insert(base, arg)
+			end
 		end
+		i = i + 1
 	end
+	local stat_only = stat_requested and not patch_requested
 	local patch_start, generation = nil, 0
 	local function refresh()
 		generation = generation + 1
 		local request = generation
-		local argv = { 'diff', '--no-color', '--no-ext-diff', '--stat', '--patch' }
+		local argv = { 'diff', '--no-color', '--no-ext-diff', '--stat' }
+		if not stat_only then
+			table.insert(argv, '--patch')
+		end
 		vim.list_extend(argv, base)
-		table.insert(argv, '--unified=' .. context)
+		if not stat_only then
+			table.insert(argv, '--unified=' .. context)
+		end
 		if reverse then
 			table.insert(argv, '-R')
 		end
-		if mode == 'word' then
+		if not stat_only and mode == 'word' then
 			table.insert(argv, '--word-diff=plain')
 		end
 		if use_filter and #paths > 0 then
