@@ -198,13 +198,22 @@ local function terminal(repo, argv, editor, log, done)
 	vim.cmd.startinsert()
 end
 
-local function run(repo, args, opts)
-	opts = opts or {}
+local function build_argv(args, opts)
 	local argv = { M.executable, '--no-pager' }
 	if opts.literal_pathspecs ~= false then
 		table.insert(argv, '--literal-pathspecs')
 	end
 	vim.list_extend(argv, args)
+	return argv
+end
+
+local function error_text(result)
+	return M.redact(vim.trim(result.stderr ~= '' and result.stderr or result.stdout))
+end
+
+local function run(repo, args, opts)
+	opts = opts or {}
+	local argv = build_argv(args, opts)
 	local log
 	if (opts.write or opts.log) and not opts.snapshot then
 		log = {
@@ -302,9 +311,67 @@ local function run(repo, args, opts)
 		M.process_changed(repo)
 	end
 	if result.code ~= 0 and not opts.allow_failure then
-		error(M.redact(vim.trim(result.stderr ~= '' and result.stderr or result.stdout)), 0)
+		error(error_text(result), 0)
 	end
 	return result
+end
+
+---Run multiple read-only Git commands concurrently inside one coroutine yield barrier.
+---@param repo table
+---@param specs table[] Each item has `args` and optional `opts`.
+---@return table[]
+function M.git_all(repo, specs)
+	local count = #specs
+	if count == 0 then
+		return {}
+	end
+	local argvs, opts_list = {}, {}
+	for i = 1, count do
+		local spec = specs[i]
+		local spec_opts = spec.opts or {}
+		assert(
+			not spec_opts.write and not spec_opts.terminal and not spec_opts.editor,
+			'git_all only supports read-only commands'
+		)
+		opts_list[i] = spec_opts
+		argvs[i] = build_argv(spec.args, spec_opts)
+	end
+	local results = coroutine.yield(function(done)
+		local out, remaining = {}, count
+		local function finish(i, res)
+			out[i] = res
+			remaining = remaining - 1
+			if remaining == 0 then
+				done(out)
+			end
+		end
+		for i = 1, count do
+			local spec_opts = opts_list[i]
+			local sys = {
+				cwd = repo.root,
+				stdin = spec_opts.stdin,
+				env = vim.tbl_extend('force', { GIT_TERMINAL_PROMPT = '0' }, spec_opts.env or {}),
+			}
+			local ok, job = pcall(vim.system, argvs[i], sys, function(res)
+				finish(i, res)
+			end)
+			if not ok then
+				finish(i, { code = 127, stdout = '', stderr = tostring(job) })
+			end
+		end
+	end)
+	local first_err
+	for i = 1, count do
+		local res = results[i]
+		res.stdout, res.stderr = res.stdout or '', res.stderr or ''
+		if res.code ~= 0 and not opts_list[i].allow_failure and not first_err then
+			first_err = error_text(res)
+		end
+	end
+	if first_err then
+		error(first_err, 0)
+	end
+	return results
 end
 
 function M.git(repo, args, opts)

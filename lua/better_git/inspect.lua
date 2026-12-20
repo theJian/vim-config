@@ -47,6 +47,24 @@ local function format_age(ts, now)
 	return math.floor(diff / 31536000) .. 'y'
 end
 
+local function format_commit_time(ts_str, off_str)
+	local ts = tonumber(ts_str)
+	if not ts then
+		return nil, '', ''
+	end
+	local off_min = tonumber(off_str) or 0
+	local local_ts = ts + off_min * 60
+	local date = os.date('!%Y-%m-%d', local_ts) or ''
+	local iso_base = os.date('!%Y-%m-%d %H:%M:%S', local_ts)
+	local iso_date = ''
+	if iso_base then
+		local sign = off_min < 0 and '-' or '+'
+		local abs_off = math.abs(off_min)
+		iso_date = ('%s %s%02d%02d'):format(iso_base, sign, math.floor(abs_off / 60), abs_off % 60)
+	end
+	return ts, date, iso_date
+end
+
 local function compact_author(name)
 	if vim.fn.strchars(name) <= 16 then
 		return name
@@ -187,13 +205,19 @@ function M.log(repo, argv)
 			i = i + 1
 		end
 	end
-	if #flags == 0 and not has_sep and #paths == 0 then
-		local h = jobs.git(repo, { 'rev-parse', '--verify', 'HEAD' }, { allow_failure = true })
-		tip = h.code == 0 and vim.trim(h.stdout) or ''
+	local fast_path = #flags == 0 and not has_sep and #paths == 0
+	local init_specs = { { args = { 'remote' }, opts = { allow_failure = true } } }
+	if fast_path then
+		table.insert(init_specs, { args = { 'rev-parse', '--verify', 'HEAD' }, opts = { allow_failure = true } })
 	end
+	local init_res = jobs.git_all(repo, init_specs)
 	local remotes = {}
-	for _, remote in ipairs(jobs.lines(jobs.git(repo, { 'remote' }, { allow_failure = true }).stdout)) do
+	for _, remote in ipairs(jobs.lines(init_res[1].stdout)) do
 		remotes[remote] = true
+	end
+	if fast_path then
+		local h = init_res[2]
+		tip = h.code == 0 and vim.trim(h.stdout) or ''
 	end
 	local function build_margin(r, now)
 		if not margin or style == 'hidden' or not r.oid then
@@ -295,44 +319,39 @@ function M.log(repo, argv)
 			if tip == '' then
 				return next_rows, 0
 			end
-			local fields =
-				vim.split(require('better_git.revision').read(repo, 'log', tip, '', offset), '\0', { plain = true })
-			local count = math.min(limit, (#fields - 1) / 3)
-			local args = { 'log', '--no-walk=unsorted', '--format=%H%x00%at%x00%as%x00%ai%x00%D' }
-			local by_id = {}
-			for i = 1, count * 3, 3 do
+			local fields = vim.split(
+				require('better_git.revision').read(repo, 'log_rich', tip, tostring(limit), offset),
+				'\0',
+				{ plain = true }
+			)
+			local count = math.min(limit, math.floor((#fields - 1) / 6))
+			for i = 1, count * 6, 6 do
 				local oid = fields[i]
-				local row = {
-					short = oid:sub(1, 10),
-					summary = jobs.display(fields[i + 2]),
-					author = fields[i + 1],
-					date = '',
-					iso_date = '',
+				local author = fields[i + 1]
+				local ts, date, iso_date = format_commit_time(fields[i + 2], fields[i + 3])
+				local refs = fields[i + 4]
+				local summary = jobs.display(fields[i + 5])
+				local short = oid:sub(1, 10)
+				local text = short .. '  ' .. summary
+				local spans = { { 0, #short, 'BetterGitHash' } }
+				if refs ~= '' then
+					local refs_disp = jobs.display(refs)
+					local off = #text + 2
+					text = text .. ' (' .. refs_disp .. ')'
+					highlights.add_decoration_spans(spans, refs_disp, off, remotes)
+				end
+				table.insert(next_rows, {
+					short = short,
+					summary = summary,
+					author = author,
+					ts = ts,
+					date = date,
+					iso_date = iso_date,
 					oid = oid,
 					id = oid,
-				}
-				row.text = row.short .. '  ' .. row.summary
-				row.spans = { { 0, #row.short, 'BetterGitHash' } }
-				table.insert(next_rows, row)
-				table.insert(args, oid)
-				by_id[oid] = row
-			end
-			if count > 0 then
-				for _, line in ipairs(jobs.lines(jobs.git(repo, args).stdout)) do
-					local oid, ts, date, iso_date, refs = line:match '^(%x+)%z(.-)%z(.-)%z(.-)%z(.*)$'
-					local row = by_id[oid]
-					if row then
-						row.ts = tonumber(ts)
-						row.date = date
-						row.iso_date = iso_date
-						if refs ~= '' then
-							local refs_disp = jobs.display(refs)
-							local off = #row.text + 2
-							row.text = row.text .. ' (' .. refs_disp .. ')'
-							highlights.add_decoration_spans(row.spans, refs_disp, off, remotes)
-						end
-					end
-				end
+					text = text,
+					spans = spans,
+				})
 			end
 			return next_rows, count
 		end

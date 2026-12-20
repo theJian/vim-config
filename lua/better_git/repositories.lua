@@ -1,10 +1,12 @@
 local api = vim.api
+local highlights = require 'better_git.highlights'
 local jobs = require 'better_git.jobs'
 local status = require 'better_git.status'
 local view = require 'better_git.view'
 local M = {}
 
 function M.open(known)
+	highlights.ensure()
 	local entries, marked = {}, {}
 	local filter, generation = '', 0
 	local v = view.open({ root = vim.fn.getcwd(), common = vim.fn.getcwd() }, 'Repositories')
@@ -17,14 +19,23 @@ function M.open(known)
 		for _, item in ipairs(entries) do
 			local repo = item.repo
 			if repo.root:find(filter, 1, true) or repo.branch:find(filter, 1, true) then
-				local label = ('%s %-18s %s  %s  %s'):format(
-					marked[repo.root] and '*' or ' ',
-					jobs.display(repo.branch),
-					repo.oid == '' and '(unborn)' or repo.oid:sub(1, 10),
-					item.state,
-					jobs.display(repo.root)
-				)
-				table.insert(rows, { id = repo.root, item = item, text = label })
+				local mark = marked[repo.root] and '*' or ' '
+				local branch_disp = jobs.display(repo.branch)
+				local branch_col = ('%-18s'):format(branch_disp)
+				local oid_str = repo.oid == '' and '(unborn)' or repo.oid:sub(1, 10)
+				local div = repo.divergence or ''
+				local prefix = mark .. ' ' .. branch_col .. ' '
+				local spans = {
+					{ 2, 2 + #branch_disp, 'BetterGitBranch' },
+					{ #prefix, #prefix + #oid_str, repo.oid == '' and 'Comment' or 'BetterGitHash' },
+				}
+				local label = prefix .. oid_str .. '  ' .. item.state
+				if div ~= '' then
+					highlights.add_divergence_spans(spans, div, #label + 2)
+					label = label .. '  ' .. div
+				end
+				label = label .. '  ' .. jobs.display(repo.root)
+				table.insert(rows, { id = repo.root, item = item, text = label, spans = spans })
 			end
 		end
 		table.insert(rows, { text = 'Browse for directory...', browse = true, id = 'browse' })
@@ -33,8 +44,14 @@ function M.open(known)
 	local function refresh()
 		generation = generation + 1
 		local request = generation
-		local roots = vim.tbl_keys(known)
-		vim.list_extend(roots, require('projects').list())
+		local roots = vim.tbl_keys(known or {})
+		local ok, projects = pcall(require, 'projects')
+		if ok and type(projects) == 'table' and type(projects.list) == 'function' then
+			local list_ok, listed = pcall(projects.list)
+			if list_ok and type(listed) == 'table' then
+				vim.list_extend(roots, listed)
+			end
+		end
 		table.sort(roots)
 		local fresh, seen = {}, {}
 		for _, path in ipairs(roots) do
@@ -107,18 +124,29 @@ function M.open(known)
 		end)
 	end
 	view.bind(v, 'f', function()
-		local selected = vim.tbl_filter(function(item)
-			return marked[item.repo.root]
-		end, entries)
+		local selected = {}
+		for _, item in ipairs(entries) do
+			if marked[item.repo.root] then
+				table.insert(selected, item)
+			end
+		end
 		local row = view.row(v)
 		if #selected == 0 and row and row.item then
 			selected = { row.item }
 		end
+		local failed = {}
 		for _, item in ipairs(selected) do
-			jobs.git(item.repo, { 'fetch' }, { write = true })
-			marked[item.repo.root] = nil
+			local ok, err = pcall(jobs.git, item.repo, { 'fetch' }, { write = true })
+			if ok then
+				marked[item.repo.root] = nil
+			else
+				table.insert(failed, jobs.display(item.repo.root) .. ': ' .. tostring(err))
+			end
 		end
 		refresh()
+		if #failed > 0 then
+			vim.notify('Fetch failed:\n' .. table.concat(failed, '\n'), vim.log.levels.WARN)
+		end
 	end)
 	local win = api.nvim_get_current_win()
 	refresh()

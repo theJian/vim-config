@@ -1,6 +1,104 @@
 //! Byte-preserving records for the interactive Git status view.
-use git2::{Branch, Delta, Repository, StatusOptions};
+use git2::{Branch, Delta, Oid, ReferenceType, Repository, StatusOptions};
+use std::collections::HashMap;
 use std::path::Path;
+
+#[derive(Default)]
+struct CommitDecorations {
+    head_label: Option<String>,
+    tags: Vec<String>,
+    branches: Vec<String>,
+    remotes: Vec<String>,
+    has_stash: bool,
+}
+
+impl CommitDecorations {
+    fn format(&mut self) -> String {
+        self.tags.sort();
+        self.branches.sort();
+        self.remotes.sort();
+        let mut parts = Vec::new();
+        if let Some(head) = &self.head_label {
+            parts.push(head.as_str());
+        }
+        for tag in &self.tags {
+            parts.push(tag.as_str());
+        }
+        for branch in &self.branches {
+            parts.push(branch.as_str());
+        }
+        for remote in &self.remotes {
+            parts.push(remote.as_str());
+        }
+        if self.has_stash {
+            parts.push("refs/stash");
+        }
+        parts.join(", ")
+    }
+}
+
+fn collect_decorations(repo: &Repository) -> Result<HashMap<Oid, String>, git2::Error> {
+    let mut map: HashMap<Oid, CommitDecorations> = HashMap::new();
+    let mut head_branch_ref: Option<String> = None;
+    if let Ok(head_ref) = repo.find_reference("HEAD") {
+        if let Some(target_bytes) = head_ref.symbolic_target_bytes() {
+            let target = String::from_utf8_lossy(target_bytes).into_owned();
+            if let Some(head_branch) = target.strip_prefix("refs/heads/") {
+                let label = format!("HEAD -> {head_branch}");
+                head_branch_ref = Some(target);
+                if let Ok(commit) = head_ref.peel_to_commit() {
+                    map.entry(commit.id()).or_default().head_label = Some(label);
+                }
+            } else if let Ok(commit) = head_ref.peel_to_commit() {
+                map.entry(commit.id()).or_default().head_label = Some("HEAD".to_string());
+            }
+        } else if let Ok(commit) = head_ref.peel_to_commit() {
+            map.entry(commit.id()).or_default().head_label = Some("HEAD".to_string());
+        }
+    }
+    for entry in repo.references()? {
+        let Ok(r) = entry else {
+            continue;
+        };
+        let name = String::from_utf8_lossy(r.name_bytes());
+        if let Some(branch) = name.strip_prefix("refs/heads/") {
+            if Some(name.as_ref()) == head_branch_ref.as_deref() {
+                continue;
+            }
+            if let Ok(commit) = r.peel_to_commit() {
+                map.entry(commit.id())
+                    .or_default()
+                    .branches
+                    .push(branch.to_string());
+            }
+        } else if let Some(tag) = name.strip_prefix("refs/tags/") {
+            if let Ok(commit) = r.peel_to_commit() {
+                map.entry(commit.id())
+                    .or_default()
+                    .tags
+                    .push(format!("tag: {tag}"));
+            }
+        } else if let Some(remote) = name.strip_prefix("refs/remotes/") {
+            if r.kind() == Some(ReferenceType::Symbolic) {
+                continue;
+            }
+            if let Ok(commit) = r.peel_to_commit() {
+                map.entry(commit.id())
+                    .or_default()
+                    .remotes
+                    .push(remote.to_string());
+            }
+        } else if name == "refs/stash"
+            && let Ok(commit) = r.peel_to_commit()
+        {
+            map.entry(commit.id()).or_default().has_stash = true;
+        }
+    }
+    Ok(map
+        .into_iter()
+        .map(|(oid, mut deco)| (oid, deco.format()))
+        .collect())
+}
 
 fn field(out: &mut Vec<u8>, value: &[u8]) {
     out.extend_from_slice(value);
@@ -68,9 +166,23 @@ pub(crate) fn snapshot(dir: &Path) -> Result<Vec<u8>, git2::Error> {
     field(&mut out, format!("{:?}", repo.state()).as_bytes());
     if !repo.is_bare() {
         let mut opts = StatusOptions::new();
-        opts.include_untracked(true)
-            .recurse_untracked_dirs(true)
-            .renames_head_to_index(true)
+        let show_untracked = repo
+            .config()
+            .ok()
+            .and_then(|c| c.get_string("status.showUntrackedFiles").ok())
+            .map(|s| s.trim().to_ascii_lowercase());
+        match show_untracked.as_deref() {
+            Some("no") => {
+                opts.include_untracked(false);
+            }
+            Some("normal") => {
+                opts.include_untracked(true).recurse_untracked_dirs(false);
+            }
+            _ => {
+                opts.include_untracked(true).recurse_untracked_dirs(true);
+            }
+        }
+        opts.renames_head_to_index(true)
             .renames_index_to_workdir(true);
         let index = repo.index()?;
         for entry in repo.statuses(Some(&mut opts))?.iter() {
@@ -155,9 +267,16 @@ pub(crate) fn read(
     let repo = Repository::discover(dir)?;
     let mut out = vec![1]; // Success discriminator, including empty blobs.
     if kind == "blob" {
-        let id = if rev == ":index" {
+        let stage = match rev {
+            ":index" | ":0" => Some(0),
+            ":1" => Some(1),
+            ":2" => Some(2),
+            ":3" => Some(3),
+            _ => None,
+        };
+        let id = if let Some(stage) = stage {
             repo.index()?
-                .get_path(path, 0)
+                .get_path(path, stage)
                 .ok_or_else(|| git2::Error::from_str("Path absent from index"))?
                 .id
         } else {
@@ -197,7 +316,10 @@ pub(crate) fn read(
             field(&mut out, commit.id().to_string().as_bytes());
             field(&mut out, commit.author().name_bytes());
             field(&mut out, commit.author().email_bytes());
-            field(&mut out, commit.author().when().seconds().to_string().as_bytes());
+            field(
+                &mut out,
+                commit.author().when().seconds().to_string().as_bytes(),
+            );
             field(
                 &mut out,
                 commit
@@ -217,6 +339,34 @@ pub(crate) fn read(
                 let item = repo.find_commit(id?)?;
                 field(&mut out, item.id().to_string().as_bytes());
                 field(&mut out, item.author().name_bytes());
+                field(&mut out, item.summary_bytes().unwrap_or_default());
+            }
+        }
+        "log_rich" => {
+            let limit = path
+                .to_str()
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .filter(|&n| n > 0)
+                .map(|n| n.min(1000))
+                .unwrap_or(100);
+            let decorations = collect_decorations(&repo)?;
+            let mut walk = repo.revwalk()?;
+            walk.set_sorting(git2::Sort::TIME | git2::Sort::TOPOLOGICAL)?;
+            walk.push(commit.id())?;
+            for id in walk.skip(offset).take(limit) {
+                let oid = id?;
+                let item = repo.find_commit(oid)?;
+                let author = item.author();
+                let when = author.when();
+                let deco = decorations
+                    .get(&oid)
+                    .map(String::as_str)
+                    .unwrap_or_default();
+                field(&mut out, oid.to_string().as_bytes());
+                field(&mut out, author.name_bytes());
+                field(&mut out, when.seconds().to_string().as_bytes());
+                field(&mut out, when.offset_minutes().to_string().as_bytes());
+                field(&mut out, deco.as_bytes());
                 field(&mut out, item.summary_bytes().unwrap_or_default());
             }
         }

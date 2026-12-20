@@ -413,9 +413,8 @@ function M.refresh(v, snapshot_repo)
 			or first 'MERGE_HEAD'
 		repo.progress = (n and total and n .. '/' .. total .. '  ' or '') .. (oid or '')
 	end
-	local function extra(layer, args)
-		local output = jobs.git(repo, args, { allow_failure = true })
-		if output.code == 0 then
+	local function append_commits(layer, output)
+		if output and output.code == 0 then
 			for _, line in ipairs(jobs.lines(output.stdout)) do
 				local oid, subject = line:match '^(%x+) (.*)$'
 				if oid then
@@ -431,15 +430,33 @@ function M.refresh(v, snapshot_repo)
 				break
 			end
 		end
-		if not repo.head_summary then
-			local head_log = jobs.git(repo, { 'log', '-1', '--format=%s', 'HEAD' }, { allow_failure = true })
-			if head_log.code == 0 then
-				repo.head_summary = vim.trim(head_log.stdout)
-			end
+	end
+	local wave1, idx1 = {}, {}
+	local function queue1(key, args)
+		table.insert(wave1, { args = args, opts = { allow_failure = true } })
+		idx1[key] = #wave1
+	end
+	if repo.oid ~= '' and not repo.head_summary then
+		queue1('head_log', { 'log', '-1', '--format=%s', 'HEAD' })
+	end
+	queue1('stashes', { 'stash', 'list', '-n50', '--format=%H%x00%gd%x00%gd %s' })
+	if repo.upstream ~= '' then
+		queue1('incoming', { 'log', '-n50', '--format=%H %s', 'HEAD..@{upstream}' })
+		queue1('outgoing', { 'log', '-n50', '--format=%H %s', '@{upstream}..HEAD' })
+		queue1('up_log', { 'log', '-1', '--format=%s', '@{upstream}' })
+	end
+	queue1('push', { 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{push}' })
+	local res1 = jobs.git_all(repo, wave1)
+	if v.generation ~= generation or not api.nvim_buf_is_valid(v.buf) then
+		return
+	end
+	if idx1.head_log then
+		local head_log = res1[idx1.head_log]
+		if head_log.code == 0 then
+			repo.head_summary = vim.trim(head_log.stdout)
 		end
 	end
-	local stashes =
-		jobs.git(repo, { 'stash', 'list', '-n50', '--format=%H%x00%gd%x00%gd %s' }, { allow_failure = true })
+	local stashes = res1[idx1.stashes]
 	if stashes.code == 0 then
 		for _, line in ipairs(jobs.lines(stashes.stdout)) do
 			local oid, selector, label = line:match '^(%x+)%z(.-)%z(.*)$'
@@ -455,35 +472,36 @@ function M.refresh(v, snapshot_repo)
 		end
 	end
 	if repo.upstream ~= '' then
-		extra('Incoming', { 'log', '-n50', '--format=%H %s', 'HEAD..@{upstream}' })
-		extra('Outgoing', { 'log', '-n50', '--format=%H %s', '@{upstream}..HEAD' })
-		local up_log = jobs.git(repo, { 'log', '-1', '--format=%s', '@{upstream}' }, { allow_failure = true })
+		append_commits('Incoming', res1[idx1.incoming])
+		append_commits('Outgoing', res1[idx1.outgoing])
+		local up_log = res1[idx1.up_log]
 		if up_log.code == 0 then
 			repo.upstream_summary = vim.trim(up_log.stdout)
 		end
 	end
-	local push = jobs.git(
-		repo,
-		{ 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{push}' },
-		{ allow_failure = true }
-	)
+	local push = res1[idx1.push]
 	if push.code == 0 then
 		repo.push = vim.trim(push.stdout)
 		if repo.push ~= '' and repo.push ~= repo.upstream then
-			extra('Unpulled from pushRemote', { 'log', '-n50', '--format=%H %s', 'HEAD..@{push}' })
-			extra('Unpushed to pushRemote', { 'log', '-n50', '--format=%H %s', '@{push}..HEAD' })
-			local counts = jobs.git(
-				repo,
-				{ 'rev-list', '--left-right', '--count', 'HEAD...@{push}' },
-				{ allow_failure = true }
-			)
+			local res2 = jobs.git_all(repo, {
+				{ args = { 'log', '-n50', '--format=%H %s', 'HEAD..@{push}' }, opts = { allow_failure = true } },
+				{ args = { 'log', '-n50', '--format=%H %s', '@{push}..HEAD' }, opts = { allow_failure = true } },
+				{ args = { 'rev-list', '--left-right', '--count', 'HEAD...@{push}' }, opts = { allow_failure = true } },
+				{ args = { 'log', '-1', '--format=%s', '@{push}' }, opts = { allow_failure = true } },
+			})
+			if v.generation ~= generation or not api.nvim_buf_is_valid(v.buf) then
+				return
+			end
+			append_commits('Unpulled from pushRemote', res2[1])
+			append_commits('Unpushed to pushRemote', res2[2])
+			local counts = res2[3]
 			if counts.code == 0 then
 				local ahead, behind = vim.trim(counts.stdout):match '^(%d+)%s+(%d+)$'
 				if ahead then
 					repo.push_divergence = ('+%s -%s'):format(ahead, behind)
 				end
 			end
-			local push_log = jobs.git(repo, { 'log', '-1', '--format=%s', '@{push}' }, { allow_failure = true })
+			local push_log = res2[4]
 			if push_log.code == 0 then
 				repo.push_summary = vim.trim(push_log.stdout)
 			end
