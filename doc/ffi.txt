@@ -190,17 +190,30 @@ worker. The callback receives a table with root, common, gitdir, branch, oid,
 upstream, divergence, bare, operation and entries. Each entry has layer,
 code, old and path. Unix paths retain their original bytes. The wire format
 contains nine NUL-terminated header fields followed by groups of four fields.
+Snapshot discovery honors `status.showUntrackedFiles`: `no` omits untracked
+files, `normal` includes untracked entries without recursing into untracked
+directories, and `all` or unset recurses into untracked directories.
+`ffi_git_status()` keeps full recursive untracked counts unchanged.
 
 require('ffi.git_read')(dir, kind, rev, path, offset, callback) reads a blob,
-commit or log page. The callback receives result bytes, or nil and a diagnostic.
-The worker strips the leading success byte and retries up to 64 MiB. For blob,
-use a revision or ":index" and a repository-relative path. The result preserves
-NULs and line endings. For commit, the NUL-terminated fields are object ID,
-author name, email, Unix timestamp, space-separated parents and message. Log
-returns up to 100 object-ID, author and subject triples starting at offset.
-Reflog reads accept a full ref and return old and new IDs, actor name and
-email, timestamp, offset in minutes and message for each entry, oldest first.
-Commit, log and reflog reads accept an empty path. See |better-start-nvim-git|.
+commit, log, `log_rich` or reflog page. It reuses one persistent libuv worker
+handle with request-ID multiplexing, schedules callbacks on the main loop, and
+retries output buffers up to 64 MiB. The callback receives result bytes or
+nil and a diagnostic, with the leading success byte stripped.
+
+For `blob`, pass a revision, `":index"` / `":0"` (stage 0), or `":1"` /
+`":2"` / `":3"` (conflict stages) and a repository-relative path; the result
+preserves NULs and line endings (capped below 64 MiB). For `commit`, the
+NUL-terminated fields are object ID, author name, email, Unix timestamp,
+space-separated parents and message. `log` returns up to 100 object-ID, author
+and subject triples starting at `offset`. `log_rich` accepts an optional
+positive commit limit in `path` (default 100, capped at 1000) starting at
+`offset`, emitting six NUL-delimited fields per commit: `oid`, `author_name`,
+`author_seconds`, `author_offset_minutes`, `%D`-style `decorations` and
+`summary`. `reflog` reads accept a full ref and return old and new IDs, actor
+name and email, timestamp, offset in minutes and message for each entry,
+oldest first. Commit, log and reflog reads accept an empty path. See
+|better-start-nvim-git|.
 
 ==============================================================================
 STATUSLINE INTEGRATION			    *better-start-nvim-ffi-statusline*

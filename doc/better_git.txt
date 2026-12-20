@@ -1,4 +1,4 @@
-*better_git.txt*  Git worktrees, status, patches and history
+*better_git.txt*  Git worktrees, status, patches, blame, history & Ex commands
 
 BETTER GIT                                             *better-start-nvim-git*
 
@@ -11,7 +11,21 @@ Requires Neovim 0.13 with LuaJIT, Git and the release build of this checkout's
 Rust library. Run cargo build --release at the repository root. See
 |better-start-nvim-ffi-build| for the library location and loader override.
 
-Commands and discovery                               *better-start-nvim-git-ex*
+Part of |better-start-nvim|.
+
+CONTENTS
+
+    Commands, mappings and autocmds	|better-start-nvim-git-ex|
+    Ex commands and object URIs		|better-start-nvim-git-ex-compat|
+    Status, diff, log and views		|better-start-nvim-git-keys|
+    Multi-style blame			|better-start-nvim-git-blame|
+    Transient menus and recovery	|better-start-nvim-git-actions|
+    Configuration			|better-start-nvim-git-setup|
+    Highlight groups			|better-start-nvim-git-highlights|
+    Verification			|better-start-nvim-git-verification|
+
+==============================================================================
+COMMANDS, MAPPINGS AND AUTOCMDS                     *better-start-nvim-git-ex*
 
     :BetterGit                    Open status for the current worktree.
     :BetterGit status [dir]       Discover a repository from a directory.
@@ -22,144 +36,410 @@ Commands and discovery                               *better-start-nvim-git-ex*
     :BetterGit init               Create a repository in a chosen directory.
     :BetterGit clone              Choose a source, destination and options.
 
-The repository list shows the branch, HEAD, worktree state and path. F filters
-by branch or path, gr refreshes, and <CR> opens status. Mark rows with m,
-unmark with u, then press f to fetch from each marked repository.
+When :BetterGit status finds no repository, it offers Browse, Init or Clone.
+`:BetterGit do` completes built-in actions, compatibility aliases, repository
+creation variants (`clone-regular`, `clone-bare`, `clone-mirror`,
+`clone-shallow`, `clone-sparse`, `clone-shallow-since`,
+`clone-shallow-exclude`) and configured `custom_commands`.
 
-Use :vertical BetterGit to open a split or :tab BetterGit for a new tab.
-Use <Plug>(better-git-status), <Plug>(better-git-file),
-<Plug>(better-git-dispatch), <Plug>(better-git-blame), <Plug>(better-git-diff),
-and <Plug>(better-git-browse) to set custom shortcuts.
-:Git, :G, :Gedit, :Gdiffsplit, :Gread, :Gwrite, :Gwq, :GMove, :GRename,
-:GDelete, :Ggrep, :Gclog, and :GBrowse provide Fugitive-compatible commands.
+Use `:vertical BetterGit`, `:horizontal BetterGit` or `:tab BetterGit` to open
+status in a split or new tab.
 
-Status and revisions                              *better-start-nvim-git-keys*
+Mappings ~
 
-    <Tab>       Expand/collapse the current section, file or hunk.
+    <Plug>(better-git-status)     Open status (:BetterGit status).
+    <Plug>(better-git-file)       Open File actions (:BetterGit file).
+    <Plug>(better-git-dispatch)   Open dispatch (:BetterGit dispatch).
+    <Plug>(better-git-blame)      Open multi-style blame (:Git blame).
+    <Plug>(better-git-diff)       Run diff-dwim in views, or :Gdiffsplit.
+    <Plug>(better-git-browse)     Open forge URL (:GBrowse, Normal & Visual).
+
+`<leader>g` remains unmapped by Better Git; bind the `<Plug>(better-git-*)`
+targets to your own shortcuts if desired.
+
+Autocmds ~
+
+Better Git refreshes visible Status views (debounced by 50 ms) on
+`FocusGained`, `BufWritePost`, `BufEnter` on `better-git://*/Status`, and the
+`BetterGitChanged` `User` autocmd (scoped by `data.common`). Open Diff, Log,
+References, Worktrees, Submodules and Stashes views also subscribe to
+`BetterGitChanged`, and external HEAD/reflog changes invalidate any cached
+`undo`/`redo` timeline.
+
+==============================================================================
+EX COMMANDS AND OBJECT URIS                  *better-start-nvim-git-ex-compat*
+
+Better Git registers Fugitive-compatible Ex commands during setup():
+
+    :Git[!] [args]                Run Git or route supported subcommands.
+    :G[!] [args]                  Alias for :Git.
+    :Gedit [spec]                 Open a worktree file, object or revision.
+    :Gsplit [spec]                Same as :Gedit in a horizontal split.
+    :Gvsplit [spec]               Same as :Gedit in a vertical split.
+    :Gtabedit [spec]              Same as :Gedit in a new tab.
+    :Gdiffsplit[!] [target]       Diff worktree against index or [target].
+    :Gvdiffsplit[!] [target]      Vertical :Gdiffsplit.
+    :Ghdiffsplit[!] [target]      Horizontal :Gdiffsplit.
+    :{range}Gread [spec]          Read index stage or blob into the buffer.
+    :Gwrite[!] [path]             Write buffer to worktree/index and stage.
+    :Gwq[!] [path]                Run :Gwrite and close the window.
+    :GMove[!] {dest}              git mv file relative to cwd/repo root.
+    :GRename[!] {dest}            git mv file relative to current file dir.
+    :GDelete[!] [path]            git rm tracked file (! unlinks untracked).
+    :GRemove[!] [path]            Alias for :GDelete.
+    :GUnlink[!] [path]            Remove tracked or untracked file.
+    :Ggrep[!] [args]              git grep into quickfix (! stays closed).
+    :Glgrep[!] [args]             git grep into location list.
+    :{range}Gclog[!] [args]       git log / -L trace into quickfix.
+    :{range}Gllog[!] [args]       git log / -L trace into location list.
+    :{range}GBrowse[!] [args]     Open forge URL (! copies to + and ").
+
+`:Git` / `:G` routing and shorthands ~
+
+Bare `:Git` or `:Git status` opens Status (respecting `:vertical`,
+`:horizontal` and `:tab`). `:Git blame`, `:Git diff` (except `--name-only` and
+`--name-status`), `:Git log` / `:Git reflog` (except custom `--format`/
+`--pretty` or `expire`/`delete`/`exists`), `:Git show` and `:Git mergetool`
+route to native Better Git views; `:Git init` and `:Git clone` work outside
+existing repositories. Arguments expand `%`, `:%`, `:0:%`, `HEAD:%` and
+`//0/<path>`. Write subcommands acquire the repository transaction lock and
+emit `BetterGitChanged`; `!` suppresses errors on non-zero exit status.
+
+`:Gdiffsplit` and `:Gread` accept `:0`/`:0:`/`//0` (index), `:1`/`:1:`/`//1`/
+`--base`, `:2`/`:2:`/`//2`/`--ours`, `:3`/`:3:`/`//3`/`--theirs`, `<rev>` and
+`<rev>:<path>`. With no target on an unmerged file, `:Gdiffsplit` opens a
+3-way conflict split (stage 2 ours, editable worktree, stage 3 theirs). Using
+`!` clears existing diff mode in the tab first; closing panes cleans up diff
+mode and temporary winbars.
+
+In a `:0:` index buffer with no argument, `:Gwrite` updates the stage-0 index
+atomically without modifying the worktree. On a worktree file (or with
+`[path]`), `:Gwrite` writes the file and stages it (`git add -f` with `!`).
+
+`:GBrowse[!] [remote] [rev] [path]` supports `github` (`github.com`,
+`github.*`), `gitlab` (`gitlab.com`, `gitlab.*`), `bitbucket`, `gitea`
+(`codeberg.org`, `gitea.*`, `forgejo.*`), `sourcehut` (`git.sr.ht`,
+`*.sr.ht`) and `azure` (`dev.azure.com`, `ssh.dev.azure.com`,
+`*.visualstudio.com`). Visual ranges or `[range]` add line fragments (`L1` /
+`L1-L2`). Configure `browse_hosts` in `setup()` for self-hosted instances or
+custom URL builders.
+
+Object URIs (`better-git-object://`) ~
+
+Object buffers use the URI form `better-git-object://<gitdir>//<spec>`:
+
+    :0:<path>        Writable stage-0 index buffer (`acwrite`). `:write`
+                     validates mode/OID freshness and updates the index.
+                     Binary blobs are rejected in editable mode.
+    :1:<path>        Read-only conflict base stage.
+    :2:<path>        Read-only conflict ours stage.
+    :3:<path>        Read-only conflict theirs stage.
+    <rev>:<path>     Read-only blob or navigable `bettergit_tree` buffer
+                     (<CR> opens child entry or blob; - visits parent).
+    <commit>/<tag>   Opens the Revision view (or tree/blob if tag peels).
+
+==============================================================================
+STATUS, DIFF, LOG AND VIEWS                       *better-start-nvim-git-keys*
+
+Status view ~
+
+    <Tab>       Expand/collapse the section, directory, file or hunk.
     1 2 3 4     Show section headings, files, hunk headings or patch lines.
     <S-Tab>     Cycle through visibility levels.
-    s / u       Stage / unstage. S and U act across the worktree after review.
+    + / - / 0   Increase (+3), decrease (-3, min 0) or reset (-U3) context.
+    w           Toggle ignore-whitespace (-w) in inline diffs.
+    F           Filter non-revision paths by substring (empty clears).
+    `           Toggle collapsible directory tree grouping.
+    s / u       Stage / unstage. S and U act across filtered worktree paths.
     x           Discard the selection after confirmation.
     a / R       Apply / reverse the selected staged patch in the worktree.
-    <CR>        Visit the file, old blob, revision or conflict at the cursor.
+    <CR>        Visit file, old blob, revision, conflict or operation menu.
     o / O       Visit in a split / new tab.
-    ]s / [s     Move forward / backward between sections.
-    ^           Move up a section.
-    yy          Copy a file path or full object ID.
-    gr          Refresh status.
-    ? / $       Open actions / process history.
+    ]s / [s     Move forward / backward between sibling entries or hunks.
+    ^           Move up to the parent section, directory, file or hunk.
+    yy / Y      Copy path or full object ID / copy diff patch.
+    gu / gU     Undo / redo the latest chronological HEAD reflog transition.
+    go          Open the remote forge URL for the item under the cursor.
+    gr          Refresh status and concurrent auxiliary sections.
+    ? / $       Open dispatch menu (Visual ? / A selects commits) / processes.
     q           Return to the invoking view.
 
 Staged and unstaged rows are independent. Unstaging keeps the edited file.
 A changed line in Normal mode acts on the whole hunk. In Visual mode the
-selection can cover changed lines of one hunk, complete sibling hunks or
-whole file rows from one section. Review stale changes before retrying.
-A binary file, symlink, mode change or rename can be staged as a whole file.
+selection can cover changed lines of one hunk, complete sibling hunks, whole
+file rows or directory nodes from one section. Partial or patch-based actions
+require ignore-whitespace (`w`) to be off. Review stale changes before
+retrying. A binary file, symlink, submodule or mode/rename change acts as a
+whole file. On Stashes rows in Status, `a` applies (`--index`), `p` pops
+(`--index`) and `x` drops after confirmation.
 
-Open l l to browse commits. <CR> opens the revision, o uses a split and O a
-tab. Select the last row to load another page. In a revision <Tab> expands
-a changed file, <CR> visits the corresponding blob and p chooses a comparison
-parent. Use a, R or Y to apply, reverse or copy a patch. In a blob, p and n
-visit earlier and later versions, w visits the worktree and ? opens file
-actions. In a blame view, c or m cycles gutter, virtual, eol and monolithic
-styles; ]c/[c and ]s/[s jump to the first line of attribution chunks; <CR>,
-o, O and D inspect commits and diffs; p, - and ~ reblame parents; -w, -M and -C
-toggle blame flags; A and C toggle columns; yy copies the ID; go opens the
-forge URL; and q exits cleanly.
+Diff view ~
 
-Use go in views or :GBrowse[!] [rev] [path] to open or copy remote forge URLs
-for GitHub, GitLab, Bitbucket, Codeberg/Gitea/Forgejo, Sourcehut and Azure
-DevOps. Configure browse_hosts in setup() for self-hosted instances or custom
-URL builders.
+Open from `d` actions or `:Git diff`: `<Tab>` folds Diffstat, files or
+hunks; `]s`, `[s` and `^` move between siblings and parents; `<CR>`, `o` and
+`O` jump from Diffstat to a file patch or visit the worktree/blob at the
+cursor line; `+`, `-` and `0` adjust context; `f` filters by pathspec; `w`
+cycles inline refinement, `--word-diff=plain` and plain diff; and `s`, `u`,
+`x`, `a` and `R` act directly on unstaged/staged hunks or files in Normal and
+Visual mode (when in patch mode without word-diff or ignore-whitespace).
 
-E opens native diff comparisons. E u compares the index and worktree, E i
-compares HEAD and the index, and E w compares HEAD and the worktree. E r
-compares two revisions of a file. E c and E z show a commit or stash against
-its first parent. Press q in any pane to return.
+Log and Revision views ~
 
-Use E s to open HEAD, index and worktree together with focus in the index.
-Edit this pane directly or use :diffget with the desired source buffer.
-:write stages its contents. A concurrent change to the same index entry
-requires reopening the comparison. The worktree file keeps its contents.
+Open `l l` to browse commits (unfiltered HEAD logs use native `log_rich` FFI;
+select the last row to load another `page_size` page):
 
-Use y y to list local branches, remote branches and tags. Rows include the
-upstream and the path of any linked worktree that has the branch checked out.
-Use y o to choose a comparison revision and y r to show ahead/behind counts
-for branches or for branches and tags (Git 2.41+). In References, f filters
-by ref name, gr refreshes, yy copies the full ref, <CR> visits its tip, l
-shows its history and d compares it with the selected base.
+    <CR> / o / O   Open Revision in current window, split or tab.
+    <C-k> / <C-j>  Move commit up (toward HEAD) / down (toward parent).
+    s / f / x      Squash down / fixup down into parent / drop commit.
+    F              Open live filter menu (--grep, --author, -S, -G, --).
+    g / a / P      Toggle --graph, --all or --first-parent.
+    C / V          Toggle [PICK] clipboard (Normal/Visual) / paste marked.
+    m              Toggle the right-aligned author/age margin.
+    yy             Copy commit OID onto `"` and the revision stack.
 
-Actions and recovery                           *better-start-nvim-git-actions*
+Use `:BetterGit do cycle-margin-style` to cycle `author+age`, `author+date`,
+`age`, `author` and `hidden`, `toggle-margin-details` for full author and ISO
+date, or `margin-settings` to pick a style (`date` included). `V` cherry-picks
+all `[PICK]` commits oldest-first (preserving ancestry order) and clears the
+clipboard.
 
-Press ? for the complete menu. A prefix such as c, b, d, l, f, F or P opens
-its family directly. Choose an action with its displayed key or move to its
-row and press <CR>. Wide dispatch windows arrange families in columns. Use
-<Left>/<Right> to move between columns. <Esc> returns to the parent menu
-when entered through dispatch. q closes the menu.
+In a Revision view, `<Tab>`, `1`–`4` and `<S-Tab>` control depth; `<CR>`, `o`
+and `O` visit blobs; `p` chooses a merge parent; `a`, `R` and `Y` apply,
+reverse or copy patches; `m` (Normal and Visual) toggles files, hunks or lines
+in the custom patch builder (`[PATCH]` badge); and `<C-p>` opens the patch
+builder menu (Inspect, Apply, Reverse-apply, Drop from source commit, Move to
+worktree, Split into new commit, Move to another commit, Reset).
 
-The menus cover commits, branches, history, tags, remotes, merge, rebase,
-cherry-pick, revert, stash, reset, bisect, patch files, mailboxes, submodules,
-subtrees, worktrees, sparse checkouts, notes and bundles. Git supplies hooks,
-filters, signing and transport. Select the interactive terminal option -T
-when a command needs terminal input. The process view shows the command,
-exit code, working directory and bounded output as Git runs. Press <Tab> to
-fold output, gr to refresh, yy to copy the command, x to stop
-the running job or r to review and replay an eligible command.
+In a Blob view, `p` and `n` step to earlier and later commits, `w` visits the
+worktree and `?` opens File actions.
 
-The commit editor supports :write to save a draft and ? for staged preview,
-message history, trailers and recovery of a previous failed commit draft.
-In the interactive rebase editor ? changes instructions and moves rows.
-The same finish and abort keys work in both editors. Closing a modified
-editor offers to resume or abort the waiting Git operation. After a rejected
-commit-message hook, use ? and Recover last draft in the next commit editor.
+Compare and conflict views ~
 
-Use b h to shelve a local branch and b H to restore it. The shelved ref
-lives under refs/shelved/ and retains its reflog. Copying a reflog requires
-Git's reflog write subcommand. If the copy fails, the source ref remains.
+`E` opens native diff comparisons (`E u` index/worktree, `E i` HEAD/index,
+`E w` HEAD/worktree, `E r` two revisions, `E c` commit, `E z` stash, and
+`E s` HEAD/index/worktree with an editable index pane where `:write` stages).
+Press `q` in any pane to return.
 
-Use r m, r w or r k to edit, reword or drop an older commit. Select the
-target, review the rewrite, then inspect the preselected instruction in the
-todo editor. c F folds staged changes into a selected commit and keeps its
-message. c S opens the combined squash message for editing. If Git stops
-during the rewrite, the Rebase menu offers recovery actions.
+When a merge or rebase stops with conflicts, `<CR>` on a conflicted file opens
+stages 2 and 3 above the editable worktree file. `:BetterGitResolve` offers
+the merge base, either side, staging the result, resolving a deletion and
+returning to status.
 
-When a merge or rebase stops, open status and visit the conflicted file.
-The upper diff windows show index stages 2 and 3 and the result window
-edits the worktree file. :BetterGitResolve offers the base, either side,
-staging the edited result, resolving a deletion and returning to status.
-Visit the operation row in status to continue, skip or abort the sequence.
+References, Stashes, Worktrees, Submodules and Repositories ~
 
-Use :BetterGit do log-trace-definition to trace a function or line range.
-In a working file, blame-echo toggles attribution as the cursor moves. From a
-committed blob, blame-removal identifies the first-parent commit that removes
-each line within the selected history. Lines surviving at the endpoint carry
-the label "survives". Copy a commit with yy and use pop-revision-stack in an
-editable buffer to insert its abbreviation and subject.
+- `y y` opens References (`y o` chooses base, `y r` sets ahead/behind mode on
+  branches or branches+tags on Git 2.41+). In References: `<Tab>` folds
+  sections, `f` filters ref names, `C` (Normal/Visual) and `V` use the
+  cherry-pick clipboard, `gr` refreshes, `yy` copies the full ref, `<CR>`/
+  `o`/`O` visits the tip, `l` opens Log and `d` diffs against the base.
+- `z l` opens Stashes (`<CR>` revision, `a` apply, `p` pop, `x` drop, `b`
+  branch, `gr` refresh).
+- `Z l` opens Worktrees (`<CR>` open status, `a` add, `x` remove, `l` lock,
+  `u` unlock, `p` prune, `gr` refresh).
+- `Submodule` (`submodule-list`) opens Submodules (`<CR>` open status, `u`
+  update, `i` init, `s` sync, `f` fetch, `d` deinit, `gr` refresh).
+- `:BetterGit repositories` (`y l`) works standalone across visited worktrees
+  (plus known projects when `projects` is loaded), displaying branch, OID,
+  state, `+A -B` divergence and path. `F` filters, `gr` refreshes, `m`/`u`
+  mark/unmark, `f` fetches marked repositories (reporting failures together
+  without aborting the batch), `<CR>` opens status and `O` opens a tracked
+  file in a new tab.
 
-Use :BetterGit do wip-toggle to enable snapshots of tracked changes in the
-current worktree. Snapshots run around Git writes and on file saves. The WIP
-menu shows history, compares against a snapshot and restores selected paths.
+==============================================================================
+MULTI-STYLE BLAME                                *better-start-nvim-git-blame*
 
-Configuration                                   *better-start-nvim-git-setup*
+Open blame with `:Git blame [flags] [rev] [path]`, `<Plug>(better-git-blame)`
+or `File -> blame`. Four display styles are supported:
+
+    gutter       Left scrollbound/cursorbound split (default blame style).
+    virtual      Virtual summary lines above each attribution chunk.
+    eol          End-of-line virtual text on each chunk's first line.
+    monolithic   Single buffer with hash/author/date columns (default for
+                 reverse blame and `blame-removal`).
+
+Uncommitted changes use `BetterGitBlameUncommitted`; committed lines use four
+age buckets (`BetterGitBlameAge1` through `BetterGitBlameAge4`). Modified
+worktree buffers and `:index` targets blame via `git blame --contents -`, and
+saved edits automatically refresh non-monolithic styles on `BufWritePost`.
+
+    c / m        Cycle style: gutter -> virtual -> eol -> monolithic.
+    ]c / [c      Jump to next / previous attribution chunk start.
+    ]s / [s      Jump to next / previous chunk from the same commit.
+    <CR> / o / O Open commit Revision in current window, split or tab.
+    D            Open file diff for the cursor line's commit.
+    p / -        Reblame the line's previous attribution (`previous` OID).
+    ~            Reblame the parent commit (`~1`).
+    A            Toggle author column (notifies full info in virtual/eol).
+    C            Toggle commit hash column (`eol_hash` in eol style).
+    -w / -M / -C Toggle whitespace ignore, move detection and copy detection.
+    yy / go      Copy commit OID / open remote forge URL.
+    q            Exit blame and restore original window options.
+
+From a working file, `:BetterGit do blame-echo` toggles cursor-move echo
+attribution; `edit-line-commit` edits or checks out the line's commit;
+`log-trace-definition` traces a Tree-sitter function or line range;
+`blame-removal` locates the first-parent commit that deleted lines from a
+committed blob; and `pop-revision-stack` inserts the latest `yy` commit into
+an editable buffer.
+
+==============================================================================
+TRANSIENT MENUS AND RECOVERY                  *better-start-nvim-git-actions*
+
+Press `?` for the full menu (`Inspect`, `Change`, `Transfer`, `More`), laid
+out in four columns at width >= 72 and dynamically reflowed on `WinResized`.
+Family menus (`c`, `b`, `m`, `r`, `A`, `X`, `z`, `M`, `f`, `F`, `P`, `d`, `E`,
+`l`, `t`, `B`, `Z`, `y`) use two columns at width >= 88 (>= 4 items) and three
+columns at width >= 132 (>= 9 items). Use `<Left>`/`<Right>` to move across
+columns, `<CR>` to invoke the item under the cursor, `<Esc>` to return to the
+parent menu and `q` to close.
+
+Family menus provide infix switches/options, `-T` for interactive terminal
+execution on network/editor/module families, and `D` (`gD` when an action uses
+`D`, plus `=d` in every family) to save or reset persistent options under
+`stdpath('state')/better-git`. Use `b C` (`branch-configure`) and `M C`
+(`remote-configure`) to inspect and edit branch/pull/remote Git config inline.
+
+During stopped operations (`Merge`, `Rebase`, `CherryPick`, `Revert`,
+`ApplyMailbox`, `Bisect`), visiting the Status `Operation` row or opening the
+active family highlights continuation keys (continue/skip/abort/edit-todo) and
+blocks conflicting mutating actions until resolved.
+
+Editors, shelving, undo/redo, WIP and processes ~
+
+- The commit and interactive rebase editors support `:write` drafts,
+  `<C-c><C-c>` finish, `<C-c><C-k>` abort and `?` menus (staged preview,
+  commit message history, trailers, `Recover last draft` after hook failures,
+  and todo instruction/reorder helpers).
+- `b h` / `b H` shelve and restore local branches under `refs/shelved/` while
+  preserving reflogs (requires Git's `reflog write`).
+- `r m`, `r w`, `r k`, `c F` and `c S` rewrite older commits via interactive
+  rebase (`--autostash --rebase-merges` and `rebase.updateRefs`).
+- `gu` / `gU` (`undo` / `redo`) walk the `HEAD` reflog chronologically when
+  the worktree has no staged/unstaged changes or conflicts, previewing each
+  step.
+- `:BetterGit do wip-toggle` and `wip-snapshot` store tracked snapshots under
+  `refs/wip/better-git/` around Git writes and file saves.
+- `$` (`Processes`) displays running/completed jobs with 128 KiB output tails,
+  duration, exit codes, `<Tab>` fold, `yy` copy, `gr` refresh, `x` kill and
+  `r` edit/replay.
+
+==============================================================================
+CONFIGURATION                                    *better-start-nvim-git-setup*
 
 >lua
     require('better_git').setup {
         placement = 'current',
-        page_size = 50,
-        folded = { 'Recent commits', 'Stashes' },
+        page_size = 100,
+        sections = {
+            'Conflicts', 'Untracked', 'Unstaged', 'Staged', 'Stashes',
+            'Incoming', 'Outgoing', 'Unpulled from pushRemote',
+            'Unpushed to pushRemote', 'Recent commits',
+        },
+        folded = {
+            'Recent commits', 'Incoming', 'Outgoing',
+            'Unpulled from pushRemote', 'Unpushed to pushRemote', 'Stashes',
+        },
         keys = { gS = 'stage' },
         defaults = { Fetch = { ['--prune'] = true } },
         browse_hosts = { ['git.example.com'] = 'gitlab' },
+        custom_commands = {},
+        executable = 'git',
     }
 <
-placement accepts current, split, vsplit or tab. page_size accepts 1 to 100.
-sections controls the order of status sections. folded lists sections that
-start collapsed. keys maps status-local keys to named actions, with false
-to remove a default binding. executable selects the Git executable.
-browse_hosts maps host names or patterns to forge presets or fn(ctx) builders.
+Options ~
 
-Menu options last for the session in each worktree. D saves a family's
-options under stdpath('state')/better-git for subsequent sessions.
+    placement         'current' (default), 'split', 'vsplit' or 'tab'.
+    page_size         Commits per Log page, integer 1 through 100 (100).
+    sections          Ordered list of Status section names.
+    folded            List of Status sections that start collapsed.
+    keys              Status-local Normal mappings (`false` deletes default).
+    defaults          Initial option tables keyed by menu family or view
+                      (`'Diff view'`, `'Log view'`). `D`/`gD`/`=d` persists
+                      overrides per repo under `stdpath('state')/better-git`.
+    browse_hosts      Host, `host:port` or Lua pattern mapped to a forge
+                      preset ('github', 'gitlab', 'bitbucket', 'gitea',
+                      'sourcehut', 'azure') or `fn(ctx) -> url` builder.
+    custom_commands   List of declarative command specs with `name` (unique),
+                      `command` (string or argv list), optional `key`,
+                      `context` ('global', 'status', 'log', 'refs',
+                      'revision', 'diff', 'stashes', 'worktrees', 'modules'
+                      or list), `kind` ('read', 'write', 'terminal'), `write`
+                      (bool), `confirm` (bool/template), and `prompts`
+                      (`input` or `menu` items). Tokens expand `{{root}}`,
+                      `{{branch}}`, `{{oid}}`, `{{rev}}`, `{{path}}`,
+                      `{{selector}}`, `{{worktree}}` and `{{Prompt.<key>}}`
+                      directly in argv without shell evaluation.
+    executable        Git executable name or path (default `'git'`).
+
+==============================================================================
+HIGHLIGHT GROUPS                            *better-start-nvim-git-highlights*
+
+`lua/better_git/highlights.lua` defines default highlight links (`default =
+true`) and refreshes them on `ColorScheme` changes:
+
+Headers, refs and sections ~
+    BetterGitHeaderKey -> Label          BetterGitBranch -> Function
+    BetterGitRemote -> Special           BetterGitTag -> Constant
+    BetterGitHash -> Identifier          BetterGitSectionHeading -> Title
+    BetterGitAhead -> DiagnosticOk       BetterGitBehind -> DiagnosticWarn
+    BetterGitStash -> Constant
+
+File badges ~
+    BetterGitFileModified -> DiagnosticWarn
+    BetterGitFileAdded -> DiagnosticOk
+    BetterGitFileDeleted -> DiagnosticError
+    BetterGitFileRenamed -> Special
+    BetterGitFileUntracked -> Comment
+    BetterGitFileConflict -> DiagnosticError
+
+Diffs and inline word-diff ~
+    BetterGitHunkHeader -> Title         BetterGitDiffContext -> Normal
+    BetterGitDiffAdd -> DiffAdd          BetterGitDiffDelete -> DiffDelete
+    BetterGitDiffAddHighlight -> DiffText
+    BetterGitDiffDeleteHighlight -> DiffText
+
+Log graph, metadata and processes ~
+    BetterGitGraph1 -> Function          BetterGitGraph2 -> Type
+    BetterGitGraph3 -> Special           BetterGitGraph4 -> Constant
+    BetterGitGraph5 -> Identifier        BetterGitGraph6 -> Statement
+    BetterGitAuthor -> Identifier        BetterGitDate -> Comment
+    BetterGitProcessRunning -> DiagnosticInfo
+    BetterGitProcessDone -> DiagnosticOk
+    BetterGitProcessFailed -> DiagnosticError
+
+Blame age buckets (<= 7d, <= 30d, <= 365d, older) and labels ~
+    BetterGitBlameAge1 -> DiagnosticWarn
+    BetterGitBlameAge2 -> Identifier
+    BetterGitBlameAge3 -> Special
+    BetterGitBlameAge4 -> Comment
+    BetterGitBlameUncommitted -> DiagnosticInfo
+    BetterGitBlameHeading -> Title
+
+==============================================================================
+VERIFICATION                              *better-start-nvim-git-verification*
+
+Build the native library and run all headless suites from the repository root:
+
+>sh
+    cargo build --release
+    nvim --headless -u NONE -i NONE -l tests/ffi_git.lua
+    nvim --headless -u NONE -i NONE -l tests/better_git.lua
+    nvim --headless -u NONE -i NONE -l tests/better_git_patch.lua
+    nvim --headless -u NONE -i NONE -l tests/better_git_compare.lua
+    nvim --headless -u NONE -i NONE -l tests/better_git_editor.lua
+    nvim --headless -u NONE -i NONE -l tests/better_git_operations.lua
+    nvim --headless -u NONE -i NONE -l tests/better_git_advanced.lua
+    nvim --headless -u NONE -i NONE -l tests/better_git_scale.lua
+    nvim --headless -u NONE -i NONE -l tests/better_git_visuals.lua
+    nvim --headless -u NONE -i NONE -l tests/better_git_menus.lua
+    nvim --headless -u NONE -i NONE -l tests/better_git_lazygit.lua
+    nvim --headless -u NONE -i NONE -l tests/better_git_fugitive.lua
+<
+
+Run the interactive UI test in an attached terminal:
+
+>sh
+    nvim -u NONE -i NONE -c 'luafile tests/better_git_ui.lua'
+<
 
  vim:tw=78:ts=8:noet:ft=help:norl:
-
