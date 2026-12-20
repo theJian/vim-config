@@ -93,6 +93,8 @@ function M.select(raw, index, first, last, reverse)
 			error('Use a file action for mode changes and renames', 0)
 		end
 	end
+	local has_subset = first ~= nil
+	local is_set = type(first) == 'table'
 	local body, changed, old_count, new_count = {}, 0, 0, 0
 	local included = false
 	for i, line in ipairs(hunk.lines) do
@@ -103,7 +105,9 @@ function M.select(raw, index, first, last, reverse)
 			end
 		else
 			assert(mark == '+' or mark == '-' or mark == ' ', 'Unsupported patch')
-			local selected = not first or (i >= first and i <= last)
+			local selected = not has_subset
+				or (is_set and first[i] == true)
+				or (not is_set and i >= first and i <= last)
 			included = true
 			if mark ~= ' ' then
 				if selected then
@@ -129,7 +133,7 @@ function M.select(raw, index, first, last, reverse)
 	-- Reversing only part of an addition (or staging part of a deletion)
 	-- edits an existing file on both sides. Git's whole-file header would
 	-- otherwise request deleting the path outright.
-	if first and old_count > 0 and new_count > 0 then
+	if has_subset and old_count > 0 and new_count > 0 then
 		local oldname, newname
 		for _, line in ipairs(header) do
 			oldname = line:match '^%-%-%- (.+)' or oldname

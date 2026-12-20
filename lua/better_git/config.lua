@@ -22,6 +22,7 @@ local M = {
 	page_size = 100,
 	keys = {},
 	defaults = {},
+	custom_commands = {},
 }
 local function path(root, family)
 	return vim.fn.stdpath 'state' .. '/better-git/' .. vim.fn.sha256(vim.json.encode { root, family }) .. '.json'
@@ -69,6 +70,8 @@ function M.configure(opts)
 			assert(vim.tbl_contains({ 'current', 'tab', 'split', 'vsplit' }, v), 'Unknown placement')
 		elseif k == 'executable' then
 			require('better_git.jobs').executable = v
+		elseif k == 'custom_commands' then
+			require('better_git.custom').validate(v)
 		elseif k ~= 'keys' and k ~= 'sections' and k ~= 'folded' and k ~= 'defaults' then
 			error('Unknown Better Git option: ' .. k)
 		end

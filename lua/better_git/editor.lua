@@ -102,8 +102,13 @@ function M.open(key, path, channel)
 	session.is_commit = is_commit
 	local lines = vim.fn.readfile(path)
 	if todo and session.sequence then
-		lines = session.sequence(lines)
+		local ok, result = pcall(session.sequence, lines)
 		session.sequence = nil
+		if not ok then
+			vim.rpcnotify(channel, 'nvim_set_var', 'better_git_editor_exit', 1)
+			error(result, 0)
+		end
+		lines = result
 		if session.accept_sequence then
 			assert(vim.fn.writefile(lines, path) == 0, 'Cannot write Git rebase todo')
 			vim.rpcnotify(channel, 'nvim_set_var', 'better_git_editor_exit', 0)

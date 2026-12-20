@@ -63,6 +63,48 @@ local function section_label(r, layer)
 	return layer
 end
 
+local function matches_filter(v, e)
+	if not v.path_filter or v.path_filter == '' or revision(e) then
+		return true
+	end
+	return e.path:find(v.path_filter, 1, true) ~= nil or e.old:find(v.path_filter, 1, true) ~= nil
+end
+
+local function build_dir_tree(group)
+	local root = { dirs = {}, dir_map = {}, files = {}, all = {} }
+	for _, e in ipairs(group) do
+		table.insert(root.all, e)
+		local parts = vim.split(e.path, '/', { plain = true })
+		local node = root
+		for i = 1, #parts - 1 do
+			local seg = parts[i]
+			local child = node.dir_map[seg]
+			if not child then
+				local dir_path = node.path and (node.path .. '/' .. seg) or seg
+				child = { name = seg, path = dir_path, dirs = {}, dir_map = {}, files = {}, all = {} }
+				node.dir_map[seg] = child
+				table.insert(node.dirs, child)
+			end
+			table.insert(child.all, e)
+			node = child
+		end
+		table.insert(node.files, e)
+	end
+	local function sort_node(n)
+		table.sort(n.dirs, function(a, b)
+			return a.name < b.name
+		end)
+		table.sort(n.files, function(a, b)
+			return a.path < b.path
+		end)
+		for _, d in ipairs(n.dirs) do
+			sort_node(d)
+		end
+	end
+	sort_node(root)
+	return root
+end
+
 local function render(v)
 	local r = v.repo
 	local rows = {}
@@ -156,98 +198,155 @@ local function render(v)
 			spans = { { 0, 4, 'BetterGitHeaderKey' } },
 		})
 	end
-	local dirty = false
+	if v.path_filter then
+		add('Filter     ' .. jobs.display(v.path_filter), {
+			hl = 'Comment',
+			spans = { { 0, 6, 'BetterGitHeaderKey' } },
+		})
+	end
+	local function add_entry_rows(e, indent, parent_id, short_name)
+		local key = id(e)
+		local name = jobs.display(short_name and vim.fs.basename(e.path) or e.path)
+		local renamed = e.old ~= e.path and not revision(e)
+		local old_disp
+		if renamed then
+			old_disp = jobs.display(e.old)
+			name = old_disp .. ' -> ' .. name
+		end
+		local text
+		local spans = {}
+		if expandable(e) then
+			text = ('%s%s %s  %s'):format(indent, v.open[key] and 'v' or '>', e.code, name)
+			local badge_off = #indent + 2
+			table.insert(spans, { badge_off, badge_off + #e.code, highlights.file_badge(e.code, e.layer) })
+			if renamed then
+				local arrow = badge_off + #e.code + 2 + #old_disp
+				table.insert(spans, { arrow, arrow + 4, 'Comment' })
+			end
+		elseif revision(e) then
+			local short = e.old:sub(1, 10)
+			text = ('    %s  %s'):format(short, name)
+			table.insert(spans, { 4, 4 + #short, 'BetterGitHash' })
+			if e.layer == 'Stashes' then
+				local ss, se = name:find '^stash@{%d+}'
+				if ss then
+					local base = 4 + #short + 2
+					table.insert(spans, { base + ss - 1, base + se, 'BetterGitStash' })
+				end
+			end
+		else
+			text = ('%s  %s  %s'):format(indent, e.code, name)
+			local badge_off = #indent + 2
+			table.insert(spans, { badge_off, badge_off + #e.code, highlights.file_badge(e.code, e.layer) })
+		end
+		add(text, { entry = e, id = key, parent = parent_id, spans = spans })
+		local diff = v.diffs[key]
+		if v.open[key] and diff then
+			local child_indent = indent .. '  '
+			local line_indent = indent .. '    '
+			if #diff.hunks == 0 then
+				add(line_indent .. patch.describe_empty(e, diff.raw), {
+					entry = e,
+					parent = key,
+					hl = 'Comment',
+				})
+			end
+			for h, hunk in ipairs(diff.hunks) do
+				local hid = key .. '\0' .. hunk.title
+				add(child_indent .. (v.fold[hid] and '> ' or 'v ') .. hunk.title, {
+					id = hid,
+					parent = key,
+					entry = e,
+					hunk = h,
+					hl = 'BetterGitHunkHeader',
+				})
+				if not v.fold[hid] then
+					local dlines = {}
+					for n, line in ipairs(hunk.lines) do
+						dlines[n] = jobs.display(line)
+					end
+					local refine = word_diff.refine_hunk(dlines, #line_indent, v.refine ~= false)
+					for n, dline in ipairs(dlines) do
+						local mark = dline:sub(1, 1)
+						add(line_indent .. dline, {
+							id = hid .. '\0' .. n,
+							parent = hid,
+							entry = e,
+							hunk = h,
+							n = n,
+							hl = mark == '+' and 'BetterGitDiffAdd'
+								or mark == '-' and 'BetterGitDiffDelete'
+								or 'BetterGitDiffContext',
+							spans = refine[n],
+						})
+					end
+				end
+			end
+		end
+	end
+	local dirty, raw_dirty = false, false
 	for _, layer in ipairs(v.layer and { v.layer } or config.sections) do
-		local group = entries(r, layer)
-		if #group > 0 then
-			dirty = dirty or (not revision(group[1]))
-			add ''
-			local prefix = v.fold[layer] and '> ' or 'v '
-			local label = section_label(r, layer)
-			local count = ' (' .. #group .. ')'
-			local heading = prefix .. label .. count
-			add(heading, {
-				layer = layer,
-				id = layer,
-				spans = {
-					{ 0, #prefix + #label, 'BetterGitSectionHeading' },
-					{ #prefix + #label, #heading, 'Comment' },
-				},
-			})
-			if not v.fold[layer] then
-				for _, e in ipairs(group) do
-					local key = id(e)
-					local name = jobs.display(e.path)
-					local renamed = e.old ~= e.path and not revision(e)
-					local old_disp
-					if renamed then
-						old_disp = jobs.display(e.old)
-						name = old_disp .. ' -> ' .. name
+		local raw_group = entries(r, layer)
+		if #raw_group > 0 then
+			local is_rev = revision(raw_group[1])
+			raw_dirty = raw_dirty or (not is_rev)
+			local group = raw_group
+			if v.path_filter and not is_rev then
+				group = {}
+				for _, e in ipairs(raw_group) do
+					if matches_filter(v, e) then
+						table.insert(group, e)
 					end
-					local text
-					local spans = {}
-					if expandable(e) then
-						text = ('  %s %s  %s'):format(v.open[key] and 'v' or '>', e.code, name)
-						table.insert(spans, { 4, 4 + #e.code, highlights.file_badge(e.code, e.layer) })
-						if renamed then
-							local arrow = 4 + #e.code + 2 + #old_disp
-							table.insert(spans, { arrow, arrow + 4, 'Comment' })
-						end
-					elseif revision(e) then
-						local short = e.old:sub(1, 10)
-						text = ('    %s  %s'):format(short, name)
-						table.insert(spans, { 4, 4 + #short, 'BetterGitHash' })
-						if e.layer == 'Stashes' then
-							local ss, se = name:find '^stash@{%d+}'
-							if ss then
-								local base = 4 + #short + 2
-								table.insert(spans, { base + ss - 1, base + se, 'BetterGitStash' })
+				end
+			end
+			if #group > 0 then
+				dirty = dirty or (not is_rev)
+				add ''
+				local prefix = v.fold[layer] and '> ' or 'v '
+				local label = section_label(r, layer)
+				local count = (v.path_filter and not is_rev) and (' (' .. #group .. '/' .. #raw_group .. ')')
+					or (' (' .. #group .. ')')
+				local heading = prefix .. label .. count
+				add(heading, {
+					layer = layer,
+					id = layer,
+					spans = {
+						{ 0, #prefix + #label, 'BetterGitSectionHeading' },
+						{ #prefix + #label, #heading, 'Comment' },
+					},
+				})
+				if not v.fold[layer] then
+					if v.tree_mode and not is_rev then
+						local function render_tree(node, depth, parent_id)
+							local indent = string.rep('  ', depth)
+							for _, d in ipairs(node.dirs) do
+								local dkey = layer .. '\0dir\0' .. d.path
+								local folded = v.dir_fold[dkey] == true
+								local marker = folded and '> ' or 'v '
+								local dname = jobs.display(d.name) .. '/'
+								add(indent .. marker .. dname, {
+									id = dkey,
+									parent = parent_id,
+									dir = d.path,
+									dir_layer = layer,
+									dir_key = dkey,
+									dir_entries = d.all,
+									spans = {
+										{ #indent + #marker, #indent + #marker + #dname, 'BetterGitSectionHeading' },
+									},
+								})
+								if not folded then
+									render_tree(d, depth + 1, dkey)
+								end
+							end
+							for _, e in ipairs(node.files) do
+								add_entry_rows(e, indent, parent_id, true)
 							end
 						end
+						render_tree(build_dir_tree(group), 1, layer)
 					else
-						text = ('    %s  %s'):format(e.code, name)
-						table.insert(spans, { 4, 4 + #e.code, highlights.file_badge(e.code, e.layer) })
-					end
-					add(text, { entry = e, id = key, parent = layer, spans = spans })
-					local diff = v.diffs[key]
-					if v.open[key] and diff then
-						if #diff.hunks == 0 then
-							add('      ' .. patch.describe_empty(e, diff.raw), {
-								entry = e,
-								parent = key,
-								hl = 'Comment',
-							})
-						end
-						for h, hunk in ipairs(diff.hunks) do
-							local hid = key .. '\0' .. hunk.title
-							add('    ' .. (v.fold[hid] and '> ' or 'v ') .. hunk.title, {
-								id = hid,
-								parent = key,
-								entry = e,
-								hunk = h,
-								hl = 'BetterGitHunkHeader',
-							})
-							if not v.fold[hid] then
-								local dlines = {}
-								for n, line in ipairs(hunk.lines) do
-									dlines[n] = jobs.display(line)
-								end
-								local refine = word_diff.refine_hunk(dlines, 6, v.refine ~= false)
-								for n, dline in ipairs(dlines) do
-									local mark = dline:sub(1, 1)
-									add('      ' .. dline, {
-										id = hid .. '\0' .. n,
-										parent = hid,
-										entry = e,
-										hunk = h,
-										n = n,
-										hl = mark == '+' and 'BetterGitDiffAdd'
-											or mark == '-' and 'BetterGitDiffDelete'
-											or 'BetterGitDiffContext',
-										spans = refine[n],
-									})
-								end
-							end
+						for _, e in ipairs(group) do
+							add_entry_rows(e, '  ', layer, false)
 						end
 					end
 				end
@@ -255,10 +354,15 @@ local function render(v)
 		end
 	end
 	if not dirty then
-		add(
-			v.layer and ('No ' .. v.layer:lower() .. ' changes') or r.bare and 'Bare repository' or 'Working tree clean',
-			{ hl = 'Comment' }
-		)
+		local empty_msg
+		if v.path_filter and raw_dirty then
+			empty_msg = 'No paths matching ' .. jobs.display(v.path_filter)
+		else
+			empty_msg = v.layer and ('No ' .. v.layer:lower() .. ' changes')
+				or r.bare and 'Bare repository'
+				or 'Working tree clean'
+		end
+		add(empty_msg, { hl = 'Comment' })
 	end
 	add ''
 	add('<Tab> expand   s stage   u unstage   c commit   ? actions   q back', { hl = 'Comment' })
@@ -413,7 +517,9 @@ local function toggle(v, row)
 	if not row then
 		return
 	end
-	if row.layer then
+	if row.dir_key then
+		v.dir_fold[row.dir_key] = not v.dir_fold[row.dir_key]
+	elseif row.layer then
 		v.fold[row.layer] = not v.fold[row.layer]
 		if not v.fold[row.layer] then
 			for _, e in ipairs(entries(v.repo, row.layer)) do
@@ -495,7 +601,7 @@ end
 local function mutate(v, action, first, last, visual)
 	assert(not v.error, 'Refresh stale status before editing')
 	local row = v.rows[first]
-	if not row or not (row.entry or row.layer) then
+	if not row or not (row.entry or row.layer or row.dir_entries) then
 		return
 	end
 	local repo = v.repo
@@ -526,7 +632,7 @@ local function mutate(v, action, first, last, visual)
 			end
 		end)
 	end
-	local layer = row.layer or row.entry.layer
+	local layer = row.layer or row.dir_layer or row.entry.layer
 	local stage = action == 'stage'
 	assert(
 		(stage and vim.tbl_contains({ 'Unstaged', 'Untracked', 'Conflicts' }, layer))
@@ -598,15 +704,35 @@ local function mutate(v, action, first, last, visual)
 	local files = {}
 	if row.layer then
 		assert(first == last, 'Select sibling files within one section')
-		files = entries(repo, layer)
+		for _, e in ipairs(entries(repo, layer)) do
+			if matches_filter(v, e) then
+				table.insert(files, e)
+			end
+		end
 	else
+		local seen_entries = {}
 		for i = first, last do
 			local target = v.rows[i]
-			assert(
-				target and target.entry and target.entry.layer == layer and not target.hunk,
-				'Select whole sibling files'
-			)
-			table.insert(files, target.entry)
+			if target and target.dir_entries then
+				assert(target.dir_layer == layer, 'Select whole sibling files')
+				for _, e in ipairs(target.dir_entries) do
+					local k = id(e)
+					if not seen_entries[k] then
+						seen_entries[k] = true
+						table.insert(files, e)
+					end
+				end
+			else
+				assert(
+					target and target.entry and target.entry.layer == layer and not target.hunk,
+					'Select whole sibling files'
+				)
+				local k = id(target.entry)
+				if not seen_entries[k] then
+					seen_entries[k] = true
+					table.insert(files, target.entry)
+				end
+			end
 		end
 	end
 	local paths = {}
@@ -774,6 +900,7 @@ function M.open(repo, placement, layer)
 	end
 	v.open, v.diffs, v.generation, v.refine = {}, {}, 0, true
 	v.context, v.ignore_whitespace = 3, false
+	v.tree_mode, v.dir_fold, v.path_filter = false, {}, nil
 	local function reload_diffs()
 		v.diffs = {}
 		v.generation = v.generation + 1
@@ -849,7 +976,7 @@ function M.open(repo, placement, layer)
 			for _, e in ipairs(v.repo.entries) do
 				local eligible = stage and (e.layer == 'Unstaged' or e.layer == 'Untracked')
 					or not stage and e.layer == 'Staged'
-				if eligible then
+				if eligible and matches_filter(v, e) then
 					for _, path in ipairs(patch.paths(e)) do
 						if not seen[path] then
 							table.insert(paths, path)
@@ -885,6 +1012,14 @@ function M.open(repo, placement, layer)
 		for _, layer in ipairs(v.layer and { v.layer } or config.sections) do
 			if not layer_filter or layer_filter(layer) then
 				v.fold[layer] = level == 1
+			end
+		end
+		if v.tree_mode and level >= 2 and not file then
+			for dkey in pairs(v.dir_fold) do
+				local dlayer = dkey:match '^(.-)%zdir%z'
+				if not layer_filter or (dlayer and layer_filter(dlayer)) then
+					v.dir_fold[dkey] = false
+				end
 			end
 		end
 		for _, e in ipairs(v.repo.entries) do
@@ -1010,7 +1145,7 @@ function M.open(repo, placement, layer)
 		api.nvim_set_current_win(m.winid)
 		api.nvim_win_set_cursor(m.winid, { m.line, math.max(0, math.min(#row.text, m.column - 1)) })
 		local marker = row.text:find '[>v]'
-		if marker == m.column and (row.layer or row.entry) and not row.n then
+		if marker == m.column and (row.layer or row.entry or row.dir_key) and not row.n then
 			toggle(v, row)
 		end
 	end)
@@ -1068,6 +1203,17 @@ function M.open(repo, placement, layer)
 	end
 	local commands = require 'better_git.commands'
 	commands.bind(v)
+	bind('F', function()
+		local value = jobs.input('Filter paths (empty clears): ', v.path_filter or '')
+		if value ~= nil then
+			v.path_filter = value ~= '' and value or nil
+			render(v)
+		end
+	end)
+	bind('`', function()
+		v.tree_mode = not v.tree_mode
+		render(v)
+	end)
 	for key, name in pairs(config.keys) do
 		if name == false then
 			pcall(vim.keymap.del, 'n', key, { buffer = v.buf })

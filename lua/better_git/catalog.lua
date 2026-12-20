@@ -129,6 +129,7 @@ return {
 		{ 'h', 'cherry-harvest', 'special' },
 		{ 'A', 'cherry-pick', 'editor', 'cherry-pick $range' },
 		{ 'a', 'cherry-apply', 'write', 'cherry-pick --no-commit $range' },
+		{ 'x', 'cherry-clipboard-clear', 'special' },
 		{ 'c', 'cherry-pick-continue', 'editor', 'cherry-pick --continue' },
 		{ 'k', 'cherry-pick-skip', 'rewrite', 'cherry-pick --skip' },
 		{ 'K', 'cherry-pick-abort', 'confirm', 'cherry-pick --abort' },
@@ -161,6 +162,8 @@ return {
 		{ 'k', 'reset-keep', 'confirm', 'reset --keep $revision' },
 		{ 'i', 'reset-index', 'confirm', 'restore --staged --source $revision -- .' },
 		{ 'F', 'restore-file', 'confirm', 'restore --source $revision --worktree -- $path' },
+		{ 'u', 'undo', 'special' },
+		{ 'U', 'redo', 'special' },
 	},
 	{
 		'z',

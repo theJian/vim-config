@@ -3,6 +3,7 @@ local highlights = require 'better_git.highlights'
 local jobs = require 'better_git.jobs'
 local native = require 'ffi.git_read'
 local patch = require 'better_git.patch'
+local patch_builder = require 'better_git.patch_builder'
 local view = require 'better_git.view'
 local word_diff = require 'better_git.word_diff'
 local M = {}
@@ -155,37 +156,49 @@ local function diffstat(repo, revisions)
 end
 
 function M.open(repo, rev, placement)
-	local meta = vim.split(M.read(repo, 'commit', rev), '\0', { plain = true })
-	local oid, parents = meta[1], vim.split(meta[5], ' ', { plain = true, trimempty = true })
-	local parent = parents[1]
-	local extra_raw = jobs.git(
-		repo,
-		{ 'log', '-1', '--format=%cn%x00%ce%x00%ct%x00%D%x00%G?%x00%GS%x00%N', '--end-of-options', oid },
-		{ allow_failure = true }
-	).stdout
-	extra_raw = extra_raw:gsub('\n$', '')
-	local extra = vim.split(extra_raw, '\0', { plain = true })
-	local c_name, c_email, c_time, refs_deco, sig_code, sig_signer, notes_raw =
-		extra[1] or '',
-		extra[2] or '',
-		extra[3] or '',
-		extra[4] or '',
-		extra[5] or '',
-		extra[6] or '',
-		extra[7] or ''
-	notes_raw = notes_raw:gsub('\n+$', '')
-	local remotes = {}
-	if refs_deco:find('/', 1, true) then
-		for _, remote in ipairs(jobs.lines(jobs.git(repo, { 'remote' }, { allow_failure = true }).stdout)) do
-			remotes[remote] = true
+	local commit = {}
+	local v
+	local function load_commit(target_rev)
+		local meta = vim.split(M.read(repo, 'commit', target_rev), '\0', { plain = true })
+		local oid = meta[1]
+		local parents = vim.split(meta[5], ' ', { plain = true, trimempty = true })
+		local extra_raw = jobs.git(
+			repo,
+			{ 'log', '-1', '--format=%cn%x00%ce%x00%ct%x00%D%x00%G?%x00%GS%x00%N', '--end-of-options', oid },
+			{ allow_failure = true }
+		).stdout
+		extra_raw = extra_raw:gsub('\n$', '')
+		local extra = vim.split(extra_raw, '\0', { plain = true })
+		local refs_deco = extra[4] or ''
+		local remotes = {}
+		if refs_deco:find('/', 1, true) then
+			for _, remote in ipairs(jobs.lines(jobs.git(repo, { 'remote' }, { allow_failure = true }).stdout)) do
+				remotes[remote] = true
+			end
+		end
+		commit.meta = meta
+		commit.oid = oid
+		commit.parents = parents
+		commit.parent = parents[1]
+		commit.c_name = extra[1] or ''
+		commit.c_email = extra[2] or ''
+		commit.c_time = extra[3] or ''
+		commit.refs_deco = refs_deco
+		commit.sig_code = extra[5] or ''
+		commit.sig_signer = extra[6] or ''
+		commit.notes_raw = (extra[7] or ''):gsub('\n+$', '')
+		commit.remotes = remotes
+		if v then
+			v.rev = oid
 		end
 	end
-	local v = view.open(repo, 'Revision', placement)
-	v.rev = oid
+	load_commit(rev)
+	v = view.open(repo, 'Revision', placement)
+	v.rev = commit.oid
 	local files, stats, total_add, total_del = {}, {}, 0, 0
 	local files_folded, hunk_folded, depth_level = false, {}, 2
 	local function revisions()
-		return parent and { parent, oid } or { oid }
+		return commit.parent and { commit.parent, commit.oid } or { commit.oid }
 	end
 	local function raw(file)
 		local args = {
@@ -230,11 +243,12 @@ function M.open(repo, rev, placement)
 			end
 			table.insert(rows, { text = text, spans = row_spans })
 		end
+		local oid, meta, parents = commit.oid, commit.meta, commit.parents
 		add_kv('Commit', oid, { { 0, #oid, 'BetterGitHash' } })
-		if refs_deco ~= '' then
-			local refs_disp = jobs.display(refs_deco)
+		if commit.refs_deco ~= '' then
+			local refs_disp = jobs.display(commit.refs_deco)
 			local deco_spans = {}
-			highlights.add_decoration_spans(deco_spans, refs_disp, 0, remotes)
+			highlights.add_decoration_spans(deco_spans, refs_disp, 0, commit.remotes)
 			add_kv('Refs', refs_disp, deco_spans)
 		end
 		local author_name = jobs.display(meta[2])
@@ -242,12 +256,15 @@ function M.open(repo, rev, placement)
 		add_kv('Author', author_val, { { 0, #author_name, 'BetterGitAuthor' } })
 		local author_date = os.date('%Y-%m-%d %H:%M', tonumber(meta[4]))
 		add_kv('AuthorDate', author_date, { { 0, #author_date, 'BetterGitDate' } })
-		if c_name ~= '' and (c_name ~= meta[2] or c_email ~= meta[3] or c_time ~= meta[4]) then
-			local cname_disp = jobs.display(c_name)
-			add_kv('Committer', cname_disp .. ' <' .. jobs.display(c_email) .. '>', {
+		if
+			commit.c_name ~= ''
+			and (commit.c_name ~= meta[2] or commit.c_email ~= meta[3] or commit.c_time ~= meta[4])
+		then
+			local cname_disp = jobs.display(commit.c_name)
+			add_kv('Committer', cname_disp .. ' <' .. jobs.display(commit.c_email) .. '>', {
 				{ 0, #cname_disp, 'BetterGitAuthor' },
 			})
-			local committer_date = os.date('%Y-%m-%d %H:%M', tonumber(c_time))
+			local committer_date = os.date('%Y-%m-%d %H:%M', tonumber(commit.c_time))
 			add_kv('CommitDate', committer_date, { { 0, #committer_date, 'BetterGitDate' } })
 		end
 		if #parents > 0 then
@@ -261,19 +278,20 @@ function M.open(repo, rev, placement)
 		else
 			add_kv('Parent', '(root commit)', { { 0, 13, 'Comment' } })
 		end
-		if sig_code ~= '' and sig_code ~= 'N' then
-			local info = sig_labels[sig_code] or { sig_code, 'Comment' }
-			local sig_val = info[1] .. (sig_signer ~= '' and (' (' .. jobs.display(sig_signer) .. ')') or '')
+		if commit.sig_code ~= '' and commit.sig_code ~= 'N' then
+			local info = sig_labels[commit.sig_code] or { commit.sig_code, 'Comment' }
+			local sig_val = info[1]
+				.. (commit.sig_signer ~= '' and (' (' .. jobs.display(commit.sig_signer) .. ')') or '')
 			add_kv('Signature', sig_val, { { 0, #sig_val, info[2] } })
 		end
 		table.insert(rows, { text = '' })
 		for _, line in ipairs(jobs.lines(meta[6])) do
 			table.insert(rows, { text = jobs.display(line) })
 		end
-		if notes_raw ~= '' then
+		if commit.notes_raw ~= '' then
 			table.insert(rows, { text = '' })
 			table.insert(rows, { text = 'Notes', spans = { { 0, 5, 'BetterGitSectionHeading' } } })
-			for _, line in ipairs(jobs.lines(notes_raw)) do
+			for _, line in ipairs(jobs.lines(commit.notes_raw)) do
 				table.insert(rows, { text = '  ' .. jobs.display(line) })
 			end
 		end
@@ -320,6 +338,9 @@ function M.open(repo, rev, placement)
 					spans = f_spans,
 					virt_text = virt,
 					virt_text_pos = virt and 'right_align' or nil,
+					extra_virt_text = patch_builder.has_file(repo, commit.oid, file.path)
+							and { { ' [PATCH]', 'BetterGitTag' } }
+						or nil,
 				})
 				if file.open then
 					if #file.hunks == 0 then
@@ -337,6 +358,9 @@ function M.open(repo, rev, placement)
 							h = i,
 							id = hk,
 							hl = 'BetterGitHunkHeader',
+							extra_virt_text = patch_builder.has_hunk(repo, commit.oid, file.path, i)
+									and { { ' [PATCH]', 'BetterGitTag' } }
+								or nil,
 						})
 						if not hf then
 							local dlines = {}
@@ -356,6 +380,9 @@ function M.open(repo, rev, placement)
 										or mark == '-' and 'BetterGitDiffDelete'
 										or 'BetterGitDiffContext',
 									spans = refine[j],
+									extra_virt_text = patch_builder.has_line(repo, commit.oid, file.path, i, j)
+											and { { ' [PATCH]', 'BetterGitTag' } }
+										or nil,
 								})
 							end
 						end
@@ -485,7 +512,7 @@ function M.open(repo, rev, placement)
 				end
 			end
 		end
-		return old and r.file.old or r.file.path, line, old and parent or oid, r.file.path
+		return old and r.file.old or r.file.path, line, old and commit.parent or commit.oid, r.file.path
 	end
 	local function visit(place, worktree)
 		local path, line, revision, new_path = v.location()
@@ -510,18 +537,71 @@ function M.open(repo, rev, placement)
 		end)
 	end
 	view.bind(v, 'p', function()
-		if #parents == 0 then
+		if #commit.parents == 0 then
 			return
 		end
-		local picked = jobs.choose('Compare with parent', parents)
+		local picked = jobs.choose('Compare with parent', commit.parents)
 		if picked then
-			parent = picked
+			commit.parent = picked
 			refresh()
 		end
 	end)
 	view.bind(v, 'yy', function()
-		view.copy_revision(repo, oid)
+		view.copy_revision(repo, commit.oid)
 	end)
+	for _, mode in ipairs { 'n', 'x' } do
+		view.bind(v, 'm', function()
+			if mode == 'x' then
+				local a, b = vim.fn.line 'v', vim.fn.line '.'
+				if a > b then
+					a, b = b, a
+				end
+				local row, tail = v.rows[a], v.rows[b]
+				assert(
+					row and tail and row.file == tail.file and row.h == tail.h and row.n and tail.n,
+					'Select lines inside one hunk'
+				)
+				vim.cmd.normal { vim.keycode '<Esc>', bang = true }
+				ensure_loaded(row.file)
+				patch_builder.toggle_lines(repo, commit.oid, row.file, row.h, row.n, tail.n)
+				return
+			end
+			local row = view.row(v)
+			if not row or not row.file then
+				return
+			end
+			ensure_loaded(row.file)
+			if row.h then
+				patch_builder.toggle_hunk(repo, commit.oid, row.file, row.h)
+			else
+				patch_builder.toggle_file(repo, commit.oid, row.file)
+			end
+		end, mode)
+		view.bind(v, '<C-p>', function()
+			if mode == 'x' then
+				vim.cmd.normal { vim.keycode '<Esc>', bang = true }
+			end
+			patch_builder.menu(repo, commit.oid, function(new_rev)
+				load_commit(new_rev)
+				refresh()
+			end)
+		end, mode)
+	end
+	local patch_au = api.nvim_create_autocmd('User', {
+		pattern = 'BetterGitPatchChanged',
+		callback = function(ev)
+			if (not ev.data or ev.data.common == repo.common) and api.nvim_buf_is_valid(v.buf) then
+				draw()
+			end
+		end,
+	})
+	api.nvim_create_autocmd('BufWipeout', {
+		buffer = v.buf,
+		once = true,
+		callback = function()
+			api.nvim_del_autocmd(patch_au)
+		end,
+	})
 	refresh()
 	return v
 end

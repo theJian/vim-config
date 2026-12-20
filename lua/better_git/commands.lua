@@ -890,6 +890,12 @@ local function special(v, name)
 		vim.notify(oid and 'Saved snapshot ' .. oid:sub(1, 10) or 'No new tracked state to snapshot')
 	elseif name == 'wip-toggle' then
 		return require('better_git.wip').toggle(repo)
+	elseif name == 'undo' then
+		return require('better_git.undo').undo(repo)
+	elseif name == 'redo' then
+		return require('better_git.undo').redo(repo)
+	elseif name == 'cherry-clipboard-clear' then
+		return require('better_git.cherry').clear(repo)
 	elseif name == 'push-with-lease' then
 		local remote = operand(v, 'remote', {})
 		if not remote then
@@ -1191,8 +1197,10 @@ function M.names()
 	for _, name in ipairs(require('better_git.compose').names) do
 		all[name] = true
 	end
-	for _, mod in ipairs { 'diff', 'inspect' } do
-		for _, name in ipairs(require('better_git.' .. mod).names or {}) do
+	for _, mod in ipairs { 'diff', 'inspect', 'custom' } do
+		local mod_tbl = require('better_git.' .. mod)
+		local list = type(mod_tbl.names) == 'function' and mod_tbl.names() or mod_tbl.names or {}
+		for _, name in ipairs(list) do
 			all[name] = true
 		end
 	end
@@ -1201,7 +1209,7 @@ function M.names()
 	return result
 end
 
-function M.run(v, name)
+local function run_action(v, name)
 	if v.editor and vim.list_contains(require('better_git.compose').names, name) then
 		return v.editor(name)
 	end
@@ -1328,6 +1336,12 @@ function M.run(v, name)
 	for title, bindings in pairs(names.bindings) do
 		if bindings[name] and (v.title == title or v.status and title == 'Status') then
 			return assert(v.normal[bindings[name]], 'Unavailable in this view')()
+		end
+	end
+	if not M.actions[name] then
+		local custom_spec = require('better_git.custom').get(name)
+		if custom_spec then
+			return require('better_git.custom').run(v, custom_spec)
 		end
 	end
 	local entry = assert(M.actions[name], 'Unknown Better Git action: ' .. name)
@@ -1465,6 +1479,15 @@ function M.run(v, name)
 	if res.stdout ~= '' then
 		vim.notify(jobs.redact(vim.trim(res.stdout)):sub(1, 1000), vim.log.levels.INFO)
 	end
+end
+
+function M.run(v, name)
+	if v and v.sync_change then
+		return v.sync_change(function()
+			return run_action(v, name)
+		end)
+	end
+	return run_action(v, name)
 end
 
 -- During a stopped operation the familiar prefix keys act on that sequence.
@@ -1974,5 +1997,14 @@ function M.bind(v)
 	views.bind(v, '$', function()
 		inspect.process(v.repo)
 	end)
+	if v.title ~= 'Processes' then
+		views.bind(v, 'gu', function()
+			M.run(v, 'undo')
+		end)
+		views.bind(v, 'gU', function()
+			M.run(v, 'redo')
+		end)
+		require('better_git.custom').bind(v)
+	end
 end
 return M

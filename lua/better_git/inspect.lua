@@ -1,6 +1,8 @@
 local api = vim.api
+local cherry = require 'better_git.cherry'
 local highlights = require 'better_git.highlights'
 local jobs = require 'better_git.jobs'
+local rewrite = require 'better_git.rewrite'
 local view = require 'better_git.view'
 local word_diff = require 'better_git.word_diff'
 local M = {}
@@ -130,6 +132,24 @@ local function is_patch_meta(line)
 		or vim.startswith(line, '\\ ')
 end
 
+local function subscribe(v, repo, pattern, callback)
+	local listener = api.nvim_create_autocmd('User', {
+		pattern = pattern,
+		callback = function(ev)
+			if (not ev.data or ev.data.common == repo.common) and api.nvim_buf_is_valid(v.buf) then
+				callback()
+			end
+		end,
+	})
+	api.nvim_create_autocmd('BufWipeout', {
+		buffer = v.buf,
+		once = true,
+		callback = function()
+			api.nvim_del_autocmd(listener)
+		end,
+	})
+end
+
 function M.log(repo, argv)
 	local v = view.open(repo, 'Log')
 	local rows, offset, generation = {}, 0, 0
@@ -167,6 +187,10 @@ function M.log(repo, argv)
 			i = i + 1
 		end
 	end
+	if #flags == 0 and not has_sep and #paths == 0 then
+		local h = jobs.git(repo, { 'rev-parse', '--verify', 'HEAD' }, { allow_failure = true })
+		tip = h.code == 0 and vim.trim(h.stdout) or ''
+	end
 	local remotes = {}
 	for _, remote in ipairs(jobs.lines(jobs.git(repo, { 'remote' }, { allow_failure = true }).stdout)) do
 		remotes[remote] = true
@@ -202,11 +226,48 @@ function M.log(repo, argv)
 		end
 		return nil
 	end
+	local function update_filter_winbar()
+		local parts = {}
+		for _, fl in ipairs(flags) do
+			if
+				fl == '--graph'
+				or fl == '--all'
+				or fl == '--first-parent'
+				or vim.startswith(fl, '--grep=')
+				or vim.startswith(fl, '--author=')
+				or vim.startswith(fl, '-S')
+				or vim.startswith(fl, '-G')
+			then
+				table.insert(parts, jobs.display(fl))
+			end
+		end
+		if #paths > 0 then
+			table.insert(parts, '-- ' .. jobs.display(table.concat(paths, ' ')))
+		end
+		if #parts > 0 then
+			local bar = ('Log   ' .. table.concat(parts, '  ')):gsub('%%', '%%%%')
+			v.filter_summary = table.concat(parts, '  ')
+			v.has_filter_winbar = true
+			for _, w in ipairs(vim.fn.win_findbuf(v.buf)) do
+				view.set_winbar(v.buf, w, bar)
+			end
+		else
+			v.filter_summary = nil
+			if v.has_filter_winbar then
+				v.has_filter_winbar = nil
+				vim.b[v.buf].better_statusline_skip_winbar = nil
+				for _, w in ipairs(vim.fn.win_findbuf(v.buf)) do
+					vim.wo[w].winbar = ''
+				end
+			end
+		end
+	end
 	local function redraw(has_more)
 		local now = os.time()
 		local visible = {}
 		for i, r in ipairs(rows) do
 			local virt = build_margin(r, now)
+			local marked = r.oid and cherry.is_marked(repo, r.oid)
 			visible[i] = {
 				text = r.text,
 				spans = r.spans,
@@ -215,6 +276,7 @@ function M.log(repo, argv)
 				oid = r.oid,
 				virt_text = virt,
 				virt_text_pos = virt and 'right_align' or nil,
+				extra_virt_text = marked and { { ' [PICK]', 'BetterGitAhead' } } or nil,
 			}
 		end
 		if has_more then
@@ -225,6 +287,7 @@ function M.log(repo, argv)
 		end
 		v.margin_options = { margin = margin, style = style, details = details }
 		view.render(v, visible)
+		update_filter_winbar()
 	end
 	local function page()
 		local next_rows = {}
@@ -430,6 +493,101 @@ function M.log(repo, argv)
 			view.copy_revision(repo, r.oid)
 		end
 	end)
+	local function reload_log(keep_depth)
+		local target_pages = keep_depth and math.max(1, math.ceil(offset / limit)) or 1
+		generation = generation + 1
+		local request = generation
+		loading = true
+		if #flags == 0 and not has_sep and #paths == 0 then
+			local h = jobs.git(repo, { 'rev-parse', '--verify', 'HEAD' }, { allow_failure = true })
+			if generation ~= request then
+				return
+			end
+			tip = h.code == 0 and vim.trim(h.stdout) or ''
+		end
+		offset, rows, loading = 0, {}, false
+		for p = 1, target_pages do
+			if not more() or generation ~= request then
+				return
+			end
+			local last_row = v.rows[#v.rows]
+			if p < target_pages and not (last_row and last_row.more) then
+				break
+			end
+		end
+	end
+	local suppress_change = 0
+	local pending_change = false
+	local function with_log_reload(fn)
+		suppress_change = suppress_change + 1
+		if suppress_change == 1 then
+			pending_change = false
+		end
+		local ok, result = pcall(fn)
+		suppress_change = suppress_change - 1
+		local should_reload = pending_change
+		if suppress_change == 0 then
+			pending_change = false
+		end
+		if should_reload and suppress_change == 0 and api.nvim_buf_is_valid(v.buf) then
+			reload_log(true)
+		end
+		if not ok then
+			error(result, 0)
+		end
+		return result
+	end
+	v.sync_change = with_log_reload
+	local function toggle_flag(flag)
+		for idx, existing in ipairs(flags) do
+			if existing == flag then
+				table.remove(flags, idx)
+				return
+			end
+		end
+		table.insert(flags, flag)
+	end
+	local function get_filter_flag(flag)
+		local eq = flag:sub(1, 2) == '--' and (flag .. '=') or flag
+		for idx, existing in ipairs(flags) do
+			if vim.startswith(existing, eq) then
+				return existing:sub(#eq + 1)
+			elseif existing == flag and flags[idx + 1] then
+				return flags[idx + 1]
+			end
+		end
+		return ''
+	end
+	local function strip_flag(flag)
+		local eq = flag:sub(1, 2) == '--' and (flag .. '=') or flag
+		local cleaned, i = {}, 1
+		while i <= #flags do
+			local f = flags[i]
+			if vim.startswith(f, eq) then
+				i = i + 1
+			elseif f == flag then
+				i = i + 2
+			else
+				table.insert(cleaned, f)
+				i = i + 1
+			end
+		end
+		flags = cleaned
+	end
+	local function set_filter_flag(flag, value)
+		strip_flag(flag)
+		if value and value ~= '' then
+			assert(not value:find('\0', 1, true), 'Invalid filter pattern')
+			local sep = flag:sub(1, 2) == '--' and '=' or ''
+			table.insert(flags, flag .. sep .. value)
+		end
+	end
+	local function clear_all_filters()
+		for _, fl in ipairs { '--grep', '--author', '-S', '-G' } do
+			strip_flag(fl)
+		end
+		paths, has_sep = {}, false
+	end
 	v.log = function(name)
 		local has_more = v.rows[#v.rows] and v.rows[#v.rows].more
 		if name == 'log-bury-buffer' or name == 'log-select-quit' then
@@ -514,18 +672,7 @@ function M.log(repo, argv)
 		elseif name == 'log-toggle-commit-limit' then
 			limit = limit == 100 and 25 or 100
 		end
-		generation = generation + 1
-		local request = generation
-		loading = true
-		if #flags == 0 and not has_sep and #paths == 0 then
-			local head = jobs.git(repo, { 'rev-parse', '--verify', 'HEAD' }, { allow_failure = true })
-			if generation ~= request then
-				return
-			end
-			tip = head.code == 0 and vim.trim(head.stdout) or ''
-		end
-		offset, rows, loading = 0, {}, false
-		more()
+		reload_log(false)
 	end
 	view.bind(v, 'gr', function()
 		v.log 'log-refresh'
@@ -533,26 +680,120 @@ function M.log(repo, argv)
 	view.bind(v, 'm', function()
 		v.log 'toggle-margin'
 	end)
+	local function bind_rewrite(key, fn)
+		view.bind(v, key, function()
+			local r = assert(view.row(v), 'Select a commit')
+			assert(r.oid, 'Select a commit')
+			with_log_reload(function()
+				fn(r.oid)
+			end)
+		end)
+	end
+	bind_rewrite('<C-k>', function(oid)
+		rewrite.move(repo, oid, 'up')
+	end)
+	bind_rewrite('<C-j>', function(oid)
+		rewrite.move(repo, oid, 'down')
+	end)
+	bind_rewrite('s', function(oid)
+		rewrite.squash_down(repo, oid)
+	end)
+	bind_rewrite('f', function(oid)
+		rewrite.fixup_down(repo, oid)
+	end)
+	bind_rewrite('x', function(oid)
+		rewrite.run(repo, oid, 'drop', true)
+	end)
+	view.bind(v, 'C', function()
+		local r = view.row(v)
+		if r and r.oid then
+			cherry.toggle(repo, r.oid)
+		end
+	end)
+	view.bind(v, 'C', function()
+		local a, b = vim.fn.line 'v', vim.fn.line '.'
+		if a > b then
+			a, b = b, a
+		end
+		local oids = {}
+		for idx = a, b do
+			local r = v.rows[idx]
+			if r and r.oid then
+				table.insert(oids, r.oid)
+			end
+		end
+		vim.cmd.normal { vim.keycode '<Esc>', bang = true }
+		assert(#oids > 0, 'Select commit rows')
+		cherry.toggle(repo, oids)
+	end, 'x')
+	view.bind(v, 'V', function()
+		with_log_reload(function()
+			cherry.paste(repo)
+		end)
+	end)
+	view.bind(v, 'F', function()
+		local choice = jobs.choose('Filter log', {
+			'Grep message (--grep)',
+			'Filter author (--author)',
+			'Pickaxe string (-S)',
+			'Diff regex (-G)',
+			'Filter paths (--)',
+			'Clear all filters',
+		})
+		if not choice then
+			return
+		end
+		if choice == 'Clear all filters' then
+			clear_all_filters()
+		elseif choice == 'Filter paths (--)' then
+			local raw = jobs.input('Filter paths (empty clears): ', #paths > 0 and jobs.join_args(paths) or '')
+			if raw == nil then
+				return
+			end
+			local parts, err = jobs.split_args(raw)
+			assert(parts, err)
+			for _, p in ipairs(parts) do
+				assert(not p:find('\0', 1, true), 'Invalid Git pathspec')
+			end
+			paths = parts
+			has_sep = #paths > 0
+		else
+			local flag_map = {
+				['Grep message (--grep)'] = '--grep',
+				['Filter author (--author)'] = '--author',
+				['Pickaxe string (-S)'] = '-S',
+				['Diff regex (-G)'] = '-G',
+			}
+			local fl = flag_map[choice]
+			local val = jobs.input(choice .. ' (empty clears): ', get_filter_flag(fl))
+			if val == nil then
+				return
+			end
+			set_filter_flag(fl, val)
+		end
+		reload_log(false)
+	end)
+	for key, fl in pairs { g = '--graph', a = '--all', P = '--first-parent' } do
+		view.bind(v, key, function()
+			toggle_flag(fl)
+			reload_log(false)
+		end)
+	end
+	subscribe(v, repo, 'BetterGitChanged', function()
+		if suppress_change > 0 then
+			pending_change = true
+			return
+		end
+		jobs.start(function()
+			reload_log(true)
+		end)
+	end)
+	subscribe(v, repo, 'BetterGitClipboard', function()
+		local has_more = v.rows[#v.rows] and v.rows[#v.rows].more
+		redraw(has_more)
+	end)
 	more()
 	return v
-end
-
-local function subscribe(v, repo, pattern, callback)
-	local listener = api.nvim_create_autocmd('User', {
-		pattern = pattern,
-		callback = function(ev)
-			if (not ev.data or ev.data.common == repo.common) and api.nvim_buf_is_valid(v.buf) then
-				callback()
-			end
-		end,
-	})
-	api.nvim_create_autocmd('BufWipeout', {
-		buffer = v.buf,
-		once = true,
-		callback = function()
-			api.nvim_del_autocmd(listener)
-		end,
-	})
 end
 
 function M.worktrees(repo)

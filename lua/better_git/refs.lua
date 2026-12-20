@@ -1,4 +1,5 @@
 local api = vim.api
+local cherry = require 'better_git.cherry'
 local highlights = require 'better_git.highlights'
 local jobs = require 'better_git.jobs'
 local view = require 'better_git.view'
@@ -103,12 +104,15 @@ function M.open(origin, base, counts)
 						if item.subject ~= '' then
 							text = text .. '  ' .. jobs.display(item.subject)
 						end
+						local marked = cherry.is_marked(v.repo, item.oid)
 						table.insert(rows, {
 							text = text,
 							spans = spans,
 							ref = item.ref,
+							oid = item.oid,
 							id = item.ref,
 							parent = sec.name,
+							virt_text = marked and { { ' [PICK]', 'BetterGitAhead' } } or nil,
 						})
 					end
 				end
@@ -128,6 +132,8 @@ function M.open(origin, base, counts)
 			'%(worktreepath)',
 			'%(HEAD)',
 			'%(subject)',
+			'%(objectname)',
+			'%(*objectname)',
 		}, '%00')
 		local base_id
 		if scope ~= 'Hidden' then
@@ -168,7 +174,10 @@ function M.open(origin, base, counts)
 			local checkout = fields[5] or ''
 			local head = fields[6] or ''
 			local subject = fields[7] or ''
-			local distance = fields[8] or ''
+			local obj_oid = fields[8] or ''
+			local peeled_oid = fields[9] or ''
+			local distance = fields[10] or ''
+			local commit_oid = (peeled_oid ~= '' and peeled_oid) or obj_oid
 			if ref and ref:find(filter, 1, true) then
 				local dist
 				if base_id and (scope ~= 'Branches' or not vim.startswith(ref, 'refs/tags/')) then
@@ -187,6 +196,7 @@ function M.open(origin, base, counts)
 							checkout = checkout,
 							head = head,
 							subject = subject,
+							oid = commit_oid,
 							dist = dist,
 						})
 						break
@@ -248,6 +258,67 @@ function M.open(origin, base, counts)
 			require('better_git.diff').open(v.repo, { 'diff', compare .. '..' .. row.ref })
 		end
 	end)
+	view.bind(v, 'C', function()
+		local row = view.row(v)
+		if row and row.ref then
+			local oid = vim.trim(
+				jobs.git(v.repo, { 'rev-parse', '--verify', '--end-of-options', row.ref .. '^{commit}' }).stdout
+			)
+			cherry.toggle(v.repo, oid)
+		end
+	end)
+	view.bind(v, 'C', function()
+		local a, b = vim.fn.line 'v', vim.fn.line '.'
+		if a > b then
+			a, b = b, a
+		end
+		local oids = {}
+		for i = a, b do
+			local row = v.rows[i]
+			if row and row.ref then
+				local res = jobs.git(
+					v.repo,
+					{ 'rev-parse', '--verify', '--end-of-options', row.ref .. '^{commit}' },
+					{ allow_failure = true }
+				)
+				if res.code == 0 then
+					table.insert(oids, vim.trim(res.stdout))
+				end
+			end
+		end
+		vim.cmd.normal { vim.keycode '<Esc>', bang = true }
+		assert(#oids > 0, 'Select reference rows')
+		cherry.toggle(v.repo, oids)
+	end, 'x')
+	view.bind(v, 'V', function()
+		cherry.paste(v.repo)
+	end)
+	local clip_au = api.nvim_create_autocmd('User', {
+		pattern = 'BetterGitClipboard',
+		callback = function(ev)
+			if (not ev.data or ev.data.common == v.repo.common) and api.nvim_buf_is_valid(v.buf) then
+				draw()
+			end
+		end,
+	})
+	local chg_au = api.nvim_create_autocmd('User', {
+		pattern = 'BetterGitChanged',
+		callback = function(ev)
+			if (not ev.data or ev.data.common == v.repo.common) and api.nvim_buf_is_valid(v.buf) then
+				jobs.start(function()
+					refresh()
+				end)
+			end
+		end,
+	})
+	api.nvim_create_autocmd('BufWipeout', {
+		buffer = v.buf,
+		once = true,
+		callback = function()
+			api.nvim_del_autocmd(clip_au)
+			api.nvim_del_autocmd(chg_au)
+		end,
+	})
 	refresh(base, counts)
 	return v
 end

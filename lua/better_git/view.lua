@@ -178,6 +178,12 @@ function M.render(view, rows)
 				virt_text_pos = row.virt_text_pos or 'eol',
 			})
 		end
+		if row.extra_virt_text and #row.extra_virt_text > 0 then
+			api.nvim_buf_set_extmark(view.buf, ns, line_idx, 0, {
+				virt_text = row.extra_virt_text,
+				virt_text_pos = row.extra_virt_text_pos or 'eol',
+			})
+		end
 	end
 	view.rows = rows
 	vim.bo[view.buf].modifiable = false
