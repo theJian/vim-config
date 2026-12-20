@@ -878,6 +878,890 @@ local function run_tests()
 			assert(not clone_hist[1].command:find('--depth=2', 1, true), clone_hist[1].command)
 			assert(clone_hist[1].command:find('--branch=main', 1, true), clone_hist[1].command)
 			assert(not clone_hist[1].command:find('--branch=feature', 1, true), clone_hist[1].command)
+
+			-- 19. Milestone 3b — Direct Actions Across All Views
+			require('better_git').setup()
+			local refs_mod = require 'better_git.refs'
+			local rev_mod = require 'better_git.revision'
+
+			local function with_error_capture(fn)
+				local errors = {}
+				local orig_notify = vim.notify
+				vim.notify = function(msg, lvl)
+					if lvl == vim.log.levels.ERROR then
+						table.insert(errors, tostring(msg))
+					end
+				end
+				local ok_call, call_err = pcall(fn, errors)
+				vim.notify = orig_notify
+				assert(ok_call, call_err)
+				return errors
+			end
+
+			local m3_root = root .. '/m3b'
+			vim.fn.mkdir(m3_root, 'p')
+			git(m3_root, 'init', '--bare', '-b', 'main', 'submod.git')
+			git(m3_root, 'clone', '-q', 'submod.git', 'submod_src')
+			local sm_src = m3_root .. '/submod_src'
+			git(sm_src, 'config', 'user.name', 'Menu Tester')
+			git(sm_src, 'config', 'user.email', 'menu@example.test')
+			vim.fn.writefile({ 'sub v1' }, sm_src .. '/sub.txt')
+			git(sm_src, 'add', 'sub.txt')
+			git(sm_src, 'commit', '-qm', 'sub init')
+			git(sm_src, 'push', '-qu', 'origin', 'main')
+
+			git(m3_root, 'init', '-q', '-b', 'main', 'repo')
+			local m3 = m3_root .. '/repo'
+			git(m3, 'config', 'user.name', 'Menu Tester')
+			git(m3, 'config', 'user.email', 'menu@example.test')
+			git(m3, 'config', 'commit.gpgsign', 'false')
+			git(m3, 'config', 'protocol.file.allow', 'always')
+			vim.fn.mkdir(m3 .. '/src', 'p')
+			vim.fn.mkdir(m3 .. '/dir', 'p')
+			local base_lines = {}
+			for idx = 1, 20 do
+				base_lines[idx] = 'line ' .. idx
+			end
+			base_lines[6] = '  keep_ws'
+			vim.fn.writefile(base_lines, m3 .. '/src/a.lua')
+			vim.fn.writefile({ 'space file line 1', 'space file line 2' }, m3 .. '/dir/space file.lua')
+			vim.fn.writefile({ 'other 1' }, m3 .. '/other.txt')
+			vim.fn.writefile({ 'rename old 1', 'rename old 2' }, m3 .. '/old_name.lua')
+			git(m3, 'add', '.')
+			git(m3, 'commit', '-qm', 'm3 base')
+			local m3_c1 = git(m3, 'rev-parse', 'HEAD')
+
+			git(m3, 'mv', 'old_name.lua', 'new_name.lua')
+			vim.fn.writefile({ 'rename new 1', 'rename old 2' }, m3 .. '/new_name.lua')
+			vim.fn.writefile({ 'other 1', 'other 2' }, m3 .. '/other.txt')
+			git(m3, 'add', '.')
+			git(m3, 'commit', '-qm', 'm3 second')
+			local m3_c2 = git(m3, 'rev-parse', 'HEAD')
+			git(m3, 'branch', 'topic-ref', m3_c1)
+			git(m3, 'tag', 'v1.2.3', m3_c2)
+			local m3_repo = assert(status.discover(m3))
+
+			-- 19a. Uniform prefix bindings & operands across Log, References, Revision, Diff
+			do
+				-- Log: m toggles margin (does not open Merge), b opens Branch menu and offers cursor OID
+				local lv = inspect.log(m3_repo, {})
+				local c1_line = assert(find_line(m3_c1:sub(1, 10), lv.buf))
+				api.nvim_win_set_cursor(0, { c1_line, 0 })
+				keys 'm'
+				assert(
+					vim.bo.filetype == 'bettergit' and lv.margin_options.margin == false,
+					'Log m did not toggle margin'
+				)
+				keys 'm'
+				assert(lv.margin_options.margin == true)
+				local picked_rev_items
+				vim.ui.select = function(items, opts, cb)
+					if opts.prompt:find('Choose revision', 1, true) then
+						picked_rev_items = items
+						cb(items[1])
+					else
+						cb(nil)
+					end
+				end
+				vim.ui.input = function(_, cb)
+					cb 'from-log'
+				end
+				keys 'bn'
+				wait(function()
+					return picked_rev_items ~= nil and git(m3, 'branch', '--list', 'from-log') ~= ''
+				end, 'Log b -> branch-create did not work on cursor OID')
+				assert(picked_rev_items[1] == m3_c1, 'Expected cursor OID first, got ' .. tostring(picked_rev_items[1]))
+				git(m3, 'branch', '-D', 'from-log')
+				lv.back()
+
+				-- References: f/l/d keep local behavior; b/t pre-offer stripped branch/tag name; c opens Commit menu
+				local rv = refs_mod.open({ repo = m3_repo }, 'HEAD', 'Hidden')
+				-- f filters locally (collides with Fetch), l opens Log, d opens Diff
+				vim.ui.input = function(_, cb)
+					cb 'topic-ref'
+				end
+				keys 'f'
+				wait(function()
+					return find_line('refs/heads/topic-ref', rv.buf) and not find_line('refs/tags/v1.2.3', rv.buf)
+				end, 'Refs f local filter failed')
+				vim.ui.input = function(_, cb)
+					cb ''
+				end
+				keys 'f'
+				wait(function()
+					return find_line('refs/tags/v1.2.3', rv.buf)
+				end, 'Refs f clear failed')
+
+				local topic_row = assert(find_line('refs/heads/topic-ref', rv.buf))
+				api.nvim_win_set_cursor(0, { topic_row, 0 })
+				keys 'l'
+				wait(function()
+					local cur = views.buffers[api.nvim_get_current_buf()]
+					return cur and cur.title == 'Log' and cur.rows[1] and cur.rows[1].oid == m3_c1
+				end, 'Refs l did not open branch log')
+				views.buffers[api.nvim_get_current_buf()].back()
+				assert(api.nvim_get_current_buf() == rv.buf)
+
+				keys 'd'
+				wait(function()
+					local cur = views.buffers[api.nvim_get_current_buf()]
+					return cur and cur.title == 'Diff'
+				end, 'Refs d did not open diff')
+				views.buffers[api.nvim_get_current_buf()].back()
+
+				api.nvim_win_set_cursor(0, { topic_row, 0 })
+				local branch_items
+				vim.ui.select = function(items, opts, cb)
+					if opts.prompt:find('Choose branch', 1, true) then
+						branch_items = items
+						cb(items[1])
+					elseif vim.list_contains(items, 'Run') then
+						cb 'Run'
+					end
+				end
+				keys 'bk'
+				wait(function()
+					return branch_items ~= nil and git(m3, 'branch', '--list', 'topic-ref') == ''
+				end, 'Refs b k did not delete branch with pre-stripped initial')
+				assert(
+					branch_items[1] == 'topic-ref',
+					'Expected stripped branch name first, got ' .. tostring(branch_items[1])
+				)
+
+				local tag_row = assert(find_line('refs/tags/v1.2.3', rv.buf))
+				api.nvim_win_set_cursor(0, { tag_row, 0 })
+				local tag_items
+				vim.ui.select = function(items, opts, cb)
+					if opts.prompt:find('Choose tag', 1, true) then
+						tag_items = items
+						cb(items[1])
+					elseif vim.list_contains(items, 'Run') then
+						cb 'Run'
+					end
+				end
+				keys 'tk'
+				wait(function()
+					return tag_items ~= nil and git(m3, 'tag', '-l', 'v1.2.3') == ''
+				end, 'Refs t k did not delete tag with pre-stripped initial')
+				assert(tag_items[1] == 'v1.2.3', 'Expected stripped tag name first, got ' .. tostring(tag_items[1]))
+
+				-- c opens Commit menu from References
+				keys 'c'
+				assert(vim.bo.filetype == 'bettergitmenu' and find_line('commit-create', 0))
+				keys '<Esc>'
+				rv.back()
+
+				-- Revision: a/R/Y/p remain intact while b/t/r menus open and pre-offer v.rev
+				local revv = rev_mod.open(m3_repo, m3_c2)
+				vim.fn.setreg('"', '')
+				api.nvim_win_set_cursor(0, { assert(find_line('other.txt', revv.buf)), 0 })
+				keys 'Y'
+				wait(function()
+					return vim.fn.getreg('"'):find('+other 2', 1, true)
+				end, 'Revision Y failed')
+				keys 'b'
+				assert(vim.bo.filetype == 'bettergitmenu' and find_line('branch-create', 0))
+				keys '<Esc>'
+				keys 't'
+				assert(vim.bo.filetype == 'bettergitmenu' and find_line('tag-create', 0))
+				keys '<Esc>'
+				keys 'r'
+				assert(vim.bo.filetype == 'bettergitmenu' and find_line('rebase-onto', 0))
+				keys '<Esc>'
+				local rev_items
+				vim.ui.input = function(_, cb)
+					cb 'rev-branch'
+				end
+				vim.ui.select = function(items, opts, cb)
+					if opts.prompt:find('Choose revision', 1, true) then
+						rev_items = items
+						cb(items[1])
+					end
+				end
+				keys 'bn'
+				wait(function()
+					return rev_items ~= nil and git(m3, 'branch', '--list', 'rev-branch') ~= ''
+				end, 'Revision b n did not use v.rev')
+				assert(rev_items[1] == m3_c2)
+				git(m3, 'branch', '-D', 'rev-branch')
+				revv.back()
+			end
+
+			-- 19b. Status +/-/0 diff context, w ignore-whitespace, and -w guard + recovery
+			do
+				local ed_lines = vim.list_slice(base_lines)
+				ed_lines[2] = 'line 2 edited'
+				ed_lines[6] = 'keep_ws' -- whitespace-only change
+				ed_lines[14] = 'line 14 edited'
+				vim.fn.writefile(ed_lines, m3 .. '/src/a.lua')
+
+				local sv = status.open(assert(status.discover(m3)))
+				wait(function()
+					return find_line('src/a.lua', sv.buf)
+				end, 'Status did not show src/a.lua')
+				api.nvim_win_set_cursor(0, { assert(find_line('src/a.lua', sv.buf)), 0 })
+				keys '<Tab>'
+				wait(function()
+					return find_line('+line 2 edited', sv.buf) and find_line('+line 14 edited', sv.buf)
+				end, 'Status did not expand src/a.lua')
+
+				-- Count initial hunks at -U3 (line 2 & line 6 form hunk 1, line 14 forms hunk 2)
+				local function count_hunks(buf)
+					local n = 0
+					for _, l in ipairs(api.nvim_buf_get_lines(buf, 0, -1, false)) do
+						if l:find('@@', 1, true) then
+							n = n + 1
+						end
+					end
+					return n
+				end
+				assert(count_hunks(sv.buf) == 2, 'Expected 2 hunks at -U3')
+
+				-- + expands context to -U6, merging the two hunks into 1
+				keys '+'
+				wait(function()
+					return sv.context == 6 and find_line('Diff       -U6', sv.buf) and count_hunks(sv.buf) == 1
+				end, '+ did not increase context and re-render')
+
+				-- 0 resets context to 3
+				keys '0'
+				wait(function()
+					return sv.context == 3 and not find_line('Diff       ', sv.buf) and count_hunks(sv.buf) == 2
+				end, '0 did not reset context to 3')
+
+				-- - reduces context to 0 (line 2, line 6, line 11 become 3 separate hunks)
+				keys '-'
+				wait(function()
+					return sv.context == 0 and find_line('Diff       -U0', sv.buf) and count_hunks(sv.buf) == 3
+				end, '- did not reduce context to 0')
+
+				-- Staging a hunk at -U0 works cleanly via --unidiff-zero
+				local hunk1_row = assert(find_line('@@', sv.buf))
+				api.nvim_win_set_cursor(0, { hunk1_row, 0 })
+				keys 's'
+				wait(function()
+					return find_line('Staged (1)', sv.buf)
+				end, 'Staging hunk at -U0 failed')
+				assert(git(m3, 'show', ':src/a.lua'):find('line 2 edited', 1, true))
+				-- Unstage back
+				git(m3, 'reset', '-q', 'HEAD', '--', 'src/a.lua')
+				status.refresh(sv)
+				wait(function()
+					return not find_line('Staged (1)', sv.buf)
+				end, 'Unstage did not clear Staged section')
+				keys '0'
+				wait(function()
+					return sv.context == 3 and count_hunks(sv.buf) == 2
+				end, '0 did not restore 2 hunks')
+
+				-- w toggles ignore-whitespace: hides keep_ws change & blocks partial/patch mutations
+				keys 'w'
+				wait(function()
+					return sv.ignore_whitespace
+						and find_line('Diff       -w', sv.buf)
+						and not find_line('+keep_ws', sv.buf)
+				end, 'w did not hide whitespace-only diff')
+
+				local errs = with_error_capture(function(errors)
+					local add2 = assert(find_line('+line 2 edited', sv.buf))
+					api.nvim_win_set_cursor(0, { add2, 0 })
+					keys 's'
+					wait(function()
+						return #errors >= 1
+					end, 'Hunk stage was not blocked under -w')
+					assert(errors[#errors]:find('Disable ignore-whitespace (w)', 1, true), errors[#errors])
+				end)
+				assert(#errs >= 1)
+
+				-- Whole-file stage works under -w, and Staged discard / apply / reverse are blocked under -w
+				local unstaged_file = assert(find_line('M  src/a.lua', sv.buf))
+				api.nvim_win_set_cursor(0, { unstaged_file, 0 })
+				keys 's'
+				wait(function()
+					return find_line('Staged (1)', sv.buf)
+				end, 'Whole-file stage failed under -w')
+
+				local errs2 = with_error_capture(function(errors)
+					local staged_file = assert(find_line('M  src/a.lua', sv.buf))
+					api.nvim_win_set_cursor(0, { staged_file, 0 })
+					keys 'x'
+					wait(function()
+						return #errors >= 1
+					end, 'Staged file discard was not blocked under -w')
+					assert(errors[#errors]:find('Disable ignore-whitespace (w)', 1, true))
+					keys 'a'
+					wait(function()
+						return #errors >= 2
+					end, 'Staged file apply was not blocked under -w')
+					assert(errors[#errors]:find('Disable ignore-whitespace (w)', 1, true))
+					keys 'R'
+					wait(function()
+						return #errors >= 3
+					end, 'Staged file reverse was not blocked under -w')
+					assert(errors[#errors]:find('Disable ignore-whitespace (w)', 1, true))
+				end)
+				assert(#errs2 >= 3)
+
+				-- Whole-file unstage works under -w
+				api.nvim_win_set_cursor(0, { assert(find_line('M  src/a.lua', sv.buf)), 0 })
+				keys 'u'
+				wait(function()
+					return not find_line('Staged (1)', sv.buf)
+				end, 'Whole-file unstage failed under -w')
+
+				-- Toggle w off and verify hunk staging recovers cleanly
+				keys 'w'
+				wait(function()
+					return not sv.ignore_whitespace and find_line('+keep_ws', sv.buf)
+				end, 'Toggling w off did not restore whitespace diff')
+				api.nvim_win_set_cursor(0, { assert(find_line('+line 2 edited', sv.buf)), 0 })
+				keys 's'
+				wait(function()
+					return find_line('Staged (1)', sv.buf)
+				end, 'Hunk stage did not recover after disabling -w')
+
+				sv.back()
+				git(m3, 'reset', '--hard', '-q', 'HEAD')
+			end
+
+			-- 19c. Status Stashes direct a/p/x + z menu integration
+			do
+				vim.fn.writefile({ 'stash one' }, m3 .. '/other.txt')
+				git(m3, 'stash', 'push', '-qm', 'older stash')
+				vim.fn.writefile({ 'stash two' }, m3 .. '/other.txt')
+				git(m3, 'stash', 'push', '-qm', 'newer stash')
+
+				local sv = status.open(assert(status.discover(m3)))
+				wait(function()
+					return find_line('Stashes (2)', sv.buf)
+				end, 'Missing Stashes (2)')
+				api.nvim_win_set_cursor(0, { assert(find_line('Stashes (2)', sv.buf)), 0 })
+				keys '<Tab>'
+				wait(function()
+					return find_line('stash@{1}', sv.buf)
+				end, 'Status stash@{1} did not expand')
+
+				-- z v on stash@{1} directly opens Revision for older stash without Stash chooser
+				api.nvim_win_set_cursor(0, { assert(find_line('stash@{1}', sv.buf)), 0 })
+				keys 'zv'
+				wait(function()
+					local cur = views.buffers[api.nvim_get_current_buf()]
+					return cur and cur.title == 'Revision' and find_line('older stash', cur.buf)
+				end, 'z v on Status stash row did not open older stash revision')
+				views.buffers[api.nvim_get_current_buf()].back()
+
+				-- a applies stash@{1} without dropping it
+				api.nvim_win_set_cursor(0, { assert(find_line('stash@{1}', sv.buf)), 0 })
+				keys 'a'
+				wait(function()
+					return not jobs.is_locked(m3_repo)
+						and vim.fn.readfile(m3 .. '/other.txt')[1] == 'stash one'
+						and find_line('Unstaged (1)', sv.buf)
+				end, 'Status stash a did not apply stash@{1}')
+				assert(git(m3, 'stash', 'list'):find('stash@{1}', 1, true), 'a should keep stash')
+				git(m3, 'reset', '--hard', '-q', 'HEAD')
+				status.refresh(sv)
+				wait(function()
+					return not find_line('Unstaged (', sv.buf)
+				end, 'Reset did not clear Unstaged after apply')
+
+				-- p pops stash@{1}
+				api.nvim_win_set_cursor(0, { assert(find_line('stash@{1}', sv.buf)), 0 })
+				keys 'p'
+				wait(function()
+					return not jobs.is_locked(m3_repo)
+						and vim.fn.readfile(m3 .. '/other.txt')[1] == 'stash one'
+						and not find_line('stash@{1}', sv.buf)
+				end, 'Status stash p did not pop stash@{1}')
+				git(m3, 'reset', '--hard', '-q', 'HEAD')
+				status.refresh(sv)
+				wait(function()
+					return not find_line('Unstaged (', sv.buf)
+				end, 'Reset did not clear Unstaged after pop')
+
+				-- x drops stash@{0} with confirmation
+				vim.ui.select = function(items, opts, cb)
+					assert(opts.prompt:find('Drop stash@{0}', 1, true) and vim.list_contains(items, 'Confirm'))
+					cb 'Confirm'
+				end
+				api.nvim_win_set_cursor(0, { assert(find_line('stash@{0}', sv.buf)), 0 })
+				keys 'x'
+				wait(function()
+					return not jobs.is_locked(m3_repo)
+						and not find_line('Stashes (', sv.buf)
+						and git(m3, 'stash', 'list') == ''
+				end, 'Status stash x did not drop stash@{0}')
+				sv.back()
+			end
+
+			-- 19d. Diff view: <Tab> fold persistence, ]s/[s, <CR>/o/O, multi-path f, direct s/u/x/a/R + guards
+			do
+				local ed_a = vim.list_slice(base_lines)
+				ed_a[2] = 'diff line 2'
+				ed_a[14] = 'diff line 14'
+				vim.fn.writefile(ed_a, m3 .. '/src/a.lua')
+				vim.fn.writefile({ 'space file line 1', 'space file edited' }, m3 .. '/dir/space file.lua')
+				vim.fn.writefile({ 'other 1', 'other 2', 'other 3' }, m3 .. '/other.txt')
+
+				local dv = diff_mod.open(assert(status.discover(m3)), { 'diff' })
+				assert(find_line('v Diffstat', dv.buf))
+				assert(find_line('src/a.lua', dv.buf))
+				assert(find_line('dir/space file.lua |', dv.buf))
+				assert(find_line('other.txt', dv.buf))
+
+				-- ]s / [s navigation across Diffstat, diff --git, and @@ hunks
+				api.nvim_win_set_cursor(0, { 1, 0 })
+				keys ']s'
+				assert(api.nvim_get_current_line():find('Diffstat', 1, true), 'First ]s should land on Diffstat')
+				keys ']s'
+				assert(api.nvim_get_current_line():find('diff --git', 1, true), 'Second ]s should land on first file')
+				local first_file_line = api.nvim_win_get_cursor(0)[1]
+				keys ']s'
+				assert(
+					api.nvim_get_current_line():find('diff --git', 1, true)
+						and api.nvim_win_get_cursor(0)[1] > first_file_line,
+					'Third ]s should jump to second file'
+				)
+				keys '[s'
+				assert(api.nvim_win_get_cursor(0)[1] == first_file_line, '[s did not jump back to first file')
+
+				-- Jump into hunk 1 of src/a.lua and use ]s / [s across sibling hunks
+				local a_hdr = assert(find_line('diff --git a/src/a.lua', dv.buf))
+				local h1
+				for i = a_hdr + 1, api.nvim_buf_line_count(dv.buf) do
+					if api.nvim_buf_get_lines(dv.buf, i - 1, i, false)[1]:find('@@', 1, true) then
+						h1 = i
+						break
+					end
+				end
+				assert(h1)
+				api.nvim_win_set_cursor(0, { h1 + 1, 0 })
+				keys ']s'
+				assert(api.nvim_get_current_line():find('@@', 1, true) and api.nvim_win_get_cursor(0)[1] > h1)
+				keys '[s'
+				assert(api.nvim_win_get_cursor(0)[1] == h1)
+
+				-- <Tab> folds hunk, file, and Diffstat, and persists across refresh (gr)
+				keys '<Tab>'
+				assert(not find_line('+diff line 2', dv.buf), 'Hunk did not fold')
+				keys '<Tab>'
+				assert(find_line('+diff line 2', dv.buf), 'Hunk did not unfold')
+				local other_hdr = assert(find_line('diff --git a/other.txt', dv.buf))
+				api.nvim_win_set_cursor(0, { other_hdr, 0 })
+				keys '<Tab>'
+				assert(not find_line('+other 3', dv.buf), 'File did not fold')
+				keys 'gr'
+				assert(not find_line('+other 3', dv.buf), 'Folded file did not persist across refresh')
+				api.nvim_win_set_cursor(0, { assert(find_line('> diff --git a/other.txt', dv.buf)), 0 })
+				keys '<Tab>'
+				assert(find_line('+other 3', dv.buf), 'File did not unfold')
+
+				-- <Tab> folds Diffstat too
+				local ds_hdr = assert(find_line('v Diffstat', dv.buf))
+				api.nvim_win_set_cursor(0, { ds_hdr, 0 })
+				keys '<Tab>'
+				assert(find_line('> Diffstat', dv.buf) and not find_line('dir/space file.lua |', dv.buf))
+				keys '<Tab>'
+				assert(find_line('v Diffstat', dv.buf) and find_line('dir/space file.lua |', dv.buf))
+
+				-- + / - / 0 adjust context in Diff view
+				keys '+'
+				wait(function()
+					return dv.rows[1].text:find('--unified=6', 1, true)
+				end, 'Diff + did not set --unified=6')
+				keys '-'
+				wait(function()
+					return dv.rows[1].text:find('--unified=3', 1, true)
+				end, 'Diff - did not set --unified=3')
+				keys '-'
+				wait(function()
+					return dv.rows[1].text:find('--unified=0', 1, true)
+				end, 'Diff - did not set --unified=0')
+				keys '0'
+				wait(function()
+					return dv.rows[1].text:find('--unified=3', 1, true)
+				end, 'Diff 0 did not reset --unified=3')
+
+				-- Diffstat <CR> jumps to file section in Diff buffer
+				local stat_space = assert(find_line('dir/space file.lua |', dv.buf))
+				api.nvim_win_set_cursor(0, { stat_space, 0 })
+				keys '<CR>'
+				assert(api.nvim_get_current_line():find('diff --git a/dir/space file.lua', 1, true))
+
+				-- <CR> / o / O on patch content line jumps to exact worktree target line
+				local sp_add = assert(find_line('+space file edited', dv.buf))
+				api.nvim_win_set_cursor(0, { sp_add, 0 })
+				keys 'o'
+				assert(
+					vim.fs.basename(api.nvim_buf_get_name(0)) == 'space file.lua'
+						and api.nvim_win_get_cursor(0)[1] == 2,
+					'o did not jump to exact target line 2'
+				)
+				vim.cmd.close { bang = true }
+				assert(api.nvim_get_current_buf() == dv.buf)
+				keys 'O'
+				assert(
+					#api.nvim_list_tabpages() == 2
+						and vim.fs.basename(api.nvim_buf_get_name(0)) == 'space file.lua'
+						and api.nvim_win_get_cursor(0)[1] == 2
+				)
+				vim.cmd.tabclose { bang = true }
+
+				-- Multi-path f filter using jobs.split_args
+				vim.ui.input = function(opts, cb)
+					assert(opts.prompt:find('Filter by path(s)', 1, true))
+					cb 'src/a.lua "dir/space file.lua"'
+				end
+				keys 'f'
+				wait(function()
+					return find_line('src/a.lua', dv.buf)
+						and find_line('dir/space file.lua |', dv.buf)
+						and not find_line('other.txt', dv.buf)
+				end, 'Multi-path f filter failed')
+
+				-- Direct prefix binding c/b on Diff view works while f/w/+/-/0 keep local behavior
+				keys 'c'
+				assert(vim.bo.filetype == 'bettergitmenu' and find_line('commit-create', 0))
+				keys '<Esc>'
+				keys 'b'
+				assert(vim.bo.filetype == 'bettergitmenu' and find_line('branch-create', 0))
+				keys '<Esc>'
+
+				-- Clear f filter with empty input
+				vim.ui.input = function(opts, cb)
+					assert(opts.default:find('space file.lua', 1, true))
+					cb ''
+				end
+				keys 'f'
+				wait(function()
+					return find_line('other.txt', dv.buf)
+				end, 'Clearing f filter failed')
+
+				-- Guard: w (word-diff) blocks s/u/x/a/R
+				keys 'w'
+				wait(function()
+					return find_line('{+diff+} line 2', dv.buf)
+				end, 'Diff w did not enter word-diff')
+				local wd_errs = with_error_capture(function(errors)
+					api.nvim_win_set_cursor(0, { assert(find_line('{+diff+} line 2', dv.buf)), 0 })
+					keys 's'
+					wait(function()
+						return #errors >= 1
+					end, 'Word-diff stage was not blocked')
+					assert(errors[#errors]:find('Disable word-diff', 1, true))
+				end)
+				assert(#wd_errs >= 1)
+				keys 'ww' -- cycle word -> plain -> inline
+				wait(function()
+					return find_line('+diff line 2', dv.buf)
+				end, 'Diff ww did not exit word-diff')
+
+				-- Guard: u is refused on unstaged diff
+				local u_errs = with_error_capture(function(errors)
+					api.nvim_win_set_cursor(0, { assert(find_line('+diff line 2', dv.buf)), 0 })
+					keys 'u'
+					wait(function()
+						return #errors >= 1
+					end, 'Unstage was not blocked on unstaged diff')
+					assert(errors[#errors]:find('staged diffs', 1, true))
+				end)
+				assert(#u_errs >= 1)
+
+				-- Stage Visual line selection (+diff line 2) and hunk (+diff line 14) directly in unstaged Diff
+				api.nvim_win_set_cursor(0, { assert(find_line('+diff line 2', dv.buf)), 0 })
+				keys 'Vs'
+				wait(function()
+					return not jobs.is_locked(m3_repo)
+						and not find_line('+diff line 2', dv.buf)
+						and git(m3, 'show', ':src/a.lua'):find('diff line 2', 1, true)
+				end, 'Visual line stage in Diff failed')
+
+				api.nvim_win_set_cursor(0, { assert(find_line('+diff line 14', dv.buf)), 0 })
+				keys 's'
+				wait(function()
+					return not jobs.is_locked(m3_repo)
+						and not find_line('+diff line 14', dv.buf)
+						and git(m3, 'show', ':src/a.lua'):find('diff line 14', 1, true)
+				end, 'Hunk stage in Diff failed')
+
+				-- Discard unstaged hunk (+other 3) directly in unstaged Diff
+				vim.ui.select = function(items, _, cb)
+					assert(vim.list_contains(items, 'Confirm'))
+					cb 'Confirm'
+				end
+				api.nvim_win_set_cursor(0, { assert(find_line('+other 3', dv.buf)), 0 })
+				keys 'x'
+				wait(function()
+					return not jobs.is_locked(m3_repo)
+						and not find_line('+other 3', dv.buf)
+						and #vim.fn.readfile(m3 .. '/other.txt') == 2
+				end, 'Unstaged hunk discard in Diff failed')
+				dv.back()
+
+				-- Staged Diff: u unstages, x discards staged cleanly
+				local sdv = diff_mod.open(assert(status.discover(m3)), { 'diff', '--cached' })
+				api.nvim_win_set_cursor(0, { assert(find_line('+diff line 2', sdv.buf)), 0 })
+				keys 'Vu'
+				wait(function()
+					return not jobs.is_locked(m3_repo)
+						and not find_line('+diff line 2', sdv.buf)
+						and not git(m3, 'show', ':src/a.lua'):find('diff line 2', 1, true)
+				end, 'Visual line unstage in staged Diff failed')
+
+				vim.ui.select = function(items, _, cb)
+					assert(vim.list_contains(items, 'Confirm'))
+					cb 'Confirm'
+				end
+				api.nvim_win_set_cursor(0, { assert(find_line('+diff line 14', sdv.buf)), 0 })
+				keys 'x'
+				wait(function()
+					return not jobs.is_locked(m3_repo)
+						and not find_line('+diff line 14', sdv.buf)
+						and not git(m3, 'show', ':src/a.lua'):find('diff line 14', 1, true)
+						and not table.concat(vim.fn.readfile(m3 .. '/src/a.lua'), '\n'):find('diff line 14', 1, true)
+				end, 'Staged hunk discard in staged Diff failed')
+				sdv.back()
+				git(m3, 'reset', '--hard', '-q', 'HEAD')
+
+				-- Commit range Diff: <CR> on - line of renamed file opens old commit blob; a/R apply & reverse cleanly
+				local cdv = diff_mod.open(assert(status.discover(m3)), { 'diff', m3_c1 .. '..' .. m3_c2 })
+				local del_ren = assert(find_line('-rename old 1', cdv.buf))
+				api.nvim_win_set_cursor(0, { del_ren, 0 })
+				keys '<CR>'
+				wait(function()
+					local cur = views.buffers[api.nvim_get_current_buf()]
+					return cur and cur.title == 'Blob' and cur.path == 'old_name.lua' and cur.rev == m3_c1
+				end, 'Commit diff - line on renamed file did not open old blob')
+				views.buffers[api.nvim_get_current_buf()].back()
+
+				-- R reverses hunk on other.txt (+other 2) from worktree, then a re-applies it
+				vim.ui.select = function(items, _, cb)
+					cb(vim.list_contains(items, 'Reverse') and 'Reverse' or 'Apply')
+				end
+				api.nvim_win_set_cursor(0, { assert(find_line('+other 2', cdv.buf)), 0 })
+				keys 'R'
+				wait(function()
+					return not jobs.is_locked(m3_repo) and #vim.fn.readfile(m3 .. '/other.txt') == 1
+				end, 'Diff R did not reverse commit hunk from worktree')
+				keys 'a'
+				wait(function()
+					return not jobs.is_locked(m3_repo) and #vim.fn.readfile(m3 .. '/other.txt') == 2
+				end, 'Diff a did not apply commit hunk to worktree')
+				cdv.back()
+
+				-- --stat-only Diff <CR> on diffstat row opens target file in current window
+				local statv = diff_mod.open(assert(status.discover(m3)), { 'diff', '--stat', m3_c1 .. '..' .. m3_c2 })
+				local stat_other = assert(find_line('other.txt', statv.buf))
+				api.nvim_win_set_cursor(0, { stat_other, 0 })
+				keys '<CR>'
+				wait(function()
+					return vim.fs.basename(api.nvim_buf_get_name(0)) == 'other.txt'
+				end, 'Stat-only Diff <CR> did not open target file')
+				api.nvim_buf_delete(api.nvim_get_current_buf(), { force = true })
+				if api.nvim_buf_is_valid(statv.buf) then
+					api.nvim_buf_delete(statv.buf, { force = true })
+				end
+			end
+
+			-- 19e. Stashes view: gr, a, p, x, b
+			do
+				vim.fn.writefile({ 'sv1' }, m3 .. '/other.txt')
+				git(m3, 'stash', 'push', '-qm', 'sview 1')
+				vim.fn.writefile({ 'sv2' }, m3 .. '/other.txt')
+				git(m3, 'stash', 'push', '-qm', 'sview 2')
+				local stv = inspect.stashes(assert(status.discover(m3)))
+				wait(function()
+					return find_line('sview 2', stv.buf) and find_line('sview 1', stv.buf)
+				end, 'Stashes view did not list initial stashes')
+				-- Add a third stash externally and verify gr picks it up
+				vim.fn.writefile({ 'sv3' }, m3 .. '/other.txt')
+				git(m3, 'stash', 'push', '-qm', 'sview 3')
+				keys 'gr'
+				wait(function()
+					return find_line('sview 3', stv.buf)
+				end, 'Stashes gr did not refresh')
+
+				-- a applies sview 3
+				api.nvim_win_set_cursor(0, { assert(find_line('sview 3', stv.buf)), 0 })
+				keys 'a'
+				wait(function()
+					return not jobs.is_locked(m3_repo) and vim.fn.readfile(m3 .. '/other.txt')[1] == 'sv3'
+				end, 'Stashes a failed')
+				git(m3, 'reset', '--hard', '-q', 'HEAD')
+
+				-- p pops sview 3
+				api.nvim_win_set_cursor(0, { assert(find_line('sview 3', stv.buf)), 0 })
+				keys 'p'
+				wait(function()
+					return not jobs.is_locked(m3_repo)
+						and vim.fn.readfile(m3 .. '/other.txt')[1] == 'sv3'
+						and not find_line('sview 3', stv.buf)
+				end, 'Stashes p failed')
+				git(m3, 'reset', '--hard', '-q', 'HEAD')
+
+				-- x drops sview 2
+				vim.ui.select = function(items, _, cb)
+					assert(vim.list_contains(items, 'Confirm'))
+					cb 'Confirm'
+				end
+				api.nvim_win_set_cursor(0, { assert(find_line('sview 2', stv.buf)), 0 })
+				keys 'x'
+				wait(function()
+					return not jobs.is_locked(m3_repo) and not find_line('sview 2', stv.buf)
+				end, 'Stashes x failed')
+
+				-- b branches from remaining stash sview 1
+				vim.ui.input = function(_, cb)
+					cb 'stash-branched'
+				end
+				api.nvim_win_set_cursor(0, { assert(find_line('sview 1', stv.buf)), 0 })
+				keys 'b'
+				wait(function()
+					return not jobs.is_locked(m3_repo)
+						and git(m3, 'symbolic-ref', '--short', 'HEAD') == 'stash-branched'
+						and vim.fn.readfile(m3 .. '/other.txt')[1] == 'sv1'
+						and git(m3, 'stash', 'list') == ''
+				end, 'Stashes b failed')
+				stv.back()
+				git(m3, 'reset', '--hard', '-q', 'HEAD')
+				git(m3, 'switch', '-q', 'main')
+				git(m3, 'branch', '-D', 'stash-branched')
+			end
+
+			-- 19f. Worktrees view: gr, a, l, u, x, p
+			do
+				local wt_dir = m3_root .. '/wt_linked'
+				local wt_gone = m3_root .. '/wt_gone'
+				local wtv = inspect.worktrees(assert(status.discover(m3)))
+				assert(find_line(m3, wtv.buf))
+
+				vim.ui.select = function(items, _, cb)
+					assert(vim.list_contains(items, 'New branch'))
+					cb 'New branch'
+				end
+				local wt_inputs = { wt_dir, 'wt-branch', 'HEAD' }
+				vim.ui.input = function(_, cb)
+					cb(table.remove(wt_inputs, 1))
+				end
+				keys 'a'
+				wait(function()
+					return not jobs.is_locked(m3_repo)
+						and #wt_inputs == 0
+						and find_line(wt_dir, wtv.buf)
+						and find_line('wt-branch', wtv.buf)
+				end, 'Worktrees a failed')
+
+				api.nvim_win_set_cursor(0, { assert(find_line(wt_dir, wtv.buf)), 0 })
+				keys 'l'
+				wait(function()
+					return not jobs.is_locked(m3_repo) and find_line('[locked]', wtv.buf)
+				end, 'Worktrees l failed')
+				keys 'u'
+				wait(function()
+					return not jobs.is_locked(m3_repo) and not find_line('[locked]', wtv.buf)
+				end, 'Worktrees u failed')
+
+				vim.ui.select = function(items, _, cb)
+					assert(vim.list_contains(items, 'Confirm'))
+					cb 'Confirm'
+				end
+				keys 'x'
+				wait(function()
+					return not jobs.is_locked(m3_repo) and not find_line(wt_dir, wtv.buf)
+				end, 'Worktrees x failed')
+
+				-- Create a stale worktree externally, refresh via gr, then prune via p
+				git(m3, 'worktree', 'add', '-b', 'wt-stale', wt_gone, 'HEAD')
+				vim.fn.delete(wt_gone, 'rf')
+				keys 'gr'
+				wait(function()
+					return find_line(wt_gone, wtv.buf) and find_line('[prunable]', wtv.buf)
+				end, 'Worktrees gr did not show [prunable]')
+				vim.ui.select = function(items, _, cb)
+					assert(vim.list_contains(items, 'Confirm'))
+					cb 'Confirm'
+				end
+				keys 'p'
+				wait(function()
+					return not jobs.is_locked(m3_repo) and not find_line(wt_gone, wtv.buf)
+				end, 'Worktrees p failed')
+				wtv.back()
+				git(m3, 'branch', '-D', 'wt-branch', 'wt-stale')
+			end
+
+			-- 19g. Submodules view: d, i, u, s, f, gr, <CR>
+			do
+				git(
+					m3,
+					'-c',
+					'protocol.file.allow=always',
+					'submodule',
+					'add',
+					'-q',
+					m3_root .. '/submod.git',
+					'mods/sub'
+				)
+				git(m3, 'commit', '-qm', 'add submodule')
+				local modv = inspect.modules(assert(status.discover(m3)))
+				wait(function()
+					return find_line('mods/sub', modv.buf) and find_line('recorded', modv.buf)
+				end, 'Submodules view did not load recorded submodule')
+
+				-- d deinits submodule
+				vim.ui.select = function(items, _, cb)
+					assert(vim.list_contains(items, 'Confirm'))
+					cb 'Confirm'
+				end
+				api.nvim_win_set_cursor(0, { assert(find_line('mods/sub', modv.buf)), 0 })
+				keys 'd'
+				wait(function()
+					return not jobs.is_locked(m3_repo) and find_line('uninitialized', modv.buf)
+				end, 'Submodules d failed')
+
+				-- i inits, u updates back to recorded
+				keys 'i'
+				wait(function()
+					return not jobs.is_locked(m3_repo) and git(m3, 'config', '--get', 'submodule.mods/sub.url') ~= ''
+				end, 'Submodules i failed')
+				keys 'u'
+				wait(function()
+					return not jobs.is_locked(m3_repo) and find_line('recorded', modv.buf)
+				end, 'Submodules u failed')
+
+				-- s syncs
+				git(m3, 'config', 'submodule.mods/sub.url', m3_root .. '/stale.git')
+				keys 's'
+				wait(function()
+					return not jobs.is_locked(m3_repo)
+						and git(m3, 'config', '--get', 'submodule.mods/sub.url'):find('submod.git', 1, true)
+				end, 'Submodules s failed')
+				-- Advance upstream submodule and f fetches it
+				vim.fn.writefile({ 'sub v2' }, sm_src .. '/sub.txt')
+				git(sm_src, 'add', 'sub.txt')
+				git(sm_src, 'commit', '-qm', 'sub v2')
+				git(sm_src, 'push', '-q', 'origin', 'main')
+				local sub_upstream_tip = git(sm_src, 'rev-parse', 'HEAD')
+				keys 'f'
+				wait(function()
+					return not jobs.is_locked { common = m3 .. '/mods/sub' }
+						and git(m3 .. '/mods/sub', 'rev-parse', 'origin/main') == sub_upstream_tip
+				end, 'Submodules f failed')
+
+				-- gr refreshes (verifying dirty submodule badge) and <CR> opens submodule status
+				vim.fn.writefile({ 'sub dirty' }, m3 .. '/mods/sub/sub.txt')
+				keys 'gr'
+				wait(function()
+					return find_line('[modified]', modv.buf)
+				end, 'Submodules gr did not refresh [modified]')
+				keys '<CR>'
+				wait(function()
+					local cur = views.buffers[api.nvim_get_current_buf()]
+					return cur and cur.title == 'Status' and cur.repo.root:find('mods/sub', 1, true)
+				end, 'Submodules <CR> did not open submodule Status')
+				views.buffers[api.nvim_get_current_buf()].back()
+				modv.back()
+				git(m3 .. '/mods/sub', 'reset', '--hard', '-q', 'HEAD')
+			end
 		end)
 		done, failure = true, not ok and err
 	end)

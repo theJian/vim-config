@@ -409,6 +409,7 @@ function M.log(repo, argv)
 		redraw(count == limit)
 		return true
 	end
+	require('better_git.commands').bind(v)
 	for k, p in pairs { ['<CR>'] = false, o = 'split', O = 'tab' } do
 		view.bind(v, k, function()
 			local row = view.row(v)
@@ -536,71 +537,206 @@ function M.log(repo, argv)
 	return v
 end
 
-function M.worktrees(repo)
-	local fields = vim.split(jobs.git(repo, { 'worktree', 'list', '--porcelain', '-z' }).stdout, '\0', { plain = true })
-	local rows, item = {}, {}
-	for _, field in ipairs(fields) do
-		if field == '' then
-			if item.worktree then
-				table.insert(rows, {
-					text = jobs.display(
-						item.worktree
-							.. '  '
-							.. (item.branch or item.HEAD or 'bare')
-							.. (item.locked and '  [locked]' or '')
-					),
-					id = item.worktree,
-					path = item.worktree,
-				})
+local function subscribe(v, repo, pattern, callback)
+	local listener = api.nvim_create_autocmd('User', {
+		pattern = pattern,
+		callback = function(ev)
+			if (not ev.data or ev.data.common == repo.common) and api.nvim_buf_is_valid(v.buf) then
+				callback()
 			end
-			item = {}
-		else
-			local key, val = field:match '^(%S+)%s?(.*)$'
-			item[key] = val
-		end
-	end
+		end,
+	})
+	api.nvim_create_autocmd('BufWipeout', {
+		buffer = v.buf,
+		once = true,
+		callback = function()
+			api.nvim_del_autocmd(listener)
+		end,
+	})
+end
+
+function M.worktrees(repo)
 	local v = view.open(repo, 'Worktrees')
-	view.render(v, rows)
+	local generation = 0
+	local function refresh()
+		generation = generation + 1
+		local request = generation
+		local raw = jobs.git(repo, { 'worktree', 'list', '--porcelain', '-z' }).stdout
+		if request ~= generation or not api.nvim_buf_is_valid(v.buf) then
+			return
+		end
+		local fields = vim.split(raw, '\0', { plain = true })
+		local rows, item = {}, {}
+		for _, field in ipairs(fields) do
+			if field == '' then
+				if item.worktree then
+					local desc = item.branch
+						or (item.bare and 'bare')
+						or (item.detached and item.HEAD and (item.HEAD:sub(1, 10) .. ' (detached)'))
+						or item.HEAD
+						or 'bare'
+					local tags = {}
+					if item.locked then
+						table.insert(tags, '[locked]')
+					end
+					if item.prunable then
+						table.insert(tags, '[prunable]')
+					end
+					table.insert(rows, {
+						text = jobs.display(
+							item.worktree .. '  ' .. desc .. (#tags > 0 and ('  ' .. table.concat(tags, ' ')) or '')
+						),
+						id = item.worktree,
+						path = item.worktree,
+						branch = item.branch,
+						head = item.HEAD,
+						locked = item.locked ~= nil,
+						prunable = item.prunable ~= nil,
+						bare = item.bare ~= nil,
+						main = #rows == 0,
+					})
+				end
+				item = {}
+			else
+				local key, val = field:match '^(%S+)%s?(.*)$'
+				if key then
+					item[key] = val
+				end
+			end
+		end
+		view.render(v, rows)
+	end
+	require('better_git.commands').bind(v)
 	view.bind(v, '<CR>', function()
 		local row = view.row(v)
 		if row then
 			require('better_git').open(row.path)
 		end
 	end)
+	view.bind(v, 'gr', refresh)
+	view.bind(v, 'a', function()
+		local dir = jobs.input 'Worktree directory: '
+		if not dir or dir == '' then
+			return
+		end
+		assert(not dir:find('\0', 1, true) and dir:sub(1, 1) ~= '-', 'Invalid worktree directory')
+		local kind = jobs.choose('Worktree branch', { 'Existing branch/revision', 'New branch' })
+		if not kind then
+			return
+		end
+		local args = { 'worktree', 'add' }
+		if kind == 'New branch' then
+			local name = jobs.input 'New branch: '
+			if not name or name == '' then
+				return
+			end
+			jobs.git(repo, { 'check-ref-format', '--branch', name })
+			local start = jobs.input('Start revision: ', 'HEAD')
+			if not start or start == '' then
+				return
+			end
+			assert(not start:find('\0', 1, true) and start:sub(1, 1) ~= '-', 'Invalid Git operand')
+			vim.list_extend(args, { '-b', name, '--', dir, start })
+		else
+			local rev = jobs.input('Branch or revision: ', 'HEAD')
+			if not rev or rev == '' then
+				return
+			end
+			assert(not rev:find('\0', 1, true) and rev:sub(1, 1) ~= '-', 'Invalid Git operand')
+			vim.list_extend(args, { '--', dir, rev })
+		end
+		jobs.git(repo, args, { write = true })
+		refresh()
+	end)
+	view.bind(v, 'x', function()
+		local row = view.row(v)
+		if not row then
+			return
+		end
+		assert(not row.main, 'Cannot remove the main worktree')
+		if jobs.choose('Remove worktree ' .. jobs.display(row.path) .. '?', { 'Cancel', 'Confirm' }) ~= 'Confirm' then
+			return
+		end
+		jobs.git(repo, { 'worktree', 'remove', '--', row.path }, { write = true })
+		refresh()
+	end)
+	view.bind(v, 'l', function()
+		local row = view.row(v)
+		if not row then
+			return
+		end
+		assert(not row.main, 'Cannot lock the main worktree')
+		jobs.git(repo, { 'worktree', 'lock', '--', row.path }, { write = true })
+		refresh()
+	end)
+	view.bind(v, 'u', function()
+		local row = view.row(v)
+		if not row then
+			return
+		end
+		jobs.git(repo, { 'worktree', 'unlock', '--', row.path }, { write = true })
+		refresh()
+	end)
+	view.bind(v, 'p', function()
+		if jobs.choose('Prune stale worktrees?', { 'Cancel', 'Confirm' }) ~= 'Confirm' then
+			return
+		end
+		jobs.git(repo, { 'worktree', 'prune' }, { write = true })
+		refresh()
+	end)
+	subscribe(v, repo, 'BetterGitChanged', function()
+		jobs.start(refresh)
+	end)
+	refresh()
+	return v
 end
 
 function M.modules(repo)
-	local raw = jobs.git(repo, { 'ls-files', '--stage', '-z' }).stdout
-	local rows = {}
-	for _, field in ipairs(vim.split(raw, '\0', { plain = true })) do
-		local oid, path = field:match '^160000 (%x+) 0\t(.*)$'
-		if oid then
-			local root = repo.root .. '/' .. path
-			local initialized = vim.uv.fs_stat(root .. '/.git') ~= nil
-			local label = 'uninitialized'
-			if initialized then
-				local module = require('better_git.status').discover(root)
-				if module then
-					local dirty = false
-					for _, e in ipairs(module.entries) do
-						if e.code ~= '*' then
-							dirty = true
-							break
-						end
-					end
-					label = (module.oid == oid and 'recorded' or module.oid:sub(1, 10))
-						.. (dirty and ' [modified]' or '')
-				end
-			end
-			table.insert(rows, {
-				text = jobs.display(path .. '  ' .. oid:sub(1, 10) .. '  ' .. label),
-				path = root,
-				initialized = initialized,
-			})
-		end
-	end
 	local v = view.open(repo, 'Submodules')
-	view.render(v, rows)
+	local generation = 0
+	local function refresh()
+		generation = generation + 1
+		local request = generation
+		local raw = jobs.git(repo, { 'ls-files', '--stage', '-z' }).stdout
+		if request ~= generation or not api.nvim_buf_is_valid(v.buf) then
+			return
+		end
+		local rows = {}
+		for _, field in ipairs(vim.split(raw, '\0', { plain = true })) do
+			local oid, path = field:match '^160000 (%x+) 0\t(.*)$'
+			if oid then
+				local root = repo.root .. '/' .. path
+				local initialized = vim.uv.fs_stat(root .. '/.git') ~= nil
+				local label = 'uninitialized'
+				if initialized then
+					local module = require('better_git.status').discover(root)
+					if request ~= generation or not api.nvim_buf_is_valid(v.buf) then
+						return
+					end
+					if module then
+						local dirty = false
+						for _, e in ipairs(module.entries) do
+							if e.code ~= '*' then
+								dirty = true
+								break
+							end
+						end
+						label = (module.oid == oid and 'recorded' or module.oid:sub(1, 10))
+							.. (dirty and ' [modified]' or '')
+					end
+				end
+				table.insert(rows, {
+					text = jobs.display(path .. '  ' .. oid:sub(1, 10) .. '  ' .. label),
+					id = path,
+					rel_path = path,
+					path = root,
+					initialized = initialized,
+				})
+			end
+		end
+		view.render(v, rows)
+	end
+	require('better_git.commands').bind(v)
 	view.bind(v, '<CR>', function()
 		local row = view.row(v)
 		if not row then
@@ -609,25 +745,160 @@ function M.modules(repo)
 		assert(row.initialized, 'Initialize and update the submodule first')
 		require('better_git').open(row.path)
 	end)
+	view.bind(v, 'gr', refresh)
+	view.bind(v, 'u', function()
+		local row = view.row(v)
+		if not row then
+			return
+		end
+		jobs.git(repo, { 'submodule', 'update', '--init', '--recursive', '--', row.rel_path }, { write = true })
+		refresh()
+	end)
+	view.bind(v, 'i', function()
+		local row = view.row(v)
+		if not row then
+			return
+		end
+		jobs.git(repo, { 'submodule', 'init', '--', row.rel_path }, { write = true })
+		refresh()
+	end)
+	view.bind(v, 's', function()
+		local row = view.row(v)
+		if not row then
+			return
+		end
+		jobs.git(repo, { 'submodule', 'sync', '--recursive', '--', row.rel_path }, { write = true })
+		refresh()
+	end)
+	view.bind(v, 'f', function()
+		local row = view.row(v)
+		if not row then
+			return
+		end
+		assert(row.initialized, 'Initialize and update the submodule first')
+		jobs.git({ root = row.path, common = row.path }, { 'fetch' }, { write = true })
+		refresh()
+	end)
+	view.bind(v, 'd', function()
+		local row = view.row(v)
+		if not row then
+			return
+		end
+		if
+			jobs.choose('Deinit submodule ' .. jobs.display(row.rel_path) .. '?', { 'Cancel', 'Confirm' }) ~= 'Confirm'
+		then
+			return
+		end
+		jobs.git(repo, { 'submodule', 'deinit', '--', row.rel_path }, { write = true })
+		refresh()
+	end)
+	subscribe(v, repo, 'BetterGitChanged', function()
+		jobs.start(refresh)
+	end)
+	refresh()
+	return v
 end
 
 function M.stashes(repo)
-	local raw = jobs.git(repo, { 'stash', 'list', '--format=%H%x00%gd %s' }).stdout
-	local rows = {}
-	for _, line in ipairs(jobs.lines(raw)) do
-		local oid, label = line:match '^(%x+)%z(.*)$'
-		if oid then
-			table.insert(rows, { text = jobs.display(label), oid = oid, id = oid })
-		end
-	end
 	local v = view.open(repo, 'Stashes')
-	view.render(v, rows)
+	local generation = 0
+	local function refresh()
+		generation = generation + 1
+		local request = generation
+		local raw = jobs.git(repo, { 'stash', 'list', '--format=%H%x00%gd%x00%gd %s' }).stdout
+		if request ~= generation or not api.nvim_buf_is_valid(v.buf) then
+			return
+		end
+		local rows = {}
+		for _, line in ipairs(jobs.lines(raw)) do
+			local oid, selector, label = line:match '^(%x+)%z(.-)%z(.*)$'
+			if oid then
+				table.insert(rows, { text = jobs.display(label), oid = oid, selector = selector, id = oid })
+			end
+		end
+		view.render(v, rows)
+	end
+	local function check_stash_row(row)
+		local check = jobs.git(repo, { 'rev-parse', '--verify', row.selector }, { allow_failure = true })
+		assert(
+			check.code == 0 and vim.trim(check.stdout) == row.oid,
+			'The stash list changed. Refresh and select again.'
+		)
+	end
+	require('better_git.commands').bind(v)
 	view.bind(v, '<CR>', function()
 		local row = view.row(v)
 		if row then
 			require('better_git.revision').open(repo, row.oid)
 		end
 	end)
+	view.bind(v, 'gr', refresh)
+	view.bind(v, 'a', function()
+		local row = view.row(v)
+		if not row or not row.oid then
+			return
+		end
+		if not require('better_git.status').saved(repo) then
+			return
+		end
+		jobs.transaction(repo, function()
+			check_stash_row(row)
+			jobs.git(repo, { 'stash', 'apply', '--index', row.oid }, { write = true })
+		end)
+		refresh()
+	end)
+	view.bind(v, 'p', function()
+		local row = view.row(v)
+		if not row or not row.selector then
+			return
+		end
+		if not require('better_git.status').saved(repo) then
+			return
+		end
+		jobs.transaction(repo, function()
+			check_stash_row(row)
+			jobs.git(repo, { 'stash', 'pop', '--index', row.selector }, { write = true })
+		end)
+		refresh()
+	end)
+	view.bind(v, 'x', function()
+		local row = view.row(v)
+		if not row or not row.selector then
+			return
+		end
+		if jobs.choose('Drop ' .. row.selector .. ' (' .. row.text .. ')?', { 'Cancel', 'Confirm' }) ~= 'Confirm' then
+			return
+		end
+		jobs.transaction(repo, function()
+			check_stash_row(row)
+			jobs.git(repo, { 'stash', 'drop', row.selector }, { write = true })
+		end)
+		refresh()
+	end)
+	view.bind(v, 'b', function()
+		local row = view.row(v)
+		if not row or not row.selector then
+			return
+		end
+		local name = jobs.input 'New branch: '
+		if not name or name == '' then
+			return
+		end
+		jobs.git(repo, { 'check-ref-format', '--branch', name })
+		if not require('better_git.status').saved(repo) then
+			return
+		end
+		jobs.transaction(repo, function()
+			check_stash_row(row)
+			jobs.git(repo, { 'stash', 'branch', name, row.selector }, { write = true })
+		end)
+		refresh()
+	end)
+	subscribe(v, repo, 'BetterGitChanged', function()
+		jobs.start(refresh)
+	end)
+	refresh()
+	return v
 end
 
 function M.process(repo)
@@ -733,21 +1004,7 @@ function M.process(repo)
 			row.item.job:kill(15)
 		end
 	end)
-	local listener = api.nvim_create_autocmd('User', {
-		pattern = 'BetterGitProcess',
-		callback = function(ev)
-			if ev.data.common == repo.common then
-				refresh()
-			end
-		end,
-	})
-	api.nvim_create_autocmd('BufWipeout', {
-		buffer = v.buf,
-		once = true,
-		callback = function()
-			api.nvim_del_autocmd(listener)
-		end,
-	})
+	subscribe(v, repo, 'BetterGitProcess', refresh)
 	refresh()
 	return v
 end

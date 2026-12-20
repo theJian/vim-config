@@ -197,6 +197,7 @@ function M.open(origin, base, counts)
 		draw()
 	end
 	v.references = refresh
+	require('better_git.commands').bind(v)
 	view.bind(v, '<Tab>', function()
 		local row = view.row(v)
 		if row and row.section then

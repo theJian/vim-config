@@ -35,7 +35,8 @@ function M.describe_empty(entry, raw)
 	return '(empty file)'
 end
 
-function M.read(repo, entry)
+function M.read(repo, entry, opts)
+	local context = opts and opts.context or 3
 	local args = {
 		'diff',
 		'--no-ext-diff',
@@ -46,8 +47,11 @@ function M.read(repo, entry)
 		'--no-indent-heuristic',
 		'--src-prefix=a/',
 		'--dst-prefix=b/',
-		'--unified=3',
+		'--unified=' .. context,
 	}
+	if opts and opts.ignore_whitespace == true then
+		table.insert(args, '-w')
+	end
 	if entry.layer == 'Untracked' then
 		vim.list_extend(args, { '--no-index', '--', '/dev/null', entry.path })
 		local res = jobs.git(repo, args, { allow_failure = true })
@@ -154,10 +158,13 @@ function M.select(raw, index, first, last, reverse)
 	return table.concat(header, '\n') .. '\n'
 end
 
-function M.discard_staged(repo, text)
+function M.discard_staged(repo, text, opts)
 	return jobs.transaction(repo, function()
 		local function apply(args, write, allow_failure)
 			local argv = { 'apply', '--whitespace=nowarn' }
+			if opts and opts.context == 0 then
+				table.insert(argv, '--unidiff-zero')
+			end
 			vim.list_extend(argv, args)
 			return jobs.git(repo, argv, { stdin = text, write = write, allow_failure = allow_failure })
 		end
@@ -172,7 +179,8 @@ function M.discard_staged(repo, text)
 	end)
 end
 
-function M.apply(repo, entry, raw, index, first, last, action, final_hunk)
+function M.apply(repo, entry, raw, index, first, last, action, final_hunk, opts)
+	assert(not (opts and opts.ignore_whitespace), 'Disable ignore-whitespace (w) before partial or patch-based actions')
 	local reverse = action ~= 'stage' and action ~= 'apply'
 	local patch
 	if final_hunk then
@@ -193,6 +201,9 @@ function M.apply(repo, entry, raw, index, first, last, action, final_hunk)
 		patch = M.select(raw, index, first, last, reverse)
 	end
 	local args = { 'apply', '--whitespace=nowarn' }
+	if opts and opts.context == 0 then
+		table.insert(args, '--unidiff-zero')
+	end
 	if reverse then
 		table.insert(args, '--reverse')
 	end
@@ -200,9 +211,9 @@ function M.apply(repo, entry, raw, index, first, last, action, final_hunk)
 		table.insert(args, '--cached')
 	end
 	return jobs.transaction(repo, function()
-		assert(M.read(repo, entry) == raw, 'The diff changed. Refresh and select again.')
+		assert(M.read(repo, entry, opts) == raw, 'The diff changed. Refresh and select again.')
 		if action == 'discard' and entry.layer == 'Staged' then
-			return M.discard_staged(repo, patch)
+			return M.discard_staged(repo, patch, opts)
 		end
 		jobs.git(repo, args, { write = true, stdin = patch })
 	end)

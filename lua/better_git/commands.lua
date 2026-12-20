@@ -158,10 +158,31 @@ local function cursor_path(v)
 	if row and row.file and row.file.path then
 		return row.file.path
 	end
+	if row and (row.file_path or row.rel_path) then
+		return row.file_path or row.rel_path
+	end
 	if row and row.entry and row.entry.code ~= '*' and row.entry.path then
 		return row.entry.path
 	end
 	return v.path
+end
+
+local function cursor_stash(v)
+	local row = v.buf and v.buf == api.nvim_get_current_buf() and views.row(v)
+	if not row then
+		return nil
+	end
+	local entry = row.entry and row.entry.layer == 'Stashes' and row.entry
+	local selector = row.selector or (entry and (entry.selector or entry.path:match '^(stash@{%d+})'))
+	local oid = row.oid or (row.entry and row.entry.layer == 'Stashes' and row.entry.old)
+	if selector and selector ~= '' and oid and oid ~= '' then
+		return {
+			selector = selector,
+			oid = oid,
+			subject = row.text or (row.entry and row.entry.path) or '',
+		}
+	end
+	return nil
 end
 
 local function worktree(repo)
@@ -219,8 +240,16 @@ local function operand(v, key, values)
 		local initial = row and (row.oid or row.ref or (row.entry and row.entry.code == '*' and row.entry.old)) or v.rev
 		return ref(r, key, nil, initial)
 	elseif key == 'tag' or key == 'branch' then
-		return ref(r, key, key)
+		local row = v.buf and v.buf == api.nvim_get_current_buf() and views.row(v)
+		local prefix = key == 'branch' and 'refs/heads/' or 'refs/tags/'
+		local initial = row and row.ref and vim.startswith(row.ref, prefix) and row.ref:sub(#prefix + 1) or nil
+		return ref(r, key, key, initial)
 	elseif key == 'stash' then
+		local cur = cursor_stash(v)
+		if cur then
+			values.stash_entry = cur
+			return cur.selector
+		end
 		local raw = jobs.git(r, { 'stash', 'list', '--format=%gd%x00%H%x00%s' }).stdout
 		local items = {}
 		for _, line in ipairs(jobs.lines(raw)) do

@@ -143,6 +143,19 @@ local function render(v)
 	if v.error then
 		add('Stale: ' .. jobs.display(v.error) .. '   gr retry', { hl = 'DiagnosticError' })
 	end
+	if (v.context and v.context ~= 3) or v.ignore_whitespace then
+		local flags = {}
+		if v.context and v.context ~= 3 then
+			table.insert(flags, '-U' .. v.context)
+		end
+		if v.ignore_whitespace then
+			table.insert(flags, '-w')
+		end
+		add('Diff       ' .. table.concat(flags, ' '), {
+			hl = 'Comment',
+			spans = { { 0, 4, 'BetterGitHeaderKey' } },
+		})
+	end
 	local dirty = false
 	for _, layer in ipairs(v.layer and { v.layer } or config.sections) do
 		local group = entries(r, layer)
@@ -252,9 +265,13 @@ local function render(v)
 	view.render(v, rows)
 end
 
+local function diff_opts(v)
+	return { context = v.context or 3, ignore_whitespace = v.ignore_whitespace == true }
+end
+
 local function load_diff(v, e, generation)
 	local key = id(e)
-	local raw = patch.read(v.repo, e)
+	local raw = patch.read(v.repo, e, diff_opts(v))
 	if v.generation ~= generation then
 		return
 	end
@@ -317,7 +334,22 @@ function M.refresh(v, snapshot_repo)
 			end
 		end
 	end
-	extra('Stashes', { 'stash', 'list', '-n50', '--format=%H %gd %s' })
+	local stashes =
+		jobs.git(repo, { 'stash', 'list', '-n50', '--format=%H%x00%gd%x00%gd %s' }, { allow_failure = true })
+	if stashes.code == 0 then
+		for _, line in ipairs(jobs.lines(stashes.stdout)) do
+			local oid, selector, label = line:match '^(%x+)%z(.-)%z(.*)$'
+			if oid then
+				table.insert(repo.entries, {
+					layer = 'Stashes',
+					old = oid,
+					path = label,
+					code = '*',
+					selector = selector,
+				})
+			end
+		end
+	end
 	if repo.upstream ~= '' then
 		extra('Incoming', { 'log', '-n50', '--format=%H %s', 'HEAD..@{upstream}' })
 		extra('Outgoing', { 'log', '-n50', '--format=%H %s', '@{upstream}..HEAD' })
@@ -356,7 +388,13 @@ function M.refresh(v, snapshot_repo)
 	if v.generation ~= generation or not api.nvim_buf_is_valid(v.buf) then
 		return
 	end
-	local next_view = { repo = repo, generation = generation, diffs = {} }
+	local next_view = {
+		repo = repo,
+		generation = generation,
+		diffs = {},
+		context = v.context,
+		ignore_whitespace = v.ignore_whitespace,
+	}
 	for _, e in ipairs(repo.entries) do
 		if v.generation ~= generation or not api.nvim_buf_is_valid(v.buf) then
 			return
@@ -461,6 +499,33 @@ local function mutate(v, action, first, last, visual)
 		return
 	end
 	local repo = v.repo
+	if row.entry and row.entry.layer == 'Stashes' and (action == 'apply' or action == 'pop' or action == 'discard') then
+		assert(not visual and first == last, 'Select a single stash')
+		local selector = row.entry.selector or row.entry.path:match '^(stash@{%d+})'
+		local oid = row.entry.old
+		assert(selector and selector ~= '' and oid and oid ~= '', 'Invalid stash entry')
+		if action == 'discard' then
+			if not confirm('Drop ' .. selector .. ' (' .. jobs.display(row.entry.path) .. ')?') then
+				return
+			end
+		elseif not M.saved(repo) then
+			return
+		end
+		return jobs.transaction(repo, function()
+			local check = jobs.git(repo, { 'rev-parse', '--verify', selector }, { allow_failure = true })
+			assert(
+				check.code == 0 and vim.trim(check.stdout) == oid,
+				'The stash list changed. Refresh and select again.'
+			)
+			if action == 'apply' then
+				jobs.git(repo, { 'stash', 'apply', '--index', oid }, { write = true })
+			elseif action == 'pop' then
+				jobs.git(repo, { 'stash', 'pop', '--index', selector }, { write = true })
+			else
+				jobs.git(repo, { 'stash', 'drop', selector }, { write = true })
+			end
+		end)
+	end
 	local layer = row.layer or row.entry.layer
 	local stage = action == 'stage'
 	assert(
@@ -469,6 +534,12 @@ local function mutate(v, action, first, last, visual)
 			or (action == 'discard' and vim.tbl_contains({ 'Unstaged', 'Untracked', 'Staged' }, layer)),
 		'Action unavailable in ' .. layer
 	)
+	if
+		v.ignore_whitespace
+		and (row.hunk or action == 'apply' or action == 'reverse' or (action == 'discard' and layer == 'Staged'))
+	then
+		error('Disable ignore-whitespace (w) before partial or patch-based actions', 0)
+	end
 	if row.hunk then
 		local endrow = v.rows[last]
 		assert(endrow and endrow.entry == row.entry and endrow.hunk, 'Select hunks within one file')
@@ -495,14 +566,34 @@ local function mutate(v, action, first, last, visual)
 				not row.n and (not endrow.n or endrow.n == #diff.hunks[endrow.hunk].lines),
 				'Select complete hunks or lines within one hunk'
 			)
-			return patch.apply(repo, row.entry, diff.raw, row.hunk, nil, nil, action, endrow.hunk)
+			return patch.apply(
+				repo,
+				row.entry,
+				diff.raw,
+				row.hunk,
+				nil,
+				nil,
+				action,
+				endrow.hunk,
+				{ context = v.context }
+			)
 		end
 		local partial = (first ~= last or visual) and row.n ~= nil
 		assert(row.n or not endrow.n or endrow.n == #diff.hunks[row.hunk].lines, 'Select changed lines inside the hunk')
 		if partial then
 			assert(row.n and endrow.n, 'Select changed lines inside one hunk')
 		end
-		return patch.apply(repo, row.entry, diff.raw, row.hunk, partial and row.n, partial and endrow.n, action)
+		return patch.apply(
+			repo,
+			row.entry,
+			diff.raw,
+			row.hunk,
+			partial and row.n,
+			partial and endrow.n,
+			action,
+			nil,
+			{ context = v.context }
+		)
 	end
 	local files = {}
 	if row.layer then
@@ -682,6 +773,23 @@ function M.open(repo, placement, layer)
 		v.fold[name] = true
 	end
 	v.open, v.diffs, v.generation, v.refine = {}, {}, 0, true
+	v.context, v.ignore_whitespace = 3, false
+	local function reload_diffs()
+		v.diffs = {}
+		v.generation = v.generation + 1
+		local generation = v.generation
+		for _, e in ipairs(v.repo.entries) do
+			if v.generation ~= generation or not api.nvim_buf_is_valid(v.buf) then
+				return
+			end
+			if v.open[id(e)] and not v.fold[e.layer] then
+				load_diff(v, e, generation)
+			end
+		end
+		if v.generation == generation and api.nvim_buf_is_valid(v.buf) then
+			render(v)
+		end
+	end
 	v.toggle_refine = function()
 		v.refine = not v.refine
 		render(v)
@@ -698,7 +806,7 @@ function M.open(repo, placement, layer)
 	bind('<Tab>', function()
 		toggle(v, view.row(v))
 	end)
-	for key, action in pairs { s = 'stage', u = 'unstage', x = 'discard', a = 'apply', R = 'reverse' } do
+	for key, action in pairs { s = 'stage', u = 'unstage', x = 'discard', a = 'apply', p = 'pop', R = 'reverse' } do
 		bind(key, function()
 			M.action(v, action)
 		end)
@@ -706,6 +814,27 @@ function M.open(repo, placement, layer)
 			M.action(v, action, true)
 		end, 'x')
 	end
+	bind('+', function()
+		v.context = v.context + 3
+		reload_diffs()
+	end)
+	bind('-', function()
+		local next_ctx = math.max(0, v.context - 3)
+		if next_ctx ~= v.context then
+			v.context = next_ctx
+			reload_diffs()
+		end
+	end)
+	bind('0', function()
+		if v.context ~= 3 then
+			v.context = 3
+			reload_diffs()
+		end
+	end)
+	bind('w', function()
+		v.ignore_whitespace = not v.ignore_whitespace
+		reload_diffs()
+	end)
 	for key, place in pairs { ['<CR>'] = false, o = 'split', O = 'tab', ['<2-LeftMouse>'] = false } do
 		bind(key, function()
 			visit(v, place or nil)
@@ -897,7 +1026,7 @@ function M.open(repo, placement, layer)
 		if revision(e) then
 			vim.fn.setreg('"', jobs.git(v.repo, { 'show', '--format=', '--binary', e.old }).stdout)
 		else
-			local raw = patch.read(v.repo, e)
+			local raw = patch.read(v.repo, e, diff_opts(v))
 			local data = row.hunk and patch.select(raw, row.hunk, nil, nil, false) or raw
 			vim.fn.setreg('"', data)
 		end

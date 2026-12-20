@@ -429,6 +429,7 @@ function M.open(repo, rev, placement)
 		end
 		jobs.git(repo, args, { write = true, stdin = text })
 	end
+	require('better_git.commands').bind(v)
 	for key, action in pairs { a = 'apply', R = 'reverse', Y = 'copy' } do
 		for _, mode in ipairs { 'n', 'x' } do
 			view.bind(v, key, function()
