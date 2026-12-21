@@ -883,7 +883,7 @@ local function run_tests()
 		assert(not failure, failure)
 	end
 
-	-- 4. Status F filter & ` directory tree + Log F live filter & g/a/P toggles
+	-- 4. Status g/ filter & ` directory tree + Log F live filter & |/a/P toggles
 	do
 		local dir = root .. '/filter_tree_repo'
 		vim.fn.mkdir(dir .. '/src/nested', 'p')
@@ -937,14 +937,27 @@ local function run_tests()
 					return find_line('Unstaged (3)', sv.buf)
 				end, 'Status did not show Unstaged (3)')
 
-				-- Status F live substring filter
+				-- Status F opens the Pull family menu
+				keys 'F'
+				wait(function()
+					local cur = api.nvim_get_current_buf()
+					return cur ~= sv.buf and find_line('Pull', cur) ~= nil
+				end, 'Status F did not open Pull menu')
+				local pull_buf = api.nvim_get_current_buf()
+				assert(find_line('pull-from-upstream', pull_buf), 'Pull menu missing pull-from-upstream')
+				keys 'q'
+				wait(function()
+					return api.nvim_get_current_buf() == sv.buf
+				end, 'Closing Pull menu did not return to Status')
+
+				-- Status g/ live substring filter
 				vim.ui.input = function(_, cb)
 					cb 'nested/'
 				end
-				keys 'F'
+				keys 'g/'
 				wait(function()
 					return find_line('Filter     nested/', sv.buf) ~= nil
-				end, 'Status F filter did not apply')
+				end, 'Status g/ filter did not apply')
 				assert(find_line('Unstaged (1/3)', sv.buf))
 				assert(find_line('src/nested/b.lua', sv.buf) and not find_line('docs/guide.md', sv.buf))
 
@@ -952,10 +965,10 @@ local function run_tests()
 				vim.ui.input = function(_, cb)
 					cb ''
 				end
-				keys 'F'
+				keys 'g/'
 				wait(function()
 					return find_line('Unstaged (3)', sv.buf) ~= nil and not find_line('Filter     ', sv.buf)
-				end, 'Status F filter did not clear')
+				end, 'Status g/ filter did not clear')
 
 				-- Status ` directory tree mode
 				keys '`'
@@ -979,7 +992,7 @@ local function run_tests()
 				assert(find_line('M  src/a.lua', sv.buf) and find_line('M  src/nested/b.lua', sv.buf))
 				sv.back()
 
-				-- Log F live filter menu & quick toggles g / a / P
+				-- Log F live filter menu & quick toggles | / a / P
 				local lv = inspect.log(repo, {})
 				wait(function()
 					return find_line('modify a.lua', lv.buf)
@@ -992,20 +1005,27 @@ local function run_tests()
 					return find_line('side only commit', lv.buf)
 				end, 'Log a toggle did not enable --all')
 				assert(lv.filter_summary and lv.filter_summary:find('--all', 1, true))
-				-- Quick toggle 'g' (--graph)
-				keys 'g'
+				-- Quick toggle '|' (--graph)
+				keys '|'
 				wait(function()
 					return lv.rows[1].text:match '^%*' ~= nil
-				end, 'Log g toggle did not enable --graph')
+				end, 'Log | toggle did not enable --graph')
 				-- Quick toggle 'P' (--first-parent)
 				keys 'P'
 				wait(function()
 					return lv.filter_summary and lv.filter_summary:find('--first-parent', 1, true) ~= nil
 				end, 'Log P toggle did not enable --first-parent')
-				keys 'Pga'
+				keys 'P|a'
 				wait(function()
 					return not find_line('side only commit', lv.buf) and lv.filter_summary == nil
 				end, 'Log quick toggles did not turn off')
+
+				-- Verify native gg jumps to line 1 without enabling --graph
+				assert(#lv.rows >= 2)
+				api.nvim_win_set_cursor(0, { #lv.rows, 0 })
+				keys 'gg'
+				assert(api.nvim_win_get_cursor(0)[1] == 1, 'Log gg did not jump to line 1')
+				assert(lv.filter_summary == nil, 'Log gg unexpectedly toggled a filter flag')
 
 				-- F filter menu: --grep, --author, -S, --paths, Clear all filters
 				vim.ui.select = function(_, _, cb)

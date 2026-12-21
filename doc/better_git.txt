@@ -148,7 +148,7 @@ Status view ~
     <S-Tab>     Cycle through visibility levels.
     + / - / 0   Increase (+3), decrease (-3, min 0) or reset (-U3) context.
     w           Toggle ignore-whitespace (-w) in inline diffs.
-    F           Filter non-revision paths by substring (empty clears).
+    g/          Filter non-revision paths by substring (empty clears).
     `           Toggle collapsible directory tree grouping.
     s / u       Stage / unstage. S and U act across filtered worktree paths.
     x           Discard the selection after confirmation.
@@ -192,7 +192,7 @@ select the last row to load another `page_size` page):
     <C-k> / <C-j>  Move commit up (toward HEAD) / down (toward parent).
     s / f / x      Squash down / fixup down into parent / drop commit.
     F              Open live filter menu (--grep, --author, -S, -G, --).
-    g / a / P      Toggle --graph, --all or --first-parent.
+    | / a / P      Toggle --graph, --all or --first-parent.
     C / V          Toggle [PICK] clipboard (Normal/Visual) / paste marked.
     m              Toggle the right-aligned author/age margin.
     yy             Copy commit OID onto `"` and the revision stack.
@@ -262,14 +262,14 @@ age buckets (`BetterGitBlameAge1` through `BetterGitBlameAge4`). Modified
 worktree buffers and `:index` targets blame via `git blame --contents -`, and
 saved edits automatically refresh non-monolithic styles on `BufWritePost`.
 
-    c / m        Cycle style: gutter -> virtual -> eol -> monolithic.
+    c            Cycle style: gutter -> virtual -> eol -> monolithic.
     ]c / [c      Jump to next / previous attribution chunk start.
     ]s / [s      Jump to next / previous chunk from the same commit.
     <CR> / o / O Open commit Revision in current window, split or tab.
     D            Open file diff for the cursor line's commit.
     p / -        Reblame the line's previous attribution (`previous` OID).
     ~            Reblame the parent commit (`~1`).
-    A            Toggle author column (notifies full info in virtual/eol).
+    A / m        Toggle author column (notifies full info in virtual/eol).
     C            Toggle commit hash column (`eol_hash` in eol style).
     -w / -M / -C Toggle whitespace ignore, move detection and copy detection.
     yy / go      Copy commit OID / open remote forge URL.

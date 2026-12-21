@@ -1023,12 +1023,30 @@ function M.open(repo, path, rev, reverse, position, removal, opts)
 		render_style(pos)
 	end
 
+	local function toggle_author()
+		local pos = active_cursor_line()
+		state.show_author = not state.show_author
+		render_style(pos)
+		if state.style == 'virtual' or state.style == 'eol' then
+			local r = current()
+			local msg = r.uncommitted and '00000000  Not Committed Yet'
+				or jobs.display(
+					r.oid:sub(1, 10)
+						.. '  '
+						.. (r.author or '')
+						.. '  '
+						.. (r.date or '')
+						.. (r.summary and ('  ' .. r.summary) or '')
+				)
+			vim.notify(msg, vim.log.levels.INFO)
+		end
+	end
+
 	actions = {
 		['q'] = function()
 			teardown(true)
 		end,
 		['c'] = cycle_style,
-		['m'] = cycle_style,
 		[']c'] = function()
 			jump_chunk(1, false)
 		end,
@@ -1089,24 +1107,8 @@ function M.open(repo, path, rev, reverse, position, removal, opts)
 			end
 			reblame(target_path, parent_oid, l, false, false)
 		end,
-		['A'] = function()
-			local pos = active_cursor_line()
-			state.show_author = not state.show_author
-			render_style(pos)
-			if state.style == 'virtual' or state.style == 'eol' then
-				local r = current()
-				local msg = r.uncommitted and '00000000  Not Committed Yet'
-					or jobs.display(
-						r.oid:sub(1, 10)
-							.. '  '
-							.. (r.author or '')
-							.. '  '
-							.. (r.date or '')
-							.. (r.summary and ('  ' .. r.summary) or '')
-					)
-				vim.notify(msg, vim.log.levels.INFO)
-			end
-		end,
+		['A'] = toggle_author,
+		['m'] = toggle_author,
 		['C'] = function()
 			local pos = active_cursor_line()
 			if state.style == 'eol' then

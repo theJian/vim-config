@@ -1221,7 +1221,7 @@ function M.open(repo, placement, layer)
 	end
 	local commands = require 'better_git.commands'
 	commands.bind(v)
-	bind('F', function()
+	bind('g/', function()
 		local value = jobs.input('Filter paths (empty clears): ', v.path_filter or '')
 		if value ~= nil then
 			v.path_filter = value ~= '' and value or nil

@@ -965,13 +965,19 @@ local function run_tests()
 			return bv.rows[1].oid == c_age4 and not vim.wo[gutter_win].winbar:find('%-w')
 		end, 'Toggling -w off after undo failed')
 
-		-- Toggle A (author/age) and C (hash) in gutter
+		-- Toggle A / m (author/age) and C (hash) in gutter
 		local before_toggle = api.nvim_buf_get_lines(bv.buf, 0, 1, false)[1]
 		keys 'A'
 		local no_author = api.nvim_buf_get_lines(bv.buf, 0, 1, false)[1]
 		assert(not no_author:find('Blame Tester', 1, true))
 		keys 'A'
 		assert(api.nvim_buf_get_lines(bv.buf, 0, 1, false)[1] == before_toggle)
+		keys 'm'
+		local no_author_m = api.nvim_buf_get_lines(bv.buf, 0, 1, false)[1]
+		assert(not no_author_m:find('Blame Tester', 1, true), 'm did not hide author/date column')
+		assert(no_author_m == no_author, 'm did not match A toggle output')
+		keys 'm'
+		assert(api.nvim_buf_get_lines(bv.buf, 0, 1, false)[1] == before_toggle, 'm did not restore author/date column')
 		keys 'C'
 		local no_hash = api.nvim_buf_get_lines(bv.buf, 0, 1, false)[1]
 		assert(not no_hash:find(c_age4:sub(1, 8), 1, true))
@@ -992,7 +998,7 @@ local function run_tests()
 		vim.cmd 'BetterGit do blame-next-chunk'
 		assert(api.nvim_win_get_cursor(src_win)[1] == 3)
 
-		keys 'm' -- m also cycles: virtual -> eol
+		keys 'c' -- cycle: virtual -> eol
 		assert(api.nvim_get_current_buf() == src_buf)
 		local eol_marks = api.nvim_buf_get_extmarks(src_buf, blame_ns, 0, -1, { details = true })
 		assert(#eol_marks > 0 and eol_marks[1][4].virt_text_pos == 'eol', 'eol style missing eol virt_text')

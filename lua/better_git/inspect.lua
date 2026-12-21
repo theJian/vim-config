@@ -792,7 +792,7 @@ function M.log(repo, argv)
 		end
 		reload_log(false)
 	end)
-	for key, fl in pairs { g = '--graph', a = '--all', P = '--first-parent' } do
+	for key, fl in pairs { ['|'] = '--graph', a = '--all', P = '--first-parent' } do
 		view.bind(v, key, function()
 			toggle_flag(fl)
 			reload_log(false)
