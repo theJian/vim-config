@@ -1,5 +1,5 @@
 local api = vim.api
-local fugitive = require 'better_git.fugitive'
+local objects = require 'better_git.objects'
 local highlights = require 'better_git.highlights'
 local jobs = require 'better_git.jobs'
 local status = require 'better_git.status'
@@ -137,7 +137,7 @@ end
 local function find_source_buffer(repo, path, rev)
 	if rev and not rev:find('%.%.', 1, true) then
 		local spec = (rev == ':index' and ':0:' or (rev .. ':')) .. path
-		local uri = fugitive.object_uri(repo, spec)
+		local uri = objects.object_uri(repo, spec)
 		for _, b in ipairs(api.nvim_list_bufs()) do
 			if api.nvim_buf_is_valid(b) and api.nvim_buf_is_loaded(b) and api.nvim_buf_get_name(b) == uri then
 				return b
@@ -196,7 +196,7 @@ local function read_blame_data(repo, path, rev, reverse, removal, flags, source_
 		elseif not rev then
 			local sbuf = source_buf or find_source_buffer(repo, path, nil)
 			if sbuf and api.nvim_buf_is_valid(sbuf) and vim.bo[sbuf].modified then
-				contents = fugitive.buffer_bytes(sbuf)
+				contents = objects.buffer_bytes(sbuf)
 			end
 		end
 	end
@@ -493,7 +493,7 @@ function M.open(repo, path, rev, reverse, position, removal, opts)
 			local spec = (rev == ':index' and ':0:' or (rev .. ':')) .. path
 			local check = jobs.git(repo, { 'cat-file', '-t', '--end-of-options', spec }, { allow_failure = true })
 			if check.code == 0 and vim.trim(check.stdout) == 'blob' then
-				local uri = fugitive.object_uri(repo, spec)
+				local uri = objects.object_uri(repo, spec)
 				api.nvim_win_call(swin, function()
 					vim.cmd.edit(vim.fn.fnameescape(uri))
 				end)

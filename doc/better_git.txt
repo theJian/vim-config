@@ -16,7 +16,7 @@ Part of |better-start-nvim|.
 CONTENTS
 
     Commands, mappings and autocmds	|better-start-nvim-git-ex|
-    Ex commands and object URIs		|better-start-nvim-git-ex-compat|
+    Browse and object URIs		|better-start-nvim-git-objects|
     Status, diff, log and views		|better-start-nvim-git-keys|
     Multi-style blame			|better-start-nvim-git-blame|
     Transient menus and recovery	|better-start-nvim-git-actions|
@@ -32,6 +32,7 @@ COMMANDS, MAPPINGS AND AUTOCMDS                     *better-start-nvim-git-ex*
     :BetterGit dispatch           Open the repository action menu.
     :BetterGit file               Open file actions for the current buffer.
     :BetterGit do {action}        Run a named action. Use <Tab> to complete.
+    :BetterGit browse             Open a forge URL for the current context.
     :BetterGit repositories       Choose a visited worktree or known project.
     :BetterGit init               Create a repository in a chosen directory.
     :BetterGit clone              Choose a source, destination and options.
@@ -50,9 +51,10 @@ Mappings ~
     <Plug>(better-git-status)     Open status (:BetterGit status).
     <Plug>(better-git-file)       Open File actions (:BetterGit file).
     <Plug>(better-git-dispatch)   Open dispatch (:BetterGit dispatch).
-    <Plug>(better-git-blame)      Open multi-style blame (:Git blame).
-    <Plug>(better-git-diff)       Run diff-dwim in views, or :Gdiffsplit.
-    <Plug>(better-git-browse)     Open forge URL (:GBrowse, Normal & Visual).
+    <Plug>(better-git-blame)      Open multi-style blame (:BetterGit do blame).
+    <Plug>(better-git-diff)       Compare the index and worktree in a file.
+                                 Run diff-dwim in Better Git views.
+    <Plug>(better-git-browse)     Open forge URL (Normal & Visual).
 
 `<leader>g` remains unmapped by Better Git; bind the `<Plug>(better-git-*)`
 targets to your own shortcuts if desired.
@@ -67,57 +69,12 @@ References, Worktrees, Submodules and Stashes views also subscribe to
 `undo`/`redo` timeline.
 
 ==============================================================================
-EX COMMANDS AND OBJECT URIS                  *better-start-nvim-git-ex-compat*
+BROWSE AND OBJECT URIS                         *better-start-nvim-git-objects*
 
-Better Git registers Fugitive-compatible Ex commands during setup():
-
-    :Git[!] [args]                Run Git or route supported subcommands.
-    :G[!] [args]                  Alias for :Git.
-    :Gedit [spec]                 Open a worktree file, object or revision.
-    :Gsplit [spec]                Same as :Gedit in a horizontal split.
-    :Gvsplit [spec]               Same as :Gedit in a vertical split.
-    :Gtabedit [spec]              Same as :Gedit in a new tab.
-    :Gdiffsplit[!] [target]       Diff worktree against index or [target].
-    :Gvdiffsplit[!] [target]      Vertical :Gdiffsplit.
-    :Ghdiffsplit[!] [target]      Horizontal :Gdiffsplit.
-    :{range}Gread [spec]          Read index stage or blob into the buffer.
-    :Gwrite[!] [path]             Write buffer to worktree/index and stage.
-    :Gwq[!] [path]                Run :Gwrite and close the window.
-    :GMove[!] {dest}              git mv file relative to cwd/repo root.
-    :GRename[!] {dest}            git mv file relative to current file dir.
-    :GDelete[!] [path]            git rm tracked file (! unlinks untracked).
-    :GRemove[!] [path]            Alias for :GDelete.
-    :GUnlink[!] [path]            Remove tracked or untracked file.
-    :Ggrep[!] [args]              git grep into quickfix (! stays closed).
-    :Glgrep[!] [args]             git grep into location list.
-    :{range}Gclog[!] [args]       git log / -L trace into quickfix.
-    :{range}Gllog[!] [args]       git log / -L trace into location list.
-    :{range}GBrowse[!] [args]     Open forge URL (! copies to + and ").
-
-`:Git` / `:G` routing and shorthands ~
-
-Bare `:Git` or `:Git status` opens Status (respecting `:vertical`,
-`:horizontal` and `:tab`). `:Git blame`, `:Git diff` (except `--name-only` and
-`--name-status`), `:Git log` / `:Git reflog` (except custom `--format`/
-`--pretty` or `expire`/`delete`/`exists`), `:Git show` and `:Git mergetool`
-route to native Better Git views; `:Git init` and `:Git clone` work outside
-existing repositories. Arguments expand `%`, `:%`, `:0:%`, `HEAD:%` and
-`//0/<path>`. Write subcommands acquire the repository transaction lock and
-emit `BetterGitChanged`; `!` suppresses errors on non-zero exit status.
-
-`:Gdiffsplit` and `:Gread` accept `:0`/`:0:`/`//0` (index), `:1`/`:1:`/`//1`/
-`--base`, `:2`/`:2:`/`//2`/`--ours`, `:3`/`:3:`/`//3`/`--theirs`, `<rev>` and
-`<rev>:<path>`. With no target on an unmerged file, `:Gdiffsplit` opens a
-3-way conflict split (stage 2 ours, editable worktree, stage 3 theirs). Using
-`!` clears existing diff mode in the tab first; closing panes cleans up diff
-mode and temporary winbars.
-
-In a `:0:` index buffer with no argument, `:Gwrite` updates the stage-0 index
-atomically without modifying the worktree. On a worktree file (or with
-`[path]`), `:Gwrite` writes the file and stages it (`git add -f` with `!`).
-
-`:GBrowse[!] [remote] [rev] [path]` supports `github` (`github.com`,
-`github.*`), `gitlab` (`gitlab.com`, `gitlab.*`), `bitbucket`, `gitea`
+Use `:[range]BetterGit[!] browse [remote] [rev] [path]` to open a forge URL.
+Add `!` to copy the URL to the + and " registers. Supported hosts include
+`github` (`github.com`, `github.*`), `gitlab` (`gitlab.com`, `gitlab.*`),
+`bitbucket`, `gitea`
 (`codeberg.org`, `gitea.*`, `forgejo.*`), `sourcehut` (`git.sr.ht`,
 `*.sr.ht`) and `azure` (`dev.azure.com`, `ssh.dev.azure.com`,
 `*.visualstudio.com`). Visual ranges or `[range]` add line fragments (`L1` /
@@ -175,7 +132,7 @@ whole file. On Stashes rows in Status, `a` applies (`--index`), `p` pops
 
 Diff view ~
 
-Open from `d` actions or `:Git diff`: `<Tab>` folds Diffstat, files or
+Open from `d` actions or `:BetterGit do diff-dwim`: `<Tab>` folds Diffstat, files or
 hunks; `]s`, `[s` and `^` move between siblings and parents; `<CR>`, `o` and
 `O` jump from Diffstat to a file patch or visit the worktree/blob at the
 cursor line; `+`, `-` and `0` adjust context; `f` filters by pathspec; `w`
@@ -248,7 +205,7 @@ References, Stashes, Worktrees, Submodules and Repositories ~
 ==============================================================================
 MULTI-STYLE BLAME                                *better-start-nvim-git-blame*
 
-Open blame with `:Git blame [flags] [rev] [path]`, `<Plug>(better-git-blame)`
+Open blame with `:BetterGit do blame`, `<Plug>(better-git-blame)`
 or `File -> blame`. Four display styles are supported:
 
     gutter       Left scrollbound/cursorbound split (default blame style).
@@ -433,7 +390,7 @@ Build the native library and run all headless suites from the repository root:
     nvim --headless -u NONE -i NONE -l tests/better_git_visuals.lua
     nvim --headless -u NONE -i NONE -l tests/better_git_menus.lua
     nvim --headless -u NONE -i NONE -l tests/better_git_lazygit.lua
-    nvim --headless -u NONE -i NONE -l tests/better_git_fugitive.lua
+    nvim --headless -u NONE -i NONE -l tests/better_git_objects.lua
 <
 
 Run the interactive UI test in an attached terminal:

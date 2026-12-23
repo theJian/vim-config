@@ -150,6 +150,11 @@ local function execute(opts)
 	local jobs = require 'better_git.jobs'
 	local commands = require 'better_git.commands'
 	local action = opts.fargs[1] or 'status'
+	if action == 'browse' then
+		table.remove(opts.fargs, 1)
+		return require('better_git.browse').open(opts)
+	end
+	assert(opts.range == 0 and not opts.bang, 'Only BetterGit browse accepts a range or !')
 	local placement = opts.smods.tab >= 0 and 'tab'
 		or (opts.smods.vertical and 'vsplit' or (opts.smods.horizontal and 'split'))
 	jobs.start(function()
@@ -210,15 +215,20 @@ function M.setup(opts)
 		require('better_git.config').configure(opts)
 	end
 	require('better_git.highlights').setup()
-	require('better_git.fugitive').setup()
+	require('better_git.objects').setup()
 	api.nvim_create_user_command('BetterGit', execute, {
 		nargs = '*',
+		range = true,
+		bang = true,
 		complete = function(lead, line)
+			if line:match 'BetterGit!?%s+browse%s+' then
+				return require('better_git.browse').complete(lead)
+			end
 			if line:match 'BetterGit%s+status%s+' then
 				return vim.fn.getcompletion(lead, 'dir')
 			end
 			local names = line:match 'BetterGit%s+do%s+' and require('better_git.commands').names()
-				or { 'status', 'dispatch', 'file', 'do', 'repositories', 'init', 'clone' }
+				or { 'status', 'dispatch', 'file', 'do', 'repositories', 'init', 'clone', 'browse' }
 			return vim.tbl_filter(function(name)
 				return vim.startswith(name, lead)
 			end, names)
@@ -232,7 +242,12 @@ function M.setup(opts)
 			{ silent = true, desc = 'BetterGit ' .. key }
 		)
 	end
-	vim.keymap.set('n', '<Plug>(better-git-blame)', '<Cmd>Git blame<CR>', { silent = true, desc = 'Git blame' })
+	vim.keymap.set(
+		'n',
+		'<Plug>(better-git-blame)',
+		'<Cmd>BetterGit do blame<CR>',
+		{ silent = true, desc = 'Git blame' }
+	)
 	vim.keymap.set('n', '<Plug>(better-git-diff)', function()
 		local buf = api.nvim_get_current_buf()
 		local v = require('better_git.view').buffers[buf]
@@ -241,14 +256,19 @@ function M.setup(opts)
 				require('better_git.commands').run(v, 'diff-dwim')
 			end)
 		else
-			vim.cmd 'Gdiffsplit'
+			vim.cmd 'BetterGit do ediff-show-unstaged'
 		end
 	end, { silent = true, desc = 'Git diff' })
-	vim.keymap.set('n', '<Plug>(better-git-browse)', '<Cmd>GBrowse<CR>', { silent = true, desc = 'Browse on remote' })
+	vim.keymap.set(
+		'n',
+		'<Plug>(better-git-browse)',
+		'<Cmd>BetterGit browse<CR>',
+		{ silent = true, desc = 'Browse on remote' }
+	)
 	vim.keymap.set(
 		'x',
 		'<Plug>(better-git-browse)',
-		':GBrowse<CR>',
+		':BetterGit browse<CR>',
 		{ silent = true, desc = 'Browse selection on remote' }
 	)
 	local group = api.nvim_create_augroup('BetterGit', { clear = true })

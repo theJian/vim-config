@@ -1,5 +1,5 @@
 local api = vim.api
-local fugitive = require 'better_git.fugitive'
+local objects = require 'better_git.objects'
 local jobs = require 'better_git.jobs'
 local view = require 'better_git.view'
 local M = {}
@@ -25,7 +25,7 @@ local function side(repo, revision, path)
 		assert(not repo.bare, 'A bare repository has no worktree')
 		return worktree(repo.root .. '/' .. path)
 	elseif revision == 'INDEX' then
-		local mode, oid = fugitive.index_entry(repo, path)
+		local mode, oid = objects.index_entry(repo, path)
 		return oid and jobs.git(repo, { 'cat-file', 'blob', oid }).stdout or '', mode, oid
 	elseif revision == 'EMPTY' then
 		return ''
@@ -41,7 +41,7 @@ end
 
 local function index_editor(v, path, raw, mode, oid, work_mode)
 	local buf, repo = v.buf, v.repo
-	fugitive.load_raw_into_buffer(buf, raw, {
+	objects.load_raw_into_buffer(buf, raw, {
 		path = path,
 		buftype = 'acwrite',
 		bufhidden = 'hide',
@@ -50,9 +50,9 @@ local function index_editor(v, path, raw, mode, oid, work_mode)
 	})
 	local state = { mode = mode, oid = oid, raw = raw, work_mode = work_mode }
 	local function save()
-		local data = fugitive.buffer_bytes(buf)
+		local data = objects.buffer_bytes(buf)
 		local tick = api.nvim_buf_get_changedtick(buf)
-		fugitive.write_index_blob(repo, path, data, state, 'Index entry changed. Reopen the comparison.')
+		objects.write_index_blob(repo, path, data, state, 'Index entry changed. Reopen the comparison.')
 		if api.nvim_buf_is_valid(buf) and api.nvim_buf_get_changedtick(buf) == tick then
 			vim.bo[buf].modified = false
 		end

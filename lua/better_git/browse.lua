@@ -611,9 +611,9 @@ local function current_context()
 	if v and v.repo then
 		return v.repo, nil, nil, v
 	end
-	local fugitive = require 'better_git.fugitive'
+	local objects = require 'better_git.objects'
 	local name = api.nvim_buf_get_name(buf)
-	local parsed_uri = fugitive.parse_uri(name)
+	local parsed_uri = objects.parse_uri(name)
 	if parsed_uri then
 		local repo, err = sync_discover(parsed_uri.gitdir)
 		assert(repo, err)
@@ -640,7 +640,7 @@ local function current_context()
 	return assert(repo, err), nil, nil, nil
 end
 
----Execute `:GBrowse` for the current file, range, revision, or Better Git view.
+---Execute `:BetterGit browse` for the current file, range, revision, or Better Git view.
 ---@param opts table Command options table from `nvim_create_user_command`.
 ---@return string url
 function M.open(opts)
@@ -731,7 +731,7 @@ function M.open(opts)
 	return emit_url(url, opts.bang)
 end
 
-local function complete_browse(lead)
+function M.complete(lead)
 	local ok, repo = pcall(current_context)
 	if not ok or not repo then
 		return vim.fn.getcompletion(lead, 'file')
@@ -757,13 +757,6 @@ local function complete_browse(lead)
 		end
 	end
 	return out
-end
-
----Register `:GBrowse` Ex command (idempotent).
-function M.setup()
-	api.nvim_create_user_command('GBrowse', function(opts)
-		M.open(opts)
-	end, { nargs = '*', range = true, bang = true, complete = complete_browse })
 end
 
 return M

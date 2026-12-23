@@ -18,10 +18,7 @@ vim.api.nvim_create_autocmd('VimEnter', {
 				assert(package.loaded['blink.pairs'])
 				assert(vim.fn.maparg('<Tab>', 'i', false, true).desc == 'Select next completion or snippet tabstop')
 				assert(package.loaded.better_git)
-				assert(vim.g.loaded_fugitive == nil)
-				for _, cmd in ipairs { ':BetterGit', ':Git', ':G', ':Gedit', ':Gdiffsplit', ':GBrowse' } do
-					assert(vim.fn.exists(cmd) == 2, 'Missing command: ' .. cmd)
-				end
+				assert(vim.fn.exists ':BetterGit' == 2)
 				for _, plug in ipairs {
 					'<Plug>(better-git-status)',
 					'<Plug>(better-git-file)',

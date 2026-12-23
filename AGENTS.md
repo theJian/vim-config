@@ -79,7 +79,7 @@ nvim --headless -u NONE -i NONE -l tests/better_git_scale.lua
 nvim --headless -u NONE -i NONE -l tests/better_git_visuals.lua
 nvim --headless -u NONE -i NONE -l tests/better_git_menus.lua
 nvim --headless -u NONE -i NONE -l tests/better_git_lazygit.lua
-nvim --headless -u NONE -i NONE -l tests/better_git_fugitive.lua
+nvim --headless -u NONE -i NONE -l tests/better_git_objects.lua
 nvim --headless -u NONE -i NONE -l tests/better_statusline.lua
 nvim --headless -u NONE -i NONE -l tests/prelude.lua
 nvim --headless -u NONE -i NONE -l tests/indent.lua
