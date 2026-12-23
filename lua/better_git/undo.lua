@@ -7,12 +7,11 @@ local M = {}
 local states = {}
 
 local function get_state(repo)
-	local s = states[repo.common]
+	local s = states[repo.root]
 	if not s then
-		s = { root = repo.root, redo = {} }
-		states[repo.common] = s
+		s = { common = repo.common, redo = {} }
+		states[repo.root] = s
 	end
-	s.root = repo.root
 	return s
 end
 
@@ -31,7 +30,7 @@ local function sync_git_info(root)
 	end
 	local top_res = run { 'log', '-g', '-1', '--format=%H%x00%gs', 'HEAD' }
 	local top = top_res.code == 0 and (top_res.stdout:gsub('\n$', '')) or ''
-	return oid, branch, top
+	return { oid = oid, branch = branch, top = top }
 end
 
 local function head_info(repo)
@@ -44,23 +43,18 @@ local function head_info(repo)
 	end
 	local top_res = jobs.git(repo, { 'log', '-g', '-1', '--format=%H%x00%gs', 'HEAD' }, { allow_failure = true })
 	local top = top_res.code == 0 and (top_res.stdout:gsub('\n$', '')) or ''
-	return oid, branch, top
+	return { oid = oid, branch = branch, top = top }
 end
 
-local function external_changed(state, oid, branch, top)
-	if state.last_oid == nil then
-		return false
-	end
-	return oid ~= state.last_oid or branch ~= state.last_branch or top ~= state.last_top
+local function changed(previous, current)
+	return previous and (previous.oid ~= current.oid or previous.branch ~= current.branch or previous.top ~= current.top)
 end
 
 local function clear_history(state)
 	state.timeline = nil
 	state.cursor = nil
 	state.redo = {}
-	state.last_oid = nil
-	state.last_branch = nil
-	state.last_top = nil
+	state.last = nil
 end
 
 local au_group = api.nvim_create_augroup('BetterGitUndo', { clear = true })
@@ -69,10 +63,9 @@ api.nvim_create_autocmd('User', {
 	pattern = 'BetterGitChanged',
 	callback = function(ev)
 		local target = ev.data and ev.data.common
-		for common, state in pairs(states) do
-			if (not target or target == common) and not state.in_progress and state.last_oid ~= nil then
-				local oid, branch, top = sync_git_info(state.root)
-				if external_changed(state, oid, branch, top) then
+		for root, state in pairs(states) do
+			if (not target or target == state.common) and not state.in_progress and state.last then
+				if changed(state.last, sync_git_info(root)) then
 					clear_history(state)
 				end
 			end
@@ -142,16 +135,26 @@ local function format_state(oid, branch)
 	return short .. ' (detached)'
 end
 
-local function execute_transition(repo, state, cur_branch, target_oid, target_branch)
+local function execute_transition(repo, state, preview, target_oid, target_branch)
 	if not status.saved(repo) then
 		return false
 	end
 	state.in_progress = true
 	local ok, err = pcall(jobs.transaction, repo, function()
 		guard_clean(repo)
-		if target_branch and target_branch ~= cur_branch and branch_matches(repo, target_branch, target_oid) then
+		local switching = target_branch and target_branch ~= preview.branch
+		if switching and not branch_matches(repo, target_branch, target_oid) then
+			clear_history(state)
+			error('Target branch changed since preview. Retry undo/redo.', 0)
+		end
+		local current = head_info(repo)
+		if changed(preview, current) or not state.last or changed(state.last, current) then
+			clear_history(state)
+			error('HEAD changed since preview. Retry undo/redo.', 0)
+		end
+		if switching then
 			jobs.git(repo, { 'switch', '--', target_branch }, { write = true })
-		elseif not target_branch and cur_branch then
+		elseif not target_branch and preview.branch then
 			jobs.git(repo, { 'switch', '--detach', target_oid }, { write = true })
 		else
 			jobs.git(repo, { 'reset', '--keep', target_oid }, { write = true })
@@ -161,10 +164,7 @@ local function execute_transition(repo, state, cur_branch, target_oid, target_br
 	if not ok then
 		error(err, 0)
 	end
-	local oid, branch, top = sync_git_info(repo.root)
-	state.last_oid = oid
-	state.last_branch = branch
-	state.last_top = top
+	state.last = sync_git_info(repo.root)
 	return true
 end
 
@@ -191,15 +191,17 @@ end
 ---@param repo table Repository handle.
 function M.undo(repo)
 	guard_clean(repo)
-	local cur_oid, cur_branch, cur_top = head_info(repo)
+	local current = head_info(repo)
+	local cur_oid, cur_branch = current.oid, current.branch
 	assert(cur_oid ~= '', 'Nothing to undo')
 	local state = get_state(repo)
-	if external_changed(state, cur_oid, cur_branch, cur_top) then
+	if changed(state.last, current) then
 		clear_history(state)
 	end
 	if not state.timeline then
 		state.timeline = read_reflog(repo)
 		state.cursor = #state.timeline
+		state.last = current
 	end
 	local idx = state.cursor or 0
 	local entry, target_oid, target_branch
@@ -224,7 +226,7 @@ function M.undo(repo)
 	if jobs.choose('Undo: ' .. preview, { 'Cancel', 'Undo' }) ~= 'Undo' then
 		return
 	end
-	if not execute_transition(repo, state, cur_branch, target_oid, target_branch) then
+	if not execute_transition(repo, state, current, target_oid, target_branch) then
 		return
 	end
 	table.insert(state.redo, {
@@ -242,9 +244,10 @@ end
 ---@param repo table Repository handle.
 function M.redo(repo)
 	guard_clean(repo)
-	local cur_oid, cur_branch, cur_top = head_info(repo)
+	local current = head_info(repo)
+	local cur_oid, cur_branch = current.oid, current.branch
 	local state = get_state(repo)
-	if external_changed(state, cur_oid, cur_branch, cur_top) then
+	if changed(state.last, current) then
 		clear_history(state)
 	end
 	local item = state.redo[#state.redo]
@@ -261,7 +264,7 @@ function M.redo(repo)
 	if jobs.choose('Redo: ' .. preview, { 'Cancel', 'Redo' }) ~= 'Redo' then
 		return
 	end
-	if not execute_transition(repo, state, cur_branch, item.to_oid, target_branch) then
+	if not execute_transition(repo, state, current, item.to_oid, target_branch) then
 		return
 	end
 	table.remove(state.redo)
@@ -272,7 +275,7 @@ end
 ---@param repo table
 ---@return integer
 function M.redo_count(repo)
-	local s = states[repo.common]
+	local s = states[repo.root]
 	return s and #s.redo or 0
 end
 

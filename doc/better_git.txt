@@ -273,7 +273,9 @@ Editors, shelving, undo/redo, WIP and processes ~
   rebase (`--autostash --rebase-merges` and `rebase.updateRefs`).
 - `gu` / `gU` (`undo` / `redo`) walk the `HEAD` reflog chronologically when
   the worktree has no staged/unstaged changes or conflicts, previewing each
-  step.
+  step. Each worktree has its own history. If HEAD, the current branch or
+  the target branch changes during confirmation, Better Git cancels the
+  operation. Run the command again to preview the updated history.
 - `:BetterGit do wip-toggle` and `wip-snapshot` store tracked snapshots under
   `refs/wip/better-git/` around Git writes and file saves.
 - `$` (`Processes`) displays running/completed jobs with 128 KiB output tails,

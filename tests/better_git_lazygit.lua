@@ -214,6 +214,80 @@ local function run_tests()
 		assert(not failure, failure)
 	end
 
+	-- Cancelled timelines, linked worktrees and changes during confirmation.
+	do
+		local dir, linked = root .. '/preview', root .. '/linked'
+		vim.fn.mkdir(dir, 'p')
+		git(dir, 'init', '-q', '-b', 'main')
+		git(dir, 'commit', '--allow-empty', '-qm', 'A')
+		git(dir, 'commit', '--allow-empty', '-qm', 'B')
+		local b = git(dir, 'rev-parse', 'HEAD')
+		local original_select = vim.ui.select
+		local done, failure
+		jobs.start(function()
+			local ok, err = pcall(function()
+				local repo = assert(status.discover(dir))
+				vim.ui.select = function(_, _, cb)
+					cb 'Cancel'
+				end
+				undo.undo(repo)
+				git(dir, 'commit', '--allow-empty', '-qm', 'C')
+				local c = git(dir, 'rev-parse', 'HEAD')
+				vim.ui.select = function(_, _, cb)
+					cb 'Undo'
+				end
+				undo.undo(repo)
+				assert(git(dir, 'rev-parse', 'HEAD') == b, 'Cancelled undo skipped B')
+
+				git(dir, 'worktree', 'add', '-qb', 'linked', linked)
+				local other = assert(status.discover(linked))
+				assert(undo.redo_count(other) == 0, 'Linked worktree inherited redo history')
+				git(linked, 'commit', '--allow-empty', '-qm', 'linked change')
+				undo.undo(other)
+				assert(git(linked, 'rev-parse', 'HEAD') == b and undo.redo_count(repo) == 1)
+
+				-- Switching branches at the same commit must invalidate the redo preview.
+				vim.ui.select = function(_, _, cb)
+					git(dir, 'switch', '-qc', 'unrelated')
+					cb 'Redo'
+				end
+				local redone, redo_err = pcall(undo.redo, repo)
+				assert(not redone and tostring(redo_err):find('HEAD changed', 1, true), tostring(redo_err))
+				assert(git(dir, 'branch', '--show-current') == 'unrelated')
+				assert(git(dir, 'rev-parse', 'HEAD') == b and undo.redo_count(repo) == 0)
+
+				-- Advancing HEAD on the same branch must also abort an undo.
+				git(dir, 'reset', '--keep', c)
+				local advanced
+				vim.ui.select = function(_, _, cb)
+					git(dir, 'commit', '--allow-empty', '-qm', 'D')
+					advanced = git(dir, 'rev-parse', 'HEAD')
+					cb 'Undo'
+				end
+				local undone, undo_err = pcall(undo.undo, repo)
+				assert(not undone and tostring(undo_err):find('HEAD changed', 1, true), tostring(undo_err))
+				assert(git(dir, 'rev-parse', 'HEAD') == advanced and undo.redo_count(repo) == 0)
+
+				-- A moved checkout target must never turn a branch switch into a reset.
+				git(dir, 'switch', '-q', 'main')
+				vim.ui.select = function(_, _, cb)
+					git(dir, 'branch', '-f', 'unrelated', c)
+					cb 'Undo'
+				end
+				local switched, switch_err = pcall(undo.undo, repo)
+				assert(not switched and tostring(switch_err):find('Target branch changed', 1, true), tostring(switch_err))
+				assert(git(dir, 'branch', '--show-current') == 'main' and git(dir, 'rev-parse', 'HEAD') == b)
+				assert(git(dir, 'rev-parse', 'unrelated') == c)
+			end)
+			done, failure = true, not ok and err
+		end)
+		wait(function()
+			return done
+		end, 'Undo preview test timed out')
+		vim.ui.select = original_select
+		assert(not failure, failure)
+	end
+
 	-- 2. Rewrite hardening (--autostash, rebase.updateRefs, rollback) & Log direct rewrite keys + Cherry-pick clipboard
 	do
 		local dir = root .. '/rewrite_repo'
