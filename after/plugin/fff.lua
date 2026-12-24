@@ -37,6 +37,6 @@ vim.keymap.set('n', '<leader>f', function()
 	require('fff').find_files()
 end, { desc = 'FFFind files' })
 
-vim.keymap.set('n', '<leader>g', function()
+vim.keymap.set('n', '<leader>F', function()
 	require('fff').live_grep()
 end, { desc = 'FFFind grep' })

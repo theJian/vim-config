@@ -23,7 +23,7 @@ end
 local function reset(mode)
 	pcall(vim.api.nvim_del_augroup_by_name, 'FffBackend')
 	pcall(vim.keymap.del, 'n', '<leader>f')
-	pcall(vim.keymap.del, 'n', '<leader>g')
+	pcall(vim.keymap.del, 'n', '<leader>F')
 	plugin_loaded, backend_ready = false, mode == 'warm'
 	download_error, broken_download = mode == 'cold-failure', mode == 'broken-download'
 	downloads, backend_loads, loads, file_pickers, grep_pickers, hook_errors = 0, 0, 0, 0, 0, {}
@@ -87,7 +87,7 @@ local ok, err = xpcall(function()
 	reset 'warm'
 	dofile(source)
 	local find = vim.fn.maparg('<leader>f', 'n', false, true).callback
-	local grep = vim.fn.maparg('<leader>g', 'n', false, true).callback
+	local grep = vim.fn.maparg('<leader>F', 'n', false, true).callback
 	changed('fff.nvim', 'update', true)
 	assert(downloads == 1, 'Updates must rebuild even when the backend is already loaded')
 	assert(vim.fn.maparg('<leader>f', 'n', false, true).callback == find, 'Update must preserve picker mappings')
@@ -110,7 +110,7 @@ local ok, err = xpcall(function()
 				true
 			)
 		)
-		assert(vim.fn.maparg('<leader>f', 'n') == '' and vim.fn.maparg('<leader>g', 'n') == '')
+		assert(vim.fn.maparg('<leader>f', 'n') == '' and vim.fn.maparg('<leader>F', 'n') == '')
 	end
 	print 'Verified fff warm/cold/restored startup, loader retries, updates, search mappings, and failures.'
 end, debug.traceback)
