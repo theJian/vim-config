@@ -116,10 +116,6 @@
       "rev": "0d334950099cd30a8e1ca520026f8da9ea1382fa",
       "src": "https://github.com/eraserhd/parinfer-rust"
     },
-    "vim-fugitive": {
-      "rev": "3b753cf8c6a4dcde6edee8827d464ba9b8c4a6f0",
-      "src": "https://github.com/tpope/vim-fugitive.git"
-    },
     "vim-markdown-composer": {
       "rev": "4f53f1c6e41c8fb916c50b50e18284d923f0f3cd",
       "src": "https://github.com/euclio/vim-markdown-composer"

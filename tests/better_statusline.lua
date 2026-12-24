@@ -97,12 +97,8 @@ local ok, err = xpcall(function()
 	for _, symbol in ipairs { '?', '↑', '↓', '↔' } do
 		assert(not status():find(symbol, 1, true), 'zero count displayed: ' .. symbol)
 	end
-	local function git_update(expected, event)
-		if event then
-			api.nvim_exec_autocmds(event, {})
-		else
-			api.nvim_exec_autocmds('User', { pattern = 'FugitiveChanged' })
-		end
+	local function git_update(expected)
+		api.nvim_exec_autocmds('FocusGained', {})
 		assert(
 			vim.wait(3000, function()
 				return status():find(expected, 1, true) ~= nil
@@ -125,7 +121,7 @@ local ok, err = xpcall(function()
 	git('config', 'user.email', 'test@example.com')
 	git('add', '.')
 	git('commit', '-m', 'save all changes')
-	git_update('status-test ', 'FocusGained')
+	git_update 'status-test '
 	assert(
 		vim.wait(3000, function()
 			return not status():find('+', 1, true) and not status():find('?', 1, true)
@@ -151,7 +147,7 @@ local ok, err = xpcall(function()
 	vim.fn.writefile({ 'upstream', 'two', 'three' }, temp .. '/sample.lua')
 	git('commit', '-am', 'upstream change')
 	git('checkout', 'status-test')
-	git_update('status-test  ↑1 ↓1', 'FocusGained')
+	git_update 'status-test  ↑1 ↓1'
 	local merge = vim.system({ 'git', '-C', temp, 'merge', 'upstream' }, { text = true }):wait()
 	assert(merge.code == 1, merge.stderr)
 	git_update 'status-test  ↑1 ↓1 ↔1'
