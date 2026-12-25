@@ -97,6 +97,9 @@ GUIDES						    *better-start-nvim-guides*
 Projects and workspaces		|better-start-nvim-projects-workspaces|
     Find project files, run project commands, and save named tab workspaces.
 
+Better Git			|better-start-nvim-better-git|
+    Magit-inspired Git status cockpit, inline diffs, and Interaction contract.
+
 Picker				|better-start-nvim-select|
     Search Lua values, use live providers, and configure picker callbacks.
 
