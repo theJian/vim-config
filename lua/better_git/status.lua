@@ -643,10 +643,20 @@ local function toggle_tab(st)
 	if node.kind == 'file' and not node.untracked and not node.submodule then
 		local dkey = diff_key_for(node.section_id, node.path)
 		if st.expanded_diffs[dkey] and st.diff_cache[dkey] then
-			buffer.toggle_fold_at(buf)
+			if vim.fn.foldclosed(node.start_line) == node.start_line then
+				buffer.toggle_fold_at(buf)
+			else
+				-- Remove inline diff lines while retaining diff_cache for instant re-expand.
+				st.expanded_diffs[dkey] = nil
+				rerender(st, false)
+			end
 			return
 		end
 		st.expanded_diffs[dkey] = true
+		if st.diff_cache[dkey] then
+			rerender(st, false)
+			return
+		end
 		fetch_diff(st, node.section_id, node, function(ok)
 			if ok and api.nvim_buf_is_valid(buf) then
 				rerender(st, false)
@@ -667,18 +677,15 @@ local function apply_visibility(st, level)
 	if api.nvim_win_get_buf(win) ~= buf then
 		return
 	end
+	if level == 2 then
+		st.expanded_diffs = {}
+	end
 	local snap = buffer.snapshot_state(buf)
 	local doc = build_doc(st)
 	local folded = {}
 	if level == 1 then
 		for _, n in ipairs(doc.nodes) do
 			if n.kind == 'section' and n.foldable then
-				folded[n.id] = true
-			end
-		end
-	elseif level == 2 then
-		for _, n in ipairs(doc.nodes) do
-			if n.kind == 'file' and n.foldable then
 				folded[n.id] = true
 			end
 		end

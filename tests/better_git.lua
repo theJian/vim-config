@@ -297,6 +297,7 @@ local ok, err = xpcall(function()
 		end
 	end
 	assert(staged_app_line)
+	local pre_expand_line = api.nvim_buf_get_lines(dbuf, staged_app_line - 1, staged_app_line, false)[1]
 	api.nvim_win_set_cursor(0, { staged_app_line, 0 })
 	api.nvim_feedkeys(vim.keycode '<Tab>', 'xt', false)
 	assert(
@@ -305,6 +306,31 @@ local ok, err = xpcall(function()
 		end),
 		'inline diff failed to expand on <Tab>'
 	)
+
+	-- Pressing <Tab> again collapses back to the exact pre-expand row and highlights.
+	api.nvim_win_set_cursor(0, { staged_app_line, 0 })
+	api.nvim_feedkeys(vim.keycode '<Tab>', 'xt', false)
+	assert(not buf_text(dbuf):find('+l4 STAGED', 1, true), 'second <Tab> must collapse inline diff')
+	assert(vim.fn.foldclosed(staged_app_line) == -1, 'collapsed file row must not leave a closed fold')
+	local collapsed_line = api.nvim_buf_get_lines(dbuf, staged_app_line - 1, staged_app_line, false)[1]
+	assert(collapsed_line == pre_expand_line, 'collapsed file row text must match pre-expand')
+	local row_ns = assert(require('better_git.buffer').state(dbuf)).ns
+	local marks = api.nvim_buf_get_extmarks(
+		dbuf,
+		row_ns,
+		{ staged_app_line - 1, 0 },
+		{ staged_app_line - 1, -1 },
+		{ details = true }
+	)
+	local seen_hl = {}
+	for _, mark in ipairs(marks) do
+		seen_hl[mark[4].hl_group] = true
+	end
+	assert(seen_hl.BetterGitFileModified and seen_hl.BetterGitFilePath, vim.inspect(seen_hl))
+
+	-- Third <Tab> re-expands immediately from cache.
+	api.nvim_feedkeys(vim.keycode '<Tab>', 'xt', false)
+	assert(buf_text(dbuf):find('+l4 STAGED', 1, true) ~= nil, 'third <Tab> must re-expand from cache')
 
 	-- Verify cursor & expanded diff survive refresh (gr / FocusGained).
 	local staged_plus_line

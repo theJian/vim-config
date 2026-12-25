@@ -137,6 +137,8 @@ local ok, err = xpcall(function()
 	vim.wo[origin_win].signcolumn = 'yes:2'
 	vim.wo[origin_win].wrap = true
 	vim.wo[origin_win].foldexpr = '0'
+	vim.wo[origin_win].fillchars = 'fold:.'
+	vim.wo[origin_win].winhighlight = 'Search:IncSearch'
 
 	local win = buffer.display(buf, {})
 	assert(not vim.wo[win].wrap)
@@ -144,6 +146,9 @@ local ok, err = xpcall(function()
 	assert(not vim.wo[win].relativenumber)
 	assert(vim.wo[win].signcolumn == 'no')
 	assert(vim.wo[win].foldmethod == 'expr')
+	assert(vim.wo[win].foldtext == '')
+	assert(vim.wo[win].fillchars == 'fold: ')
+	assert(vim.wo[win].winhighlight == 'Folded:Normal')
 
 	local doc = {
 		lines = {
@@ -242,6 +247,8 @@ local ok, err = xpcall(function()
 	assert(vim.wo[origin_win].signcolumn == 'yes:2')
 	assert(vim.wo[origin_win].wrap == true)
 	assert(vim.wo[origin_win].foldexpr == '0')
+	assert(vim.wo[origin_win].fillchars == 'fold:.')
+	assert(vim.wo[origin_win].winhighlight == 'Search:IncSearch')
 end, debug.traceback)
 
 if not ok then

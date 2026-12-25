@@ -20,6 +20,8 @@ local managed_win_opts = {
 	'foldtext',
 	'foldlevel',
 	'foldcolumn',
+	'fillchars',
+	'winhighlight',
 }
 
 local function capture_normal_win_opts(win)
@@ -71,9 +73,12 @@ local function apply_window_opts(win, buf, fallback_win)
 	vim.wo[win].foldenable = true
 	vim.wo[win].foldmethod = 'expr'
 	vim.wo[win].foldexpr = "v:lua.require'better_git.buffer'.foldexpr(v:lnum)"
-	vim.wo[win].foldtext = "v:lua.require'better_git.buffer'.foldtext()"
+	-- Transparent native foldtext preserves extmark colors without Folded/fillchar overrides.
+	vim.wo[win].foldtext = ''
 	vim.wo[win].foldlevel = 99
 	vim.wo[win].foldcolumn = '0'
+	vim.wo[win].fillchars = 'fold: '
+	vim.wo[win].winhighlight = 'Folded:Normal'
 	local state = states[buf]
 	if state then
 		vim.b[buf].better_git_repo = state.repo
@@ -130,13 +135,6 @@ function M.foldexpr(lnum)
 		return '0'
 	end
 	return state.fold_levels[lnum] or '0'
-end
-
----@return string
-function M.foldtext()
-	local line = vim.fn.getline(vim.v.foldstart)
-	local count = vim.v.foldend - vim.v.foldstart
-	return ('%s  … (%d lines)'):format(line, count)
 end
 
 ---@param opts { name: string, filetype: string, repo: string, view: string }
