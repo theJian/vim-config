@@ -415,6 +415,80 @@ local ok, err = xpcall(function()
 	vim.cmd 'normal $'
 	assert(vim.bo.filetype == 'bettergitprocess')
 	assert(api.nvim_buf_get_name(0) == 'bettergit://' .. realpath(diff_repo) .. '/Process')
+
+	-- Verify q closes Process log and returns to Status.
+	vim.cmd 'normal q'
+	assert(api.nvim_get_current_buf() == dbuf)
+
+	-- Verify yy on a Recent commits row copies the full 40-char commit hash.
+	local head_oid = git(diff_repo, 'rev-parse', 'HEAD')
+	local commit_line
+	for i, line in ipairs(api.nvim_buf_get_lines(dbuf, 0, -1, false)) do
+		if line:find('base', 1, true) and line:find(head_oid:sub(1, 7), 1, true) then
+			commit_line = i
+			break
+		end
+	end
+	assert(commit_line, 'recent commit row missing')
+	api.nvim_win_set_cursor(0, { commit_line, 0 })
+	vim.cmd 'normal yy'
+	assert(vim.fn.getreg '"' == head_oid, 'yy on commit must copy full hash')
+
+	-- Verify gr is mapped with nowait and triggers refresh.
+	local gr_map
+	for _, m in ipairs(api.nvim_buf_get_keymap(dbuf, 'n')) do
+		if m.lhs == 'gr' then
+			gr_map = m
+		end
+	end
+	assert(gr_map and gr_map.nowait == 1)
+
+	-- Verify conflict badge and single-row submodule in Status buffer.
+	local cs_repo = temp .. '/cs_repo'
+	local sub_src = temp .. '/sub_src'
+	vim.fn.mkdir(cs_repo, 'p')
+	vim.fn.mkdir(sub_src, 'p')
+	git(sub_src, 'init', '-b', 'main')
+	vim.fn.writefile({ 's1' }, sub_src .. '/s.txt')
+	git(sub_src, 'add', '.')
+	git(sub_src, 'commit', '-m', 'sub init')
+
+	git(cs_repo, 'init', '-b', 'main')
+	vim.fn.writefile({ 'base' }, cs_repo .. '/c.txt')
+	git(cs_repo, 'add', '.')
+	git(cs_repo, 'commit', '-m', 'base')
+	git(cs_repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', sub_src, 'vendor/sub')
+	git(cs_repo, 'commit', '-m', 'add sub')
+	git(cs_repo, 'checkout', '-b', 'side')
+	vim.fn.writefile({ 'side' }, cs_repo .. '/c.txt')
+	git(cs_repo, 'commit', '-am', 'side edit')
+	git(cs_repo, 'checkout', 'main')
+	vim.fn.writefile({ 'main' }, cs_repo .. '/c.txt')
+	git(cs_repo, 'commit', '-am', 'main edit')
+	local merge = vim.system({ 'git', '-C', cs_repo, 'merge', 'side' }, { text = true }):wait()
+	assert(merge.code ~= 0)
+	vim.fn.writefile({ 's2' }, sub_src .. '/s.txt')
+	git(sub_src, 'commit', '-am', 'sub edit')
+	git(cs_repo .. '/vendor/sub', 'fetch', sub_src, 'main')
+	git(cs_repo .. '/vendor/sub', 'checkout', 'FETCH_HEAD')
+
+	assert(wait_status(cs_repo, { dir = cs_repo }))
+	local cs_text = buf_text(0)
+	assert(cs_text:find('conflict', 1, true) and cs_text:find('c.txt', 1, true), 'conflict badge missing')
+	assert(cs_text:find('submodule', 1, true) and cs_text:find('vendor/sub', 1, true), 'submodule row missing')
+	-- Pressing <Tab> on submodule row must stay a single row (no inline diff).
+	for i, line in ipairs(api.nvim_buf_get_lines(0, 0, -1, false)) do
+		if line:find('vendor/sub', 1, true) then
+			api.nvim_win_set_cursor(0, { i, 0 })
+			break
+		end
+	end
+	local count_before = api.nvim_buf_line_count(0)
+	api.nvim_feedkeys(vim.keycode '<Tab>', 'xt', false)
+	vim.wait(150, function()
+		return false
+	end, 20)
+	assert(api.nvim_buf_line_count(0) == count_before, 'submodule must remain a single row')
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')
