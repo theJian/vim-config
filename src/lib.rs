@@ -148,7 +148,7 @@ unsafe fn write_json_output(
 /// `capacity` writable bytes. `out_needed`, if non-null, must point to writable
 /// aligned storage for one `usize`. Regions must not overlap.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ffi_git_discover_v1(
+pub unsafe extern "C" fn ffi_git_discover(
     path: *const c_char,
     out: *mut c_char,
     capacity: usize,
@@ -176,12 +176,12 @@ pub unsafe extern "C" fn ffi_git_discover_v1(
 /// unborn branches, detached HEAD, upstream/push targets, categorized file
 /// entries, stashes, unpulled/unpushed commits, and recent commits.
 /// `max_recent == 0` uses the default limit (10).
-/// Return codes and `out_needed` follow `ffi_git_discover_v1`.
+/// Return codes and `out_needed` follow `ffi_git_discover`.
 ///
 /// # Safety
-/// Same pointer validity and non-overlap requirements as `ffi_git_discover_v1`.
+/// Same pointer validity and non-overlap requirements as `ffi_git_discover`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ffi_git_status_v1(
+pub unsafe extern "C" fn ffi_git_repo_status(
     path: *const c_char,
     max_recent: usize,
     out: *mut c_char,
@@ -210,14 +210,14 @@ pub unsafe extern "C" fn ffi_git_status_v1(
 /// matching (`disable_pathspec_match(true)`). `staged != 0` diffs `HEAD -> index`;
 /// `staged == 0` diffs `index -> workdir`. `old_path` may be null or empty.
 /// `max_bytes == 0` uses the default limit (256 KiB).
-/// Return codes and `out_needed` follow `ffi_git_discover_v1`.
+/// Return codes and `out_needed` follow `ffi_git_discover`.
 ///
 /// # Safety
 /// `path` and `file_path` must be valid NUL-terminated byte strings.
 /// `old_path`, if non-null, must be a valid NUL-terminated byte string.
-/// `out` and `out_needed` follow `ffi_git_discover_v1`.
+/// `out` and `out_needed` follow `ffi_git_discover`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ffi_git_diff_file_v1(
+pub unsafe extern "C" fn ffi_git_diff_file(
     path: *const c_char,
     file_path: *const c_char,
     old_path: *const c_char,

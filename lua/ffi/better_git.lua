@@ -1,6 +1,6 @@
 ---@mod ffi.better_git Asynchronous structured Git queries through Rust git2
 ---@brief [[
----Lazily wraps the versioned `*_v1` Rust/git2 exports in the shared native
+---Lazily wraps the structured Rust/git2 exports in the shared native
 ---library (`libffi`). All queries execute on libuv worker threads and decode
 ---their structured JSON payloads on Neovim's main loop.
 ---
@@ -13,9 +13,9 @@ local M = {}
 local pending = {}
 
 local cdef = [[
-	int32_t ffi_git_discover_v1(const char *path, char *out, size_t capacity, size_t *out_needed);
-	int32_t ffi_git_status_v1(const char *path, size_t max_recent, char *out, size_t capacity, size_t *out_needed);
-	int32_t ffi_git_diff_file_v1(
+	int32_t ffi_git_discover(const char *path, char *out, size_t capacity, size_t *out_needed);
+	int32_t ffi_git_repo_status(const char *path, size_t max_recent, char *out, size_t capacity, size_t *out_needed);
+	int32_t ffi_git_diff_file(
 		const char *path,
 		const char *file_path,
 		const char *old_path,
@@ -38,9 +38,9 @@ local function ensure_library()
 		local ffi = require 'ffi'
 		ffi.cdef(cdef)
 		local lib = ffi.load(loader.path)
-		assert(lib.ffi_git_discover_v1, 'native library is missing ffi_git_discover_v1')
-		assert(lib.ffi_git_status_v1, 'native library is missing ffi_git_status_v1')
-		assert(lib.ffi_git_diff_file_v1, 'native library is missing ffi_git_diff_file_v1')
+		assert(lib.ffi_git_discover, 'native library is missing ffi_git_discover')
+		assert(lib.ffi_git_repo_status, 'native library is missing ffi_git_repo_status')
+		assert(lib.ffi_git_diff_file, 'native library is missing ffi_git_diff_file')
 	end)
 	if ok then
 		library_path = loader.path
@@ -71,11 +71,11 @@ local function worker(lib_path, decls, kind, dir, arg1, arg2, flag, limit_bytes)
 			local out = ffi.new('char[?]', capacity)
 			local size
 			if kind == 'discover' then
-				size = lib.ffi_git_discover_v1(dir, out, capacity, needed)
+				size = lib.ffi_git_discover(dir, out, capacity, needed)
 			elseif kind == 'status' then
-				size = lib.ffi_git_status_v1(dir, arg1, out, capacity, needed)
+				size = lib.ffi_git_repo_status(dir, arg1, out, capacity, needed)
 			else
-				size = lib.ffi_git_diff_file_v1(dir, arg1, arg2 ~= '' and arg2 or nil, flag, limit_bytes, out, capacity, needed)
+				size = lib.ffi_git_diff_file(dir, arg1, arg2 ~= '' and arg2 or nil, flag, limit_bytes, out, capacity, needed)
 			end
 			if size >= 0 then
 				return ffi.string(out, size), nil

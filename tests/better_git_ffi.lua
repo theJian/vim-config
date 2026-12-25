@@ -1,4 +1,4 @@
--- Exercise the versioned Rust *_v1 exports through lua/ffi/better_git.lua
+-- Exercise the structured Rust/git2 exports through lua/ffi/better_git.lua
 -- against isolated temporary repositories.
 -- Run after cargo build --release:
 --   /usr/local/bin/nvim --headless -u NONE -i NONE -l tests/better_git_ffi.lua
