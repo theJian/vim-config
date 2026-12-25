@@ -240,6 +240,181 @@ local ok, err = xpcall(function()
 	assert(not expanded_text:find('… 7 more', 1, true), 'expanding truncation row should reveal remaining items')
 	assert(expanded_text:find('space name 你好.txt', 1, true))
 	assert(expanded_text:find('nl\\nname.txt', 1, true))
+
+	-- 6. Inline diffs, staged hunk matching-line visit, badges, o/gO/O, yy, refresh & state preservation.
+	local diff_repo = temp .. '/diff_repo'
+	vim.fn.mkdir(diff_repo, 'p')
+	git(diff_repo, 'init', '-b', 'main')
+	local initial_lines = { 'l1', 'l2', 'l3', 'l4', 'l5', 'l6' }
+	vim.fn.writefile(initial_lines, diff_repo .. '/app.lua')
+	vim.fn.writefile({ 'ren' }, diff_repo .. '/old.lua')
+	vim.fn.writefile({ 'del' }, diff_repo .. '/del.lua')
+	vim.fn.writefile({ 'typ' }, diff_repo .. '/typ.lua')
+	local bf = assert(io.open(diff_repo .. '/bin.dat', 'wb'))
+	bf:write 'a\0b\0c'
+	bf:close()
+	git(diff_repo, 'add', '.')
+	git(diff_repo, 'commit', '-m', 'base')
+
+	-- Stage a change on line 4 of app.lua and a rename.
+	local staged_lines = { 'l1', 'l2', 'l3', 'l4 STAGED', 'l5', 'l6' }
+	vim.fn.writefile(staged_lines, diff_repo .. '/app.lua')
+	git(diff_repo, 'add', 'app.lua')
+	git(diff_repo, 'mv', 'old.lua', 'new.lua')
+	-- Unstaged edits: delete, typechange, binary.
+	vim.fn.delete(diff_repo .. '/del.lua')
+	vim.fn.delete(diff_repo .. '/typ.lua')
+	vim.uv.fs_symlink('app.lua', diff_repo .. '/typ.lua')
+	local bf2 = assert(io.open(diff_repo .. '/bin.dat', 'wb'))
+	bf2:write 'x\0y\0z\0w'
+	bf2:close()
+
+	assert(wait_status(diff_repo, { dir = diff_repo }))
+	local dbuf = api.nvim_get_current_buf()
+	local dtext = buf_text(dbuf)
+	assert(dtext:find('renamed', 1, true) and dtext:find('old.lua -> new.lua', 1, true))
+	assert(dtext:find('deleted', 1, true))
+	assert(dtext:find('typechange', 1, true))
+	assert(dtext:find('binary', 1, true))
+
+	-- Find staged app.lua line and expand inline diff with <Tab>.
+	local staged_app_line
+	for i, line in ipairs(api.nvim_buf_get_lines(dbuf, 0, -1, false)) do
+		if line:find('app.lua', 1, true) then
+			staged_app_line = i
+			break
+		end
+	end
+	assert(staged_app_line)
+	api.nvim_win_set_cursor(0, { staged_app_line, 0 })
+	api.nvim_feedkeys(vim.keycode '<Tab>', 'xt', false)
+	assert(
+		vim.wait(5000, function()
+			return buf_text(dbuf):find('+l4 STAGED', 1, true) ~= nil
+		end),
+		'inline diff failed to expand on <Tab>'
+	)
+
+	-- Verify cursor & expanded diff survive refresh (gr / FocusGained).
+	local staged_plus_line
+	for i, line in ipairs(api.nvim_buf_get_lines(dbuf, 0, -1, false)) do
+		if line:find('+l4 STAGED', 1, true) then
+			staged_plus_line = i
+			break
+		end
+	end
+	assert(staged_plus_line)
+	api.nvim_win_set_cursor(0, { staged_plus_line, 0 })
+	local st_obj = status.state(diff_repo)
+	api.nvim_exec_autocmds('FocusGained', {})
+	assert(
+		vim.wait(5000, function()
+			return st_obj.data ~= nil and buf_text(dbuf):find('+l4 STAGED', 1, true) ~= nil
+		end)
+	)
+	assert(api.nvim_buf_get_lines(dbuf, api.nvim_win_get_cursor(0)[1] - 1, api.nvim_win_get_cursor(0)[1], false)[1]:find('+l4 STAGED', 1, true))
+
+	-- Verify Debounced BufWritePost inside repo refreshes, outside is ignored.
+	local before_gen = st_obj.generation
+	local ext_file = temp .. '/outside_write.txt'
+	vim.fn.writefile({ 'ext' }, ext_file)
+	api.nvim_exec_autocmds('BufWritePost', { pattern = ext_file })
+	vim.wait(250, function()
+		return false
+	end, 25)
+	assert(st_obj.generation == before_gen, 'external BufWritePost must be ignored')
+
+	local inner_file = diff_repo .. '/inside_write.txt'
+	vim.fn.writefile({ 'inner' }, inner_file)
+	local inner_buf = vim.fn.bufadd(inner_file)
+	vim.fn.bufload(inner_buf)
+	api.nvim_exec_autocmds('BufWritePost', { buffer = inner_buf })
+	assert(
+		vim.wait(2000, function()
+			return st_obj.generation > before_gen
+		end),
+		'repo BufWritePost must trigger debounced refresh'
+	)
+
+	-- Verify <CR> on staged hunk line visits editable worktree file at line 4.
+	api.nvim_set_current_buf(dbuf)
+	for i, line in ipairs(api.nvim_buf_get_lines(dbuf, 0, -1, false)) do
+		if line:find('+l4 STAGED', 1, true) then
+			api.nvim_win_set_cursor(0, { i, 0 })
+			break
+		end
+	end
+	vim.cmd 'normal \r'
+	assert(api.nvim_buf_get_name(0) == realpath(diff_repo) .. '/app.lua')
+	assert(api.nvim_win_get_cursor(0)[1] == 4, 'staged hunk <CR> must jump to matching line 4')
+
+	-- Verify o (split), gO (vsplit), O (tab) from Status.
+	api.nvim_set_current_buf(dbuf)
+	local w0 = #api.nvim_list_wins()
+	vim.cmd 'normal o'
+	assert(#api.nvim_list_wins() == w0 + 1)
+	assert(api.nvim_buf_get_name(0) == realpath(diff_repo) .. '/app.lua')
+	api.nvim_win_close(0, true)
+
+	api.nvim_set_current_buf(dbuf)
+	vim.cmd 'normal gO'
+	assert(#api.nvim_list_wins() == w0 + 1)
+	api.nvim_win_close(0, true)
+
+	local t0 = #api.nvim_list_tabpages()
+	api.nvim_set_current_buf(dbuf)
+	vim.cmd 'normal O'
+	assert(#api.nvim_list_tabpages() == t0 + 1)
+	api.nvim_win_close(0, true)
+
+	-- Verify yy copies raw path / commit full hash.
+	api.nvim_set_current_buf(dbuf)
+	for i, line in ipairs(api.nvim_buf_get_lines(dbuf, 0, -1, false)) do
+		if line:find('app.lua', 1, true) then
+			api.nvim_win_set_cursor(0, { i, 0 })
+			break
+		end
+	end
+	vim.cmd 'normal yy'
+	assert(vim.fn.getreg '"' == 'app.lua')
+
+	-- Verify <S-Tab> cycles visibility levels (level 1 collapses sections).
+	local sec_closed = false
+	for _ = 1, 4 do
+		if sec_closed then
+			break
+		end
+		api.nvim_feedkeys(vim.keycode '<S-Tab>', 'xt', false)
+		vim.wait(100, function()
+			return false
+		end, 20)
+		for i, line in ipairs(api.nvim_buf_get_lines(dbuf, 0, -1, false)) do
+			if line:find('^Staged changes') and vim.fn.foldclosed(i) == i then
+				sec_closed = true
+			end
+		end
+	end
+	assert(sec_closed, '<S-Tab> cycle must collapse sections at headings level')
+
+	-- Verify ? popup lists every Status buffer mapping.
+	local qm
+	for _, m in ipairs(api.nvim_buf_get_keymap(dbuf, 'n')) do
+		if m.lhs == '?' then
+			qm = m
+		end
+	end
+	assert(qm and qm.callback)
+	qm.callback()
+	local htext = buf_text(0)
+	for _, key in ipairs { '<Tab>', '<S-Tab>', ']]', '[[', ']c', '[c', '<CR>', 'o', 'gO', 'O', 'gr', 'yy', '$', 'q' } do
+		assert(htext:find(key, 1, true), 'Status ? help missing ' .. key)
+	end
+	api.nvim_win_close(0, true)
+
+	-- Verify $ opens per-repository Process log.
+	vim.cmd 'normal $'
+	assert(vim.bo.filetype == 'bettergitprocess')
+	assert(api.nvim_buf_get_name(0) == 'bettergit://' .. realpath(diff_repo) .. '/Process')
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')

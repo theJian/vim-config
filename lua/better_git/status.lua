@@ -15,6 +15,13 @@ local repos = {}
 
 local section_cap = 200
 local auto_fold_threshold = 10
+local max_diff_bytes = 256 * 1024
+local max_batch_diffs = 20
+local write_debounce_ms = 150
+
+local refresh_initialized = false
+---@type table<string, uv.uv_timer_t>
+local write_timers = {}
 
 local function normalize_dir(path)
 	local p = vim.fn.fnamemodify(path, ':p')
@@ -159,7 +166,220 @@ local function append_section(st, lines, hls, nodes, default_folded, spec)
 	end
 end
 
-local function build_doc(st)
+local function diff_key_for(sec_id, path)
+	return sec_id .. ':' .. path
+end
+
+local function is_inside_repo(root, file_path)
+	if not file_path or file_path == '' then
+		return false
+	end
+	local norm = normalize_dir(file_path)
+	return norm == root or norm:sub(1, #root + 1) == root .. '/'
+end
+
+local function ensure_refresh_autocmds()
+	if refresh_initialized then
+		return
+	end
+	refresh_initialized = true
+	local aug = api.nvim_create_augroup('BetterGitRefresh', { clear = true })
+	api.nvim_create_autocmd('FocusGained', {
+		group = aug,
+		callback = function()
+			for root, st in pairs(repos) do
+				if api.nvim_buf_is_valid(st.buf) then
+					M.refresh(root)
+				end
+			end
+		end,
+	})
+	api.nvim_create_autocmd('BufWritePost', {
+		group = aug,
+		callback = function(ev)
+			if not ev.file or ev.file == '' then
+				return
+			end
+			for root, st in pairs(repos) do
+				if api.nvim_buf_is_valid(st.buf) and is_inside_repo(root, ev.file) then
+					local timer = write_timers[root]
+					if timer then
+						timer:stop()
+						timer:close()
+					end
+					timer = assert(vim.uv.new_timer())
+					write_timers[root] = timer
+					timer:start(
+						write_debounce_ms,
+						0,
+						vim.schedule_wrap(function()
+							if write_timers[root] == timer then
+								write_timers[root] = nil
+							end
+							timer:stop()
+							timer:close()
+							if repos[root] and api.nvim_buf_is_valid(repos[root].buf) then
+								M.refresh(root)
+							end
+						end)
+					)
+				end
+			end
+		end,
+	})
+	api.nvim_create_autocmd('User', {
+		group = aug,
+		pattern = 'BetterGitChanged',
+		callback = function(ev)
+			local repo = ev.data and ev.data.repo
+			if not repo then
+				return
+			end
+			local key = normalize_dir(repo)
+			if repos[key] and api.nvim_buf_is_valid(repos[key].buf) then
+				M.refresh(key)
+			end
+		end,
+	})
+end
+
+local function render_inline_diff(lines, hls, nodes, diff, dkey, item, sec_id, is_staged)
+	if diff.submodule then
+		local lno = #lines + 1
+		local text = '    (submodule)'
+		lines[lno] = text
+		hls[#hls + 1] = { lno - 1, 0, #text, 'BetterGitMuted' }
+		return
+	end
+	if diff.binary then
+		local lno = #lines + 1
+		local text = '    (binary file changed)'
+		lines[lno] = text
+		hls[#hls + 1] = { lno - 1, 0, #text, 'BetterGitFileBinary' }
+		return
+	end
+	local hunks = diff.hunks or {}
+	if #hunks == 0 then
+		local lno = #lines + 1
+		local text = item.status == 'conflict' and '    (conflicted file; resolve in worktree)' or '    (no textual diff)'
+		lines[lno] = text
+		hls[#hls + 1] = { lno - 1, 0, #text, 'BetterGitMuted' }
+		return
+	end
+
+	for h_idx, hunk in ipairs(hunks) do
+		local hline = #lines + 1
+		local htext = '    ' .. buffer.display_text(hunk.header or '@@')
+		lines[hline] = htext
+		hls[#hls + 1] = { hline - 1, 4, #htext, 'BetterGitDiffHunkHeader' }
+		local hstart_target = math.max(1, tonumber(hunk.new_start) or 1)
+		local h_lines = hunk.lines or {}
+		for l_idx, dl in ipairs(h_lines) do
+			local origin = dl.origin or ' '
+			local content = buffer.display_text(dl.content or '')
+			local lno = #lines + 1
+			local text = '    ' .. origin .. content
+			lines[lno] = text
+			local hl = 'BetterGitDiffContext'
+			if origin == '+' then
+				hl = 'BetterGitDiffAdd'
+			elseif origin == '-' then
+				hl = 'BetterGitDiffDelete'
+			elseif origin ~= ' ' then
+				hl = 'BetterGitDiffMeta'
+			end
+			hls[#hls + 1] = { lno - 1, 4, #text, hl }
+			local new_l = dl.new_lineno ~= vim.NIL and tonumber(dl.new_lineno) or nil
+			local old_l = dl.old_lineno ~= vim.NIL and tonumber(dl.old_lineno) or nil
+			local target_line = math.max(1, new_l or old_l or hstart_target)
+			nodes[#nodes + 1] = {
+				id = ('dline:%s:%d:%d'):format(dkey, h_idx, l_idx),
+				kind = 'diff_line',
+				level = 4,
+				start_line = lno,
+				end_line = lno,
+				foldable = false,
+				section_id = sec_id,
+				staged = is_staged,
+				path = item.path,
+				old_path = item.old_path ~= vim.NIL and item.old_path or nil,
+				status = item.status,
+				target_line = target_line,
+				parent_hunk_line = hline,
+				yank = item.path,
+			}
+		end
+		local hend = #lines
+		nodes[#nodes + 1] = {
+			id = ('hunk:%s:%d'):format(dkey, h_idx),
+			kind = 'hunk',
+			level = 3,
+			start_line = hline,
+			end_line = hend,
+			foldable = hend > hline,
+			section_id = sec_id,
+			staged = is_staged,
+			path = item.path,
+			old_path = item.old_path ~= vim.NIL and item.old_path or nil,
+			status = item.status,
+			target_line = hstart_target,
+			yank = item.path,
+		}
+	end
+
+	if diff.truncated then
+		local lno = #lines + 1
+		local text = '    … diff truncated (exceeded byte limit)'
+		lines[lno] = text
+		hls[#hls + 1] = { lno - 1, 0, #text, 'BetterGitMuted' }
+	end
+end
+
+local function render_file(st, lines, hls, nodes, sec_id, is_staged, is_untracked)
+	return function(item)
+		local badge, badge_hl, text, path_col = format_file_row(item)
+		local line_no = #lines + 1
+		lines[line_no] = text
+		hls[#hls + 1] = { line_no - 1, 2, 2 + #badge, badge_hl }
+		hls[#hls + 1] = { line_no - 1, path_col, #text, 'BetterGitFilePath' }
+		local dkey = diff_key_for(sec_id, item.path)
+		if not is_untracked and not item.submodule and st.expanded_diffs[dkey] and st.diff_cache[dkey] then
+			render_inline_diff(lines, hls, nodes, st.diff_cache[dkey], dkey, item, sec_id, is_staged)
+		end
+		local end_line = #lines
+		nodes[#nodes + 1] = {
+			id = ('file:%s:%s'):format(sec_id, item.path),
+			kind = 'file',
+			level = 2,
+			start_line = line_no,
+			end_line = end_line,
+			foldable = end_line > line_no,
+			section_id = sec_id,
+			staged = is_staged,
+			untracked = is_untracked,
+			path = item.path,
+			old_path = item.old_path ~= vim.NIL and item.old_path or nil,
+			status = item.status,
+			binary = item.binary == true,
+			submodule = item.submodule == true,
+			yank = item.path,
+		}
+	end
+end
+
+local build_doc
+
+local function rerender(st, apply_defaults)
+	local snap = buffer.snapshot_state(st.buf)
+	local doc, defaults = build_doc(st)
+	buffer.render(st.buf, doc, {
+		snap = snap,
+		default_folded = defaults,
+		apply_defaults = apply_defaults,
+	})
+end
+
+build_doc = function(st)
 	local data = st.data
 	if not data then
 		return {
@@ -259,33 +479,6 @@ local function build_doc(st)
 		hls[#hls + 1] = { #lines - 1, 0, #clean, 'BetterGitClean' }
 	end
 
-	local function render_file(sec_id, is_staged, is_untracked)
-		return function(item)
-			local badge, badge_hl, text, path_col = format_file_row(item)
-			local line_no = #lines + 1
-			lines[line_no] = text
-			hls[#hls + 1] = { line_no - 1, 2, 2 + #badge, badge_hl }
-			hls[#hls + 1] = { line_no - 1, path_col, #text, 'BetterGitFilePath' }
-			nodes[#nodes + 1] = {
-				id = ('file:%s:%s'):format(sec_id, item.path),
-				kind = 'file',
-				level = 2,
-				start_line = line_no,
-				end_line = line_no,
-				foldable = false,
-				section_id = sec_id,
-				staged = is_staged,
-				untracked = is_untracked,
-				path = item.path,
-				old_path = item.old_path ~= vim.NIL and item.old_path or nil,
-				status = item.status,
-				binary = item.binary == true,
-				submodule = item.submodule == true,
-				yank = item.path,
-			}
-		end
-	end
-
 	local function render_commit(sec_id)
 		return function(commit)
 			local short = commit.short_oid or ''
@@ -315,7 +508,7 @@ local function build_doc(st)
 		id = 'untracked',
 		title = 'Untracked files',
 		items = untracked,
-		render_item = render_file('untracked', false, true),
+		render_item = render_file(st, lines, hls, nodes, 'untracked', false, true),
 	})
 
 	-- 2. Unstaged changes (includes conflicted files with `conflict` badge)
@@ -323,7 +516,7 @@ local function build_doc(st)
 		id = 'unstaged',
 		title = 'Unstaged changes',
 		items = unstaged,
-		render_item = render_file('unstaged', false, false),
+		render_item = render_file(st, lines, hls, nodes, 'unstaged', false, false),
 	})
 
 	-- 3. Staged changes
@@ -331,7 +524,7 @@ local function build_doc(st)
 		id = 'staged',
 		title = 'Staged changes',
 		items = staged,
-		render_item = render_file('staged', true, false),
+		render_item = render_file(st, lines, hls, nodes, 'staged', true, false),
 	})
 
 	-- 4. Stashes
@@ -400,14 +593,216 @@ end
 local function expand_more(st, node)
 	local current = st.section_limits[node.section_id] or section_cap
 	st.section_limits[node.section_id] = current + section_cap
-	local snap = buffer.snapshot_state(st.buf)
-	local doc, defaults = build_doc(st)
-	buffer.render(st.buf, doc, { snap = snap, default_folded = defaults, apply_defaults = false })
+	rerender(st, false)
+end
+
+local function fetch_diff(st, sec_id, item, cb)
+	local dkey = diff_key_for(sec_id, item.path)
+	local req = {
+		path = item.path,
+		old_path = item.old_path ~= vim.NIL and item.old_path or nil,
+		staged = sec_id == 'staged',
+		max_bytes = max_diff_bytes,
+	}
+	native.diff_file(st.root, req, function(diff, err)
+		if repos[st.root] ~= st then
+			return
+		end
+		if err then
+			vim.notify('Failed to load diff for ' .. item.path .. ': ' .. err, vim.log.levels.WARN)
+			if cb then
+				cb(false)
+			end
+			return
+		end
+		st.diff_cache[dkey] = diff
+		if cb then
+			cb(true)
+		end
+	end)
+end
+
+local function toggle_tab(st)
+	local buf = st.buf
+	local node = buffer.node_at(buf)
+	if not node then
+		return
+	end
+	if node.kind == 'more' then
+		expand_more(st, node)
+		return
+	end
+	if node.kind == 'diff_line' and node.parent_hunk_line then
+		local win = api.nvim_get_current_win()
+		if api.nvim_win_get_buf(win) == buf then
+			api.nvim_win_set_cursor(win, { node.parent_hunk_line, 0 })
+			vim.cmd 'silent! normal! za'
+		end
+		return
+	end
+	if node.kind == 'file' and not node.untracked and not node.submodule then
+		local dkey = diff_key_for(node.section_id, node.path)
+		if st.expanded_diffs[dkey] and st.diff_cache[dkey] then
+			buffer.toggle_fold_at(buf)
+			return
+		end
+		st.expanded_diffs[dkey] = true
+		fetch_diff(st, node.section_id, node, function(ok)
+			if ok and api.nvim_buf_is_valid(buf) then
+				rerender(st, false)
+			end
+		end)
+		return
+	end
+	buffer.toggle_fold_at(buf)
+end
+
+local function apply_visibility(st, level)
+	local buf = st.buf
+	local state = buffer.state(buf)
+	if not state then
+		return
+	end
+	local win = api.nvim_get_current_win()
+	if api.nvim_win_get_buf(win) ~= buf then
+		return
+	end
+	local snap = buffer.snapshot_state(buf)
+	local doc = build_doc(st)
+	local folded = {}
+	if level == 1 then
+		for _, n in ipairs(doc.nodes) do
+			if n.kind == 'section' and n.foldable then
+				folded[n.id] = true
+			end
+		end
+	elseif level == 2 then
+		for _, n in ipairs(doc.nodes) do
+			if n.kind == 'file' and n.foldable then
+				folded[n.id] = true
+			end
+		end
+	elseif level == 3 then
+		for _, n in ipairs(doc.nodes) do
+			if n.kind == 'hunk' and n.foldable then
+				folded[n.id] = true
+			end
+		end
+	end
+	buffer.render(buf, doc, {
+		snap = {
+			cursor_id = snap and snap.cursor_id,
+			cursor_line = snap and snap.cursor_line,
+			cursor_col = snap and snap.cursor_col,
+			folded_ids = folded,
+		},
+		apply_defaults = false,
+	})
+end
+
+local function cycle_visibility(st)
+	local next_level = ((st.vis_level or 2) % 4) + 1
+	st.vis_level = next_level
+	if next_level <= 2 then
+		apply_visibility(st, next_level)
+		return
+	end
+	-- Levels 3 (hunks) and 4 (full diff) ensure tracked file diffs are loaded
+	-- lazily, capped at max_batch_diffs to keep large repositories responsive.
+	local data = st.data or {}
+	local pending_items = {}
+	for _, spec in ipairs { { 'unstaged', data.unstaged or {} }, { 'staged', data.staged or {} } } do
+		local sec_id, list = spec[1], spec[2]
+		for _, item in ipairs(list) do
+			if #pending_items >= max_batch_diffs then
+				break
+			end
+			local dkey = diff_key_for(sec_id, item.path)
+			if not item.submodule and not item.binary and not st.diff_cache[dkey] then
+				st.expanded_diffs[dkey] = true
+				pending_items[#pending_items + 1] = { sec_id = sec_id, item = item }
+			elseif not item.submodule and not item.binary then
+				st.expanded_diffs[dkey] = true
+			end
+		end
+	end
+	if #pending_items == 0 then
+		apply_visibility(st, next_level)
+		return
+	end
+	local remaining = #pending_items
+	for _, req in ipairs(pending_items) do
+		fetch_diff(st, req.sec_id, req.item, function()
+			remaining = remaining - 1
+			if remaining == 0 and repos[st.root] == st and api.nvim_buf_is_valid(st.buf) then
+				apply_visibility(st, next_level)
+			end
+		end)
+	end
+end
+
+local function open_worktree_file(st, rel_path, target_line, mode)
+	local full = st.root .. '/' .. rel_path
+	local stat = vim.uv.fs_stat(full)
+	if not stat or stat.type ~= 'file' then
+		if stat and stat.type == 'directory' then
+			vim.notify('Submodule or directory: ' .. buffer.display_text(rel_path), vim.log.levels.INFO)
+		else
+			vim.notify('File does not exist in worktree: ' .. buffer.display_text(rel_path), vim.log.levels.WARN)
+		end
+		return
+	end
+	-- Use bufadd/bufload instead of :edit to preserve spaces, %, and newlines.
+	local target_buf = vim.fn.bufadd(full)
+	vim.fn.bufload(target_buf)
+	vim.bo[target_buf].buflisted = true
+	if mode == 'split' then
+		vim.cmd.split()
+	elseif mode == 'vsplit' then
+		vim.cmd.vsplit()
+	elseif mode == 'tab' then
+		vim.cmd.tabnew()
+	end
+	local win = api.nvim_get_current_win()
+	api.nvim_win_set_buf(win, target_buf)
+	local line_count = api.nvim_buf_line_count(target_buf)
+	local lno = math.min(math.max(1, line_count), math.max(1, target_line or 1))
+	pcall(api.nvim_win_set_cursor, win, { lno, 0 })
+end
+
+local function visit(st, mode)
+	local buf = st.buf
+	local node = buffer.node_at(buf)
+	if not node then
+		return
+	end
+	if node.kind == 'more' then
+		expand_more(st, node)
+		return
+	end
+	if node.kind == 'section' then
+		if mode == 'current' then
+			buffer.toggle_fold_at(buf)
+		end
+		return
+	end
+	if node.kind == 'commit' then
+		vim.notify('Commit view arrives in Stage 5 (full hash copied with yy)', vim.log.levels.INFO)
+		return
+	end
+	if node.kind == 'hunk' and mode == 'current' then
+		buffer.toggle_fold_at(buf)
+		return
+	end
+	if node.path then
+		open_worktree_file(st, node.path, node.target_line or 1, mode)
+	end
 end
 
 function M.refresh(root, opts)
 	opts = opts or {}
-	local st = repos[root]
+	local key = normalize_dir(root)
+	local st = repos[key]
 	if not st or not api.nvim_buf_is_valid(st.buf) then
 		return
 	end
@@ -417,8 +812,8 @@ function M.refresh(root, opts)
 	if not st.data then
 		render_loading(st)
 	end
-	native.status(root, { max_recent = 10 }, function(status_data, err)
-		if repos[root] ~= st or st.generation ~= gen or not api.nvim_buf_is_valid(st.buf) then
+	native.status(key, { max_recent = 10 }, function(status_data, err)
+		if repos[key] ~= st or st.generation ~= gen or not api.nvim_buf_is_valid(st.buf) then
 			return
 		end
 		if err then
@@ -435,14 +830,54 @@ function M.refresh(root, opts)
 		end
 		local first_render = st.data == nil
 		st.data = status_data
-		local doc, defaults = build_doc(st)
-		buffer.render(st.buf, doc, {
-			snap = not first_render and snap or nil,
-			default_folded = defaults,
-			apply_defaults = first_render,
-		})
-		if opts.on_done then
-			opts.on_done(true, nil)
+
+		-- Re-fetch diffs for currently expanded files still present after refresh.
+		local active_diffs = {}
+		local new_expanded = {}
+		local new_cache = {}
+		if not status_data.bare then
+			for _, spec in ipairs { { 'unstaged', status_data.unstaged or {} }, { 'staged', status_data.staged or {} } } do
+				local sec_id, list = spec[1], spec[2]
+				for _, item in ipairs(list) do
+					local dkey = diff_key_for(sec_id, item.path)
+					if st.expanded_diffs[dkey] and not item.submodule then
+						new_expanded[dkey] = true
+						new_cache[dkey] = st.diff_cache[dkey]
+						active_diffs[#active_diffs + 1] = { sec_id = sec_id, item = item }
+					end
+				end
+			end
+		end
+		st.expanded_diffs = new_expanded
+		st.diff_cache = new_cache
+
+		local function finish_render()
+			if repos[key] ~= st or st.generation ~= gen or not api.nvim_buf_is_valid(st.buf) then
+				return
+			end
+			local doc, defaults = build_doc(st)
+			buffer.render(st.buf, doc, {
+				snap = not first_render and snap or nil,
+				default_folded = defaults,
+				apply_defaults = first_render,
+			})
+			if opts.on_done then
+				opts.on_done(true, nil)
+			end
+		end
+
+		if #active_diffs == 0 then
+			finish_render()
+			return
+		end
+		local remaining = #active_diffs
+		for _, req in ipairs(active_diffs) do
+			fetch_diff(st, req.sec_id, req.item, function()
+				remaining = remaining - 1
+				if remaining == 0 then
+					finish_render()
+				end
+			end)
 		end
 	end)
 end
@@ -453,30 +888,18 @@ local function install_keymaps(st)
 		{
 			lhs = '<Tab>',
 			rhs = function()
-				local node = buffer.node_at(buf)
-				if node and node.kind == 'more' then
-					expand_more(st, node)
-					return
-				end
-				buffer.toggle_fold_at(buf)
+				toggle_tab(st)
 			end,
-			desc = 'Toggle section or diff',
+			desc = 'Toggle section or inline diff',
 			group = 'Folding',
 		},
 		{
-			lhs = '<CR>',
+			lhs = '<S-Tab>',
 			rhs = function()
-				local node = buffer.node_at(buf)
-				if node and node.kind == 'more' then
-					expand_more(st, node)
-					return
-				end
-				if node and node.kind == 'section' then
-					buffer.toggle_fold_at(buf)
-				end
+				cycle_visibility(st)
 			end,
-			desc = 'Visit item or toggle section',
-			group = 'Actions',
+			desc = 'Cycle visibility levels',
+			group = 'Folding',
 		},
 		{
 			lhs = ']]',
@@ -495,6 +918,54 @@ local function install_keymaps(st)
 			group = 'Navigation',
 		},
 		{
+			lhs = ']c',
+			rhs = function()
+				buffer.jump_hunk(buf, 1)
+			end,
+			desc = 'Next hunk',
+			group = 'Navigation',
+		},
+		{
+			lhs = '[c',
+			rhs = function()
+				buffer.jump_hunk(buf, -1)
+			end,
+			desc = 'Previous hunk',
+			group = 'Navigation',
+		},
+		{
+			lhs = '<CR>',
+			rhs = function()
+				visit(st, 'current')
+			end,
+			desc = 'Visit item or toggle section',
+			group = 'Actions',
+		},
+		{
+			lhs = 'o',
+			rhs = function()
+				visit(st, 'split')
+			end,
+			desc = 'Visit in horizontal split',
+			group = 'Actions',
+		},
+		{
+			lhs = 'gO',
+			rhs = function()
+				visit(st, 'vsplit')
+			end,
+			desc = 'Visit in vertical split',
+			group = 'Actions',
+		},
+		{
+			lhs = 'O',
+			rhs = function()
+				visit(st, 'tab')
+			end,
+			desc = 'Visit in new tab',
+			group = 'Actions',
+		},
+		{
 			lhs = 'gr',
 			rhs = function()
 				M.refresh(st.root)
@@ -504,20 +975,20 @@ local function install_keymaps(st)
 			nowait = true,
 		},
 		{
-			lhs = '$',
-			rhs = function()
-				process.open(st.root)
-			end,
-			desc = 'Open process log',
-			group = 'Views',
-		},
-		{
 			lhs = 'yy',
 			rhs = function()
 				buffer.copy_at_point(buf)
 			end,
 			desc = 'Copy value at point',
 			group = 'Actions',
+		},
+		{
+			lhs = '$',
+			rhs = function()
+				process.open(st.root)
+			end,
+			desc = 'Open process log',
+			group = 'Views',
 		},
 		{
 			lhs = '?',
@@ -539,6 +1010,7 @@ local function install_keymaps(st)
 end
 
 local function open_for_root(root, opts)
+	ensure_refresh_autocmds()
 	local st = repos[root]
 	if not st or not api.nvim_buf_is_valid(st.buf) then
 		local buf = buffer.create {
@@ -555,6 +1027,7 @@ local function open_for_root(root, opts)
 			section_limits = {},
 			expanded_diffs = {},
 			diff_cache = {},
+			vis_level = 2,
 		}
 		repos[root] = st
 		install_keymaps(st)
