@@ -5,11 +5,65 @@ local api = vim.api
 
 ---@type table<integer, table>
 local states = {}
+---@type table<integer, table<string, any>>
+local saved_win_opts = {}
+local win_opts_augroup_ready = false
 
-local function apply_window_opts(win, buf)
+local managed_win_opts = {
+	'wrap',
+	'number',
+	'relativenumber',
+	'signcolumn',
+	'foldenable',
+	'foldmethod',
+	'foldexpr',
+	'foldtext',
+	'foldlevel',
+	'foldcolumn',
+}
+
+local function capture_normal_win_opts(win)
 	if not api.nvim_win_is_valid(win) then
 		return
 	end
+	local snap = {}
+	for _, opt in ipairs(managed_win_opts) do
+		snap[opt] = vim.wo[win][opt]
+	end
+	saved_win_opts[win] = snap
+end
+
+local function inherit_saved_win_opts(win, source_win)
+	if not saved_win_opts[win] and source_win and saved_win_opts[source_win] then
+		saved_win_opts[win] = vim.deepcopy(saved_win_opts[source_win])
+	end
+end
+
+---Restore window-local options saved before Better Git took over `win`
+---(or copy from `fallback_win` for newly created splits/tabs).
+---@param win integer
+---@param fallback_win? integer
+function M.restore_window(win, fallback_win)
+	if not api.nvim_win_is_valid(win) then
+		return
+	end
+	local snap = (fallback_win and fallback_win ~= win and saved_win_opts[fallback_win]) or saved_win_opts[win]
+	if not snap then
+		return
+	end
+	for _, opt in ipairs(managed_win_opts) do
+		if snap[opt] ~= nil then
+			vim.wo[win][opt] = snap[opt]
+		end
+	end
+	saved_win_opts[win] = nil
+end
+
+local function apply_window_opts(win, buf, fallback_win)
+	if not api.nvim_win_is_valid(win) then
+		return
+	end
+	inherit_saved_win_opts(win, fallback_win)
 	vim.wo[win].wrap = false
 	vim.wo[win].number = false
 	vim.wo[win].relativenumber = false
@@ -24,6 +78,47 @@ local function apply_window_opts(win, buf)
 	if state then
 		vim.b[buf].better_git_repo = state.repo
 	end
+end
+
+local function ensure_win_opts_autocmds()
+	if win_opts_augroup_ready then
+		return
+	end
+	win_opts_augroup_ready = true
+	local aug = api.nvim_create_augroup('BetterGitWindowOpts', { clear = true })
+	api.nvim_create_autocmd('BufLeave', {
+		group = aug,
+		callback = function(ev)
+			local win = api.nvim_get_current_win()
+			if api.nvim_win_is_valid(win) and not states[ev.buf] then
+				capture_normal_win_opts(win)
+			end
+		end,
+	})
+	api.nvim_create_autocmd('BufWinEnter', {
+		group = aug,
+		callback = function(ev)
+			local win = api.nvim_get_current_win()
+			if not api.nvim_win_is_valid(win) then
+				return
+			end
+			if states[ev.buf] then
+				local prev_win = vim.fn.win_getid(vim.fn.winnr '#')
+				apply_window_opts(win, ev.buf, prev_win ~= win and prev_win or nil)
+			elseif saved_win_opts[win] then
+				M.restore_window(win)
+			end
+		end,
+	})
+	api.nvim_create_autocmd('WinClosed', {
+		group = aug,
+		callback = function(ev)
+			local win = tonumber(ev.match)
+			if win then
+				saved_win_opts[win] = nil
+			end
+		end,
+	})
 end
 
 ---@param lnum integer 1-indexed line number
@@ -48,6 +143,7 @@ end
 ---@return integer buf
 function M.create(opts)
 	require('better_git.highlights').ensure()
+	ensure_win_opts_autocmds()
 	local existing = vim.fn.bufnr(opts.name)
 	if existing ~= -1 and api.nvim_buf_is_valid(existing) and states[existing] then
 		return existing
@@ -78,16 +174,6 @@ function M.create(opts)
 		opened_split = false,
 	}
 
-	api.nvim_create_autocmd('BufWinEnter', {
-		buffer = buf,
-		callback = function(ev)
-			for _, win in ipairs(api.nvim_list_wins()) do
-				if api.nvim_win_get_buf(win) == ev.buf then
-					apply_window_opts(win, ev.buf)
-				end
-			end
-		end,
-	})
 	api.nvim_create_autocmd('BufWipeout', {
 		buffer = buf,
 		once = true,
@@ -114,6 +200,9 @@ function M.display(buf, opts)
 	local cur_win = api.nvim_get_current_win()
 	local cur_buf = api.nvim_get_current_buf()
 	if cur_buf ~= buf then
+		if not states[cur_buf] then
+			capture_normal_win_opts(cur_win)
+		end
 		state.origin_win = cur_win
 		state.origin_buf = cur_buf
 		state.origin_cursor = api.nvim_win_get_cursor(cur_win)
@@ -140,7 +229,7 @@ function M.display(buf, opts)
 	end
 	local win = api.nvim_get_current_win()
 	api.nvim_win_set_buf(win, buf)
-	apply_window_opts(win, buf)
+	apply_window_opts(win, buf, cur_win)
 	return win
 end
 
@@ -158,6 +247,9 @@ function M.close(buf)
 	end
 	if state and state.origin_buf and api.nvim_buf_is_valid(state.origin_buf) and state.origin_buf ~= buf then
 		api.nvim_win_set_buf(cur_win, state.origin_buf)
+		if not states[state.origin_buf] then
+			M.restore_window(cur_win)
+		end
 		if state.origin_cursor then
 			local count = api.nvim_buf_line_count(state.origin_buf)
 			local row = math.min(state.origin_cursor[1], math.max(1, count))
@@ -168,9 +260,13 @@ function M.close(buf)
 	local alt = vim.fn.bufnr '#'
 	if alt ~= -1 and alt ~= buf and api.nvim_buf_is_valid(alt) and vim.bo[alt].buflisted then
 		api.nvim_win_set_buf(cur_win, alt)
+		if not states[alt] then
+			M.restore_window(cur_win)
+		end
 		return
 	end
 	vim.cmd.enew()
+	M.restore_window(api.nvim_get_current_win())
 end
 
 local function find_win_for_buf(buf)

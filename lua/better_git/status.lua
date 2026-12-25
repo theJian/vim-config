@@ -753,6 +753,7 @@ local function open_worktree_file(st, rel_path, target_line, mode)
 		return
 	end
 	-- Use bufadd/bufload instead of :edit to preserve spaces, %, and newlines.
+	local source_win = api.nvim_get_current_win()
 	local target_buf = vim.fn.bufadd(full)
 	vim.fn.bufload(target_buf)
 	vim.bo[target_buf].buflisted = true
@@ -765,6 +766,7 @@ local function open_worktree_file(st, rel_path, target_line, mode)
 	end
 	local win = api.nvim_get_current_win()
 	api.nvim_win_set_buf(win, target_buf)
+	buffer.restore_window(win, source_win)
 	local line_count = api.nvim_buf_line_count(target_buf)
 	local lno = math.min(math.max(1, line_count), math.max(1, target_line or 1))
 	pcall(api.nvim_win_set_cursor, win, { lno, 0 })

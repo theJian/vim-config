@@ -131,9 +131,18 @@ local ok, err = xpcall(function()
 	local origin_buf = api.nvim_get_current_buf()
 	api.nvim_buf_set_lines(origin_buf, 0, -1, false, { 'origin line 1', 'origin line 2' })
 	api.nvim_win_set_cursor(0, { 2, 3 })
+	local origin_win = api.nvim_get_current_win()
+	vim.wo[origin_win].number = true
+	vim.wo[origin_win].relativenumber = true
+	vim.wo[origin_win].signcolumn = 'yes:2'
+	vim.wo[origin_win].wrap = true
+	vim.wo[origin_win].foldexpr = '0'
 
 	local win = buffer.display(buf, {})
 	assert(not vim.wo[win].wrap)
+	assert(not vim.wo[win].number)
+	assert(not vim.wo[win].relativenumber)
+	assert(vim.wo[win].signcolumn == 'no')
 	assert(vim.wo[win].foldmethod == 'expr')
 
 	local doc = {
@@ -224,10 +233,15 @@ local ok, err = xpcall(function()
 	end
 	api.nvim_win_close(hwin, true)
 
-	-- q returns to origin buffer and cursor.
+	-- q returns to origin buffer, cursor, and original window options.
 	buffer.close(buf)
 	assert(api.nvim_get_current_buf() == origin_buf)
 	assert(vim.deep_equal(api.nvim_win_get_cursor(0), { 2, 3 }))
+	assert(vim.wo[origin_win].number == true)
+	assert(vim.wo[origin_win].relativenumber == true)
+	assert(vim.wo[origin_win].signcolumn == 'yes:2')
+	assert(vim.wo[origin_win].wrap == true)
+	assert(vim.wo[origin_win].foldexpr == '0')
 end, debug.traceback)
 
 if not ok then

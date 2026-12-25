@@ -269,8 +269,19 @@ local ok, err = xpcall(function()
 	bf2:write 'x\0y\0z\0w'
 	bf2:close()
 
+	-- Configure normal window options before opening Status to verify restoration.
+	local win_before = api.nvim_get_current_win()
+	local norm_buf = api.nvim_create_buf(true, false)
+	api.nvim_win_set_buf(win_before, norm_buf)
+	vim.wo[win_before].number = true
+	vim.wo[win_before].relativenumber = true
+	vim.wo[win_before].signcolumn = 'yes:2'
+	vim.wo[win_before].wrap = true
+	vim.wo[win_before].foldexpr = '0'
+
 	assert(wait_status(diff_repo, { dir = diff_repo }))
 	local dbuf = api.nvim_get_current_buf()
+	assert(not vim.wo[win_before].number and not vim.wo[win_before].wrap)
 	local dtext = buf_text(dbuf)
 	assert(dtext:find('renamed', 1, true) and dtext:find('old.lua -> new.lua', 1, true))
 	assert(dtext:find('deleted', 1, true))
@@ -347,24 +358,36 @@ local ok, err = xpcall(function()
 	vim.cmd 'normal \r'
 	assert(api.nvim_buf_get_name(0) == realpath(diff_repo) .. '/app.lua')
 	assert(api.nvim_win_get_cursor(0)[1] == 4, 'staged hunk <CR> must jump to matching line 4')
+	local function assert_normal_win_opts(label)
+		local w = api.nvim_get_current_win()
+		assert(vim.wo[w].number == true, label .. ': number must be restored')
+		assert(vim.wo[w].relativenumber == true, label .. ': relativenumber must be restored')
+		assert(vim.wo[w].signcolumn == 'yes:2', label .. ': signcolumn must be restored')
+		assert(vim.wo[w].wrap == true, label .. ': wrap must be restored')
+		assert(vim.wo[w].foldexpr == '0', label .. ': foldexpr must be restored')
+	end
+	assert_normal_win_opts '<CR>'
 
-	-- Verify o (split), gO (vsplit), O (tab) from Status.
+	-- Verify o (split), gO (vsplit), O (tab) from Status restore normal window options.
 	api.nvim_set_current_buf(dbuf)
 	local w0 = #api.nvim_list_wins()
 	vim.cmd 'normal o'
 	assert(#api.nvim_list_wins() == w0 + 1)
 	assert(api.nvim_buf_get_name(0) == realpath(diff_repo) .. '/app.lua')
+	assert_normal_win_opts 'o'
 	api.nvim_win_close(0, true)
 
 	api.nvim_set_current_buf(dbuf)
 	vim.cmd 'normal gO'
 	assert(#api.nvim_list_wins() == w0 + 1)
+	assert_normal_win_opts 'gO'
 	api.nvim_win_close(0, true)
 
 	local t0 = #api.nvim_list_tabpages()
 	api.nvim_set_current_buf(dbuf)
 	vim.cmd 'normal O'
 	assert(#api.nvim_list_tabpages() == t0 + 1)
+	assert_normal_win_opts 'O'
 	api.nvim_win_close(0, true)
 
 	-- Verify yy copies raw path / commit full hash.
@@ -416,9 +439,17 @@ local ok, err = xpcall(function()
 	assert(vim.bo.filetype == 'bettergitprocess')
 	assert(api.nvim_buf_get_name(0) == 'bettergit://' .. realpath(diff_repo) .. '/Process')
 
-	-- Verify q closes Process log and returns to Status.
+	-- Verify q closes Process log and returns to Status (preserving Better Git options).
 	vim.cmd 'normal q'
 	assert(api.nvim_get_current_buf() == dbuf)
+	assert(not vim.wo.number and not vim.wo.wrap, 'returning to Status must keep Better Git options')
+
+	-- Verify q from Status back to normal buffer restores original window options.
+	vim.cmd 'normal q'
+	assert(api.nvim_get_current_buf() == norm_buf)
+	assert_normal_win_opts 'Status -> $ -> q -> q'
+	assert(wait_status(diff_repo, { dir = diff_repo }))
+	dbuf = api.nvim_get_current_buf()
 
 	-- Verify yy on a Recent commits row copies the full 40-char commit hash.
 	local head_oid = git(diff_repo, 'rev-parse', 'HEAD')
