@@ -2,11 +2,10 @@
 
 BETTER GIT					*better-start-nvim-better-git*
 
-Better Git (`lua/better_git/`, `:BetterGit`) is a first-party Git client for
-Neovim 0.13+ with no third-party Neovim plugin dependencies. It provides
-the lazy-loaded entry point, read-only Status buffer, inline structured diffs
-backed by Rust/`git2`, per-repository Process log (`$`), and registry-driven
-`?` help popup.
+Better Git (`lua/better_git/`, `:BetterGit`) is a first-party Git client with
+no third-party Neovim plugin dependencies. It provides the lazy-loaded entry
+point, read-only Status buffer, inline structured diffs backed by Rust/`git2`,
+per-repository Process log (`$`), and registry-driven `?` help popup.
 
 Part of |better-start-nvim|.
 
@@ -35,10 +34,6 @@ Outside a Git repository, Better Git prompts with `vim.ui.select` and offers
 `Cancel` first before `Initialize Git repository`. Choosing initialize runs
 `git init` asynchronously via an argv list, records it in `$`, emits
 `User BetterGitChanged`, and opens Status.
-
-Better Git requires Neovim 0.13+. On older Neovim versions startup succeeds
-and invoking `:BetterGit` or `<leader>gg` notifies the user and aborts
-without opening a buffer.
 
 Startup loads only the minimal entry module (`lua/better_git/init.lua`). All
 feature submodules, highlight definitions, refresh autocmds, and the native

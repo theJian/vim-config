@@ -2,18 +2,7 @@
 -- refresh autocmds, and native FFI bindings load only on first use.
 local M = {}
 
-local function check_version()
-	if vim.fn.has 'nvim-0.13' == 1 then
-		return true
-	end
-	vim.notify('Better Git requires Neovim 0.13+', vim.log.levels.WARN)
-	return false
-end
-
 local function open_status(opts)
-	if not check_version() then
-		return
-	end
 	require('better_git.status').open(opts)
 end
 

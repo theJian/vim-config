@@ -1,3 +1,8 @@
+if vim.fn.has 'nvim-0.13' ~= 1 then
+	vim.notify('Better Start Nvim requires Neovim 0.13+', vim.log.levels.ERROR)
+	return
+end
+
 vim.loader.enable()
 
 -- Keep bundled help available before other configuration modules load.
