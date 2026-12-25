@@ -1,65 +1,25 @@
--- Single buffer-local keymap registry for Better Git buffers.
--- Installs mappings and stores their metadata so the `?` help popup is
--- generated directly from the active registry and can never drift.
+-- Declarative buffer-local keymap registry.
+-- Installs mappings and retains their metadata so help popups and menus can be
+-- generated directly from the active registry without drift.
 local M = {}
 local api = vim.api
-
--- Interaction contract: keys Better Git must never map inside its buffers.
-local never_mapped = {
-	h = true,
-	j = true,
-	k = true,
-	w = true,
-	b = true,
-	e = true,
-	W = true,
-	B = true,
-	E = true,
-	['0'] = true,
-	['^'] = true,
-	gg = true,
-	G = true,
-	H = true,
-	M = true,
-	L = true,
-	['/'] = true,
-	n = true,
-	N = true,
-	['*'] = true,
-	['#'] = true,
-	v = true,
-	V = true,
-	['<C-v>'] = true,
-	y = true,
-	z = true,
-	zz = true,
-	zt = true,
-	zb = true,
-	zh = true,
-	zl = true,
-	zH = true,
-	zL = true,
-	['<C-d>'] = true,
-	['<C-u>'] = true,
-	['<C-f>'] = true,
-	['<C-b>'] = true,
-	['<C-e>'] = true,
-	['<C-y>'] = true,
-	[':'] = true,
-	[';'] = true,
-}
 
 ---@type table<integer, table[]>
 local by_buf = {}
 
+---Install buffer-local mappings and store their metadata for `buf`.
 ---@param buf integer
 ---@param entries table[] List of { mode?, lhs, rhs, desc, group?, nowait? }
-function M.apply(buf, entries)
+---@param opts? { forbidden?: table<string, boolean> }
+function M.apply(buf, entries, opts)
+	local forbidden = opts and opts.forbidden or nil
 	local stored = {}
 	for _, entry in ipairs(entries) do
 		assert(type(entry.lhs) == 'string' and entry.lhs ~= '', 'mapping lhs must be a non-empty string')
 		assert(type(entry.desc) == 'string' and entry.desc ~= '', 'mapping desc is required for ' .. entry.lhs)
-		assert(not never_mapped[entry.lhs], 'refusing to map protected key: ' .. entry.lhs)
+		if forbidden then
+			assert(not forbidden[entry.lhs], 'refusing to map protected key: ' .. entry.lhs)
+		end
 		local mode = entry.mode or 'n'
 		vim.keymap.set(mode, entry.lhs, entry.rhs, {
 			buffer = buf,
@@ -84,12 +44,11 @@ function M.apply(buf, entries)
 	})
 end
 
+---Return registered mapping metadata for `buf`.
 ---@param buf integer
 ---@return table[]
 function M.get(buf)
 	return by_buf[buf] or {}
 end
-
-M.never_mapped = never_mapped
 
 return M

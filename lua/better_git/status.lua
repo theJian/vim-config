@@ -4,11 +4,13 @@
 local M = {}
 
 local api = vim.api
-local buffer = require 'better_git.buffer'
 local git_ffi = require 'ffi.git'
 local help = require 'better_git.help'
+local keymaps = require 'better_git.keymaps'
+local panel = require 'lib.panel'
+local path_lib = require 'lib.path'
 local process = require 'better_git.process'
-local registry = require 'better_git.registry'
+local win_lib = require 'lib.win'
 
 ---@type table<string, table>
 local repos = {}
@@ -23,14 +25,8 @@ local refresh_initialized = false
 ---@type table<string, uv.uv_timer_t>
 local write_timers = {}
 
-local function normalize_dir(path)
-	local p = vim.fn.fnamemodify(path, ':p')
-	p = vim.uv.fs_realpath(p) or p
-	if #p > 1 then
-		p = p:gsub('/+$', '')
-	end
-	return p
-end
+local normalize_dir = path_lib.normalize
+local is_inside_repo = path_lib.is_inside
 
 local function target_dir(opts)
 	if opts and opts.dir and opts.dir ~= '' then
@@ -54,9 +50,9 @@ local function target_dir(opts)
 end
 
 local function render_loading(st)
-	local lines = { 'Loading Git status for ' .. buffer.display_text(st.root) .. '…' }
+	local lines = { 'Loading Git status for ' .. path_lib.display(st.root) .. '…' }
 	local hls = { { 0, 0, #lines[1], 'BetterGitMuted' } }
-	buffer.render(st.buf, { lines = lines, highlights = hls, nodes = {} }, {})
+	panel.render(st.buf, { lines = lines, highlights = hls, nodes = {} }, {})
 end
 
 local function badge_info(item)
@@ -87,9 +83,9 @@ local function format_file_row(item)
 	local pad = string.rep(' ', math.max(1, 13 - #badge))
 	local display_path
 	if item.status == 'renamed' and item.old_path and item.old_path ~= vim.NIL and item.old_path ~= '' then
-		display_path = buffer.display_text(item.old_path) .. ' -> ' .. buffer.display_text(item.path)
+		display_path = path_lib.display(item.old_path) .. ' -> ' .. path_lib.display(item.path)
 	else
-		display_path = buffer.display_text(item.path)
+		display_path = path_lib.display(item.path)
 	end
 	return badge, badge_hl, '  ' .. badge .. pad .. display_path, 2 + #badge + #pad
 end
@@ -168,14 +164,6 @@ end
 
 local function diff_key_for(sec_id, path)
 	return sec_id .. ':' .. path
-end
-
-local function is_inside_repo(root, file_path)
-	if not file_path or file_path == '' then
-		return false
-	end
-	local norm = normalize_dir(file_path)
-	return norm == root or norm:sub(1, #root + 1) == root .. '/'
 end
 
 local function ensure_refresh_autocmds()
@@ -269,14 +257,14 @@ local function render_inline_diff(lines, hls, nodes, diff, dkey, item, sec_id, i
 
 	for h_idx, hunk in ipairs(hunks) do
 		local hline = #lines + 1
-		local htext = '    ' .. buffer.display_text(hunk.header or '@@')
+		local htext = '    ' .. path_lib.display(hunk.header or '@@')
 		lines[hline] = htext
 		hls[#hls + 1] = { hline - 1, 4, #htext, 'BetterGitDiffHunkHeader' }
 		local hstart_target = math.max(1, tonumber(hunk.new_start) or 1)
 		local h_lines = hunk.lines or {}
 		for l_idx, dl in ipairs(h_lines) do
 			local origin = dl.origin or ' '
-			local content = buffer.display_text(dl.content or '')
+			local content = path_lib.display(dl.content or '')
 			local lno = #lines + 1
 			local text = '    ' .. origin .. content
 			lines[lno] = text
@@ -370,9 +358,9 @@ end
 local build_doc
 
 local function rerender(st, apply_defaults)
-	local snap = buffer.snapshot_state(st.buf)
+	local snap = panel.snapshot_state(st.buf)
 	local doc, defaults = build_doc(st)
-	buffer.render(st.buf, doc, {
+	panel.render(st.buf, doc, {
 		snap = snap,
 		default_folded = defaults,
 		apply_defaults = apply_defaults,
@@ -383,7 +371,7 @@ build_doc = function(st)
 	local data = st.data
 	if not data then
 		return {
-			lines = { 'Loading Git status for ' .. buffer.display_text(st.root) .. '…' },
+			lines = { 'Loading Git status for ' .. path_lib.display(st.root) .. '…' },
 			highlights = { { 0, 0, 8, 'BetterGitMuted' } },
 			nodes = {},
 		},
@@ -402,12 +390,12 @@ build_doc = function(st)
 	elseif head.kind == 'detached' then
 		head_parts[#head_parts + 1] = { head.short_oid or '', 'BetterGitDetached' }
 		if head.subject and head.subject ~= '' then
-			head_parts[#head_parts + 1] = { ' ' .. buffer.display_text(head.subject), 'BetterGitCommitSubject' }
+			head_parts[#head_parts + 1] = { ' ' .. path_lib.display(head.subject), 'BetterGitCommitSubject' }
 		end
 	else
 		head_parts[#head_parts + 1] = { head.name or 'HEAD', 'BetterGitBranch' }
 		if head.subject and head.subject ~= '' then
-			head_parts[#head_parts + 1] = { ' ' .. buffer.display_text(head.subject), 'BetterGitCommitSubject' }
+			head_parts[#head_parts + 1] = { ' ' .. path_lib.display(head.subject), 'BetterGitCommitSubject' }
 		end
 	end
 	add_header(lines, hls, 'Head:     ', head_parts)
@@ -482,7 +470,7 @@ build_doc = function(st)
 	local function render_commit(sec_id)
 		return function(commit)
 			local short = commit.short_oid or ''
-			local subject = buffer.display_text(commit.subject or '')
+			local subject = path_lib.display(commit.subject or '')
 			local text = '  ' .. short .. ' ' .. subject
 			local line_no = #lines + 1
 			lines[line_no] = text
@@ -535,7 +523,7 @@ build_doc = function(st)
 		auto_fold = true,
 		render_item = function(stash)
 			local ref = ('stash@{%d}'):format(stash.index or 0)
-			local msg = buffer.display_text(stash.message or '')
+			local msg = path_lib.display(stash.message or '')
 			local text = '  ' .. ref .. ' ' .. msg
 			local line_no = #lines + 1
 			lines[line_no] = text
@@ -624,7 +612,7 @@ end
 
 local function toggle_tab(st)
 	local buf = st.buf
-	local node = buffer.node_at(buf)
+	local node = panel.node_at(buf)
 	if not node then
 		return
 	end
@@ -644,7 +632,7 @@ local function toggle_tab(st)
 		local dkey = diff_key_for(node.section_id, node.path)
 		if st.expanded_diffs[dkey] and st.diff_cache[dkey] then
 			if vim.fn.foldclosed(node.start_line) == node.start_line then
-				buffer.toggle_fold_at(buf)
+				panel.toggle_fold_at(buf)
 			else
 				-- Remove inline diff lines while retaining diff_cache for instant re-expand.
 				st.expanded_diffs[dkey] = nil
@@ -664,12 +652,12 @@ local function toggle_tab(st)
 		end)
 		return
 	end
-	buffer.toggle_fold_at(buf)
+	panel.toggle_fold_at(buf)
 end
 
 local function apply_visibility(st, level)
 	local buf = st.buf
-	local state = buffer.state(buf)
+	local state = panel.state(buf)
 	if not state then
 		return
 	end
@@ -680,7 +668,7 @@ local function apply_visibility(st, level)
 	if level == 2 then
 		st.expanded_diffs = {}
 	end
-	local snap = buffer.snapshot_state(buf)
+	local snap = panel.snapshot_state(buf)
 	local doc = build_doc(st)
 	local folded = {}
 	if level == 1 then
@@ -696,7 +684,7 @@ local function apply_visibility(st, level)
 			end
 		end
 	end
-	buffer.render(buf, doc, {
+	panel.render(buf, doc, {
 		snap = {
 			cursor_id = snap and snap.cursor_id,
 			cursor_line = snap and snap.cursor_line,
@@ -753,35 +741,22 @@ local function open_worktree_file(st, rel_path, target_line, mode)
 	local stat = vim.uv.fs_stat(full)
 	if not stat or stat.type ~= 'file' then
 		if stat and stat.type == 'directory' then
-			vim.notify('Submodule or directory: ' .. buffer.display_text(rel_path), vim.log.levels.INFO)
+			vim.notify('Submodule or directory: ' .. path_lib.display(rel_path), vim.log.levels.INFO)
 		else
-			vim.notify('File does not exist in worktree: ' .. buffer.display_text(rel_path), vim.log.levels.WARN)
+			vim.notify('File does not exist in worktree: ' .. path_lib.display(rel_path), vim.log.levels.WARN)
 		end
 		return
 	end
-	-- Use bufadd/bufload instead of :edit to preserve spaces, %, and newlines.
-	local source_win = api.nvim_get_current_win()
-	local target_buf = vim.fn.bufadd(full)
-	vim.fn.bufload(target_buf)
-	vim.bo[target_buf].buflisted = true
-	if mode == 'split' then
-		vim.cmd.split()
-	elseif mode == 'vsplit' then
-		vim.cmd.vsplit()
-	elseif mode == 'tab' then
-		vim.cmd.tabnew()
-	end
-	local win = api.nvim_get_current_win()
-	api.nvim_win_set_buf(win, target_buf)
-	buffer.restore_window(win, source_win)
-	local line_count = api.nvim_buf_line_count(target_buf)
-	local lno = math.min(math.max(1, line_count), math.max(1, target_line or 1))
-	pcall(api.nvim_win_set_cursor, win, { lno, 0 })
+	win_lib.open_file(full, {
+		line = target_line or 1,
+		mode = mode,
+		source_win = api.nvim_get_current_win(),
+	})
 end
 
 local function visit(st, mode)
 	local buf = st.buf
-	local node = buffer.node_at(buf)
+	local node = panel.node_at(buf)
 	if not node then
 		return
 	end
@@ -791,7 +766,7 @@ local function visit(st, mode)
 	end
 	if node.kind == 'section' then
 		if mode == 'current' then
-			buffer.toggle_fold_at(buf)
+			panel.toggle_fold_at(buf)
 		end
 		return
 	end
@@ -800,7 +775,7 @@ local function visit(st, mode)
 		return
 	end
 	if node.kind == 'hunk' and mode == 'current' then
-		buffer.toggle_fold_at(buf)
+		panel.toggle_fold_at(buf)
 		return
 	end
 	if node.path then
@@ -923,7 +898,7 @@ function M.refresh(root, opts)
 	end
 	st.generation = (st.generation or 0) + 1
 	local gen = st.generation
-	local snap = buffer.snapshot_state(st.buf)
+	local snap = panel.snapshot_state(st.buf)
 	if not st.data then
 		render_loading(st)
 	end
@@ -932,8 +907,8 @@ function M.refresh(root, opts)
 			return
 		end
 		if err then
-			local msg = 'Error loading status: ' .. buffer.display_text(err)
-			buffer.render(st.buf, {
+			local msg = 'Error loading status: ' .. path_lib.display(err)
+			panel.render(st.buf, {
 				lines = { msg },
 				highlights = { { 0, 0, #msg, 'BetterGitFileConflict' } },
 				nodes = {},
@@ -971,7 +946,7 @@ function M.refresh(root, opts)
 				return
 			end
 			local doc, defaults = build_doc(st)
-			buffer.render(st.buf, doc, {
+			panel.render(st.buf, doc, {
 				snap = not first_render and snap or nil,
 				default_folded = defaults,
 				apply_defaults = first_render,
@@ -999,7 +974,7 @@ end
 
 local function install_keymaps(st)
 	local buf = st.buf
-	registry.apply(buf, {
+	keymaps.apply(buf, {
 		{
 			lhs = '<Tab>',
 			rhs = function()
@@ -1019,7 +994,7 @@ local function install_keymaps(st)
 		{
 			lhs = ']]',
 			rhs = function()
-				buffer.jump_section(buf, 1)
+				panel.jump_section(buf, 1)
 			end,
 			desc = 'Next section',
 			group = 'Navigation',
@@ -1027,7 +1002,7 @@ local function install_keymaps(st)
 		{
 			lhs = '[[',
 			rhs = function()
-				buffer.jump_section(buf, -1)
+				panel.jump_section(buf, -1)
 			end,
 			desc = 'Previous section',
 			group = 'Navigation',
@@ -1035,7 +1010,7 @@ local function install_keymaps(st)
 		{
 			lhs = ']c',
 			rhs = function()
-				buffer.jump_hunk(buf, 1)
+				panel.jump_kind(buf, 'hunk', 1)
 			end,
 			desc = 'Next hunk',
 			group = 'Navigation',
@@ -1043,7 +1018,7 @@ local function install_keymaps(st)
 		{
 			lhs = '[c',
 			rhs = function()
-				buffer.jump_hunk(buf, -1)
+				panel.jump_kind(buf, 'hunk', -1)
 			end,
 			desc = 'Previous hunk',
 			group = 'Navigation',
@@ -1092,7 +1067,7 @@ local function install_keymaps(st)
 		{
 			lhs = 'yy',
 			rhs = function()
-				buffer.copy_at_point(buf)
+				panel.copy_at_point(buf)
 			end,
 			desc = 'Copy value at point',
 			group = 'Actions',
@@ -1116,7 +1091,7 @@ local function install_keymaps(st)
 		{
 			lhs = 'q',
 			rhs = function()
-				buffer.close(buf)
+				panel.close(buf)
 			end,
 			desc = 'Close status buffer',
 			group = 'General',
@@ -1125,14 +1100,15 @@ local function install_keymaps(st)
 end
 
 local function open_for_root(root, opts)
+	require('better_git.highlights').ensure()
 	ensure_refresh_autocmds()
 	local st = repos[root]
 	if not st or not api.nvim_buf_is_valid(st.buf) then
-		local buf = buffer.create {
+		local buf = panel.create {
 			name = 'bettergit://' .. root .. '/Status',
 			filetype = 'bettergitstatus',
-			repo = root,
-			view = 'Status',
+			namespace = 'better-git-status',
+			vars = { better_git_repo = root },
 		}
 		st = {
 			root = root,
@@ -1156,7 +1132,7 @@ local function open_for_root(root, opts)
 			end,
 		})
 	end
-	buffer.display(st.buf, opts)
+	panel.display(st.buf, opts)
 	M.refresh(root, { on_done = opts.on_done })
 	return st.buf
 end

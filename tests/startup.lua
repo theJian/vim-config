@@ -14,6 +14,7 @@ vim.api.nvim_create_autocmd('VimEnter', {
 				assert(gg.rhs == '<Plug>(better-git-status)' and gg.desc == 'Open Better Git status')
 				for name in pairs(package.loaded) do
 					assert(name:sub(1, 11) ~= 'better_git.', 'eagerly loaded better_git submodule: ' .. name)
+					assert(name:sub(1, 4) ~= 'lib.', 'eagerly loaded lib module: ' .. name)
 				end
 				assert(package.loaded['ffi.git_ops'] == nil, 'eagerly loaded ffi.git_ops')
 				assert(vim.fn.hlexists 'BetterGitSectionHeading' == 0, 'eagerly defined BetterGit highlights')

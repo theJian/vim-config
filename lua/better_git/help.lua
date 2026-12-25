@@ -58,19 +58,19 @@ function M.format_entries(entries)
 	return lines, hls
 end
 
+local win_lib = require 'lib.win'
+
 ---@param source_buf integer
 ---@return integer? win
 ---@return integer? buf
 function M.open(source_buf)
 	require('better_git.highlights').ensure()
-	local entries = require('better_git.registry').get(source_buf)
+	local entries = require('better_git.keymaps').get(source_buf)
 	local lines, hls = M.format_entries(entries)
 	local width = 48
 	for _, line in ipairs(lines) do
 		width = math.max(width, vim.fn.strdisplaywidth(line) + 2)
 	end
-	width = math.min(width, math.max(20, vim.o.columns - 4))
-	local height = math.min(#lines, math.max(6, vim.o.lines - 4))
 
 	local buf = api.nvim_create_buf(false, true)
 	vim.bo[buf].buftype = 'nofile'
@@ -84,20 +84,12 @@ function M.open(source_buf)
 	end
 	vim.bo[buf].modifiable = false
 
-	local row = math.max(0, math.floor((vim.o.lines - height - 2) / 2))
-	local col = math.max(0, math.floor((vim.o.columns - width - 2) / 2))
-	local win = api.nvim_open_win(buf, true, {
-		relative = 'editor',
+	local win = win_lib.open_float(buf, {
 		width = width,
-		height = height,
-		row = row,
-		col = col,
-		style = 'minimal',
-		border = 'rounded',
+		height = #lines,
 		title = ' Better Git Help ',
-		title_pos = 'center',
+		wrap = false,
 	})
-	vim.wo[win].wrap = false
 
 	local function close()
 		if api.nvim_win_is_valid(win) then

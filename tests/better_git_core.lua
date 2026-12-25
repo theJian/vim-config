@@ -5,10 +5,10 @@
 vim.opt.rtp:prepend(vim.fn.getcwd())
 
 local api = vim.api
-local buffer = require 'better_git.buffer'
 local help = require 'better_git.help'
 local highlights = require 'better_git.highlights'
-local registry = require 'better_git.registry'
+local keymaps = require 'better_git.keymaps'
+local panel = require 'lib.panel'
 
 local ok, err = xpcall(function()
 	-- 1. Highlights link by default and persist across ColorScheme.
@@ -22,11 +22,11 @@ local ok, err = xpcall(function()
 	assert(link.link == 'Title', 'ColorScheme must restore default BetterGit highlight links')
 
 	-- 2. Registry refuses never-mapped keys (including bare z and bare y).
-	local buf = buffer.create {
+	local buf = panel.create {
 		name = 'bettergit:///tmp/demo/Core',
 		filetype = 'bettergitstatus',
-		repo = '/tmp/demo',
-		view = 'Core',
+		namespace = 'better-git-core',
+		vars = { better_git_repo = '/tmp/demo' },
 	}
 	assert(not vim.bo[buf].buflisted)
 	assert(vim.bo[buf].buftype == 'nofile')
@@ -35,18 +35,18 @@ local ok, err = xpcall(function()
 	assert(vim.b[buf].better_git_repo == '/tmp/demo')
 
 	for _, forbidden in ipairs { 'h', 'j', 'k', 'z', 'zz', 'y', '/', ':', ';', '<C-d>' } do
-		local mapped = pcall(registry.apply, buf, {
+		local mapped = pcall(keymaps.apply, buf, {
 			{ lhs = forbidden, rhs = function() end, desc = 'Forbidden' },
 		})
 		assert(not mapped, 'registry must reject forbidden key: ' .. forbidden)
 	end
 
 	local ran = {}
-	registry.apply(buf, {
+	keymaps.apply(buf, {
 		{
 			lhs = ']]',
 			rhs = function()
-				buffer.jump_section(buf, 1)
+				panel.jump_section(buf, 1)
 			end,
 			desc = 'Next section',
 			group = 'Navigation',
@@ -54,7 +54,7 @@ local ok, err = xpcall(function()
 		{
 			lhs = '[[',
 			rhs = function()
-				buffer.jump_section(buf, -1)
+				panel.jump_section(buf, -1)
 			end,
 			desc = 'Previous section',
 			group = 'Navigation',
@@ -62,7 +62,7 @@ local ok, err = xpcall(function()
 		{
 			lhs = ']c',
 			rhs = function()
-				buffer.jump_hunk(buf, 1)
+				panel.jump_kind(buf, 'hunk', 1)
 			end,
 			desc = 'Next hunk',
 			group = 'Navigation',
@@ -70,7 +70,7 @@ local ok, err = xpcall(function()
 		{
 			lhs = '[c',
 			rhs = function()
-				buffer.jump_hunk(buf, -1)
+				panel.jump_kind(buf, 'hunk', -1)
 			end,
 			desc = 'Previous hunk',
 			group = 'Navigation',
@@ -78,7 +78,7 @@ local ok, err = xpcall(function()
 		{
 			lhs = '<Tab>',
 			rhs = function()
-				buffer.toggle_fold_at(buf)
+				panel.toggle_fold_at(buf)
 			end,
 			desc = 'Toggle section',
 			group = 'Folding',
@@ -95,7 +95,7 @@ local ok, err = xpcall(function()
 		{
 			lhs = 'yy',
 			rhs = function()
-				buffer.copy_at_point(buf)
+				panel.copy_at_point(buf)
 			end,
 			desc = 'Copy value at point',
 			group = 'Actions',
@@ -111,7 +111,7 @@ local ok, err = xpcall(function()
 		{
 			lhs = 'q',
 			rhs = function()
-				buffer.close(buf)
+				panel.close(buf)
 			end,
 			desc = 'Close buffer',
 			group = 'General',
@@ -140,7 +140,7 @@ local ok, err = xpcall(function()
 	vim.wo[origin_win].fillchars = 'fold:.'
 	vim.wo[origin_win].winhighlight = 'Search:IncSearch'
 
-	local win = buffer.display(buf, {})
+	local win = panel.display(buf, {})
 	assert(not vim.wo[win].wrap)
 	assert(not vim.wo[win].number)
 	assert(not vim.wo[win].relativenumber)
@@ -193,7 +193,7 @@ local ok, err = xpcall(function()
 			},
 		},
 	}
-	buffer.render(buf, doc, { apply_defaults = true, default_folded = { ['sec:b'] = true } })
+	panel.render(buf, doc, { apply_defaults = true, default_folded = { ['sec:b'] = true } })
 	assert(vim.fn.foldclosed(9) == 9, 'default_folded section should start folded')
 	assert(vim.fn.foldclosed(3) == -1, 'non-folded section should start open')
 
@@ -206,25 +206,25 @@ local ok, err = xpcall(function()
 
 	-- ]] / [[ navigate same-level sections; ]c / [c navigate hunks.
 	api.nvim_win_set_cursor(win, { 3, 0 })
-	buffer.jump_section(buf, 1)
+	panel.jump_section(buf, 1)
 	assert(api.nvim_win_get_cursor(win)[1] == 9)
-	buffer.jump_section(buf, -1)
+	panel.jump_section(buf, -1)
 	assert(api.nvim_win_get_cursor(win)[1] == 3)
-	buffer.jump_hunk(buf, 1)
+	panel.jump_kind(buf, 'hunk', 1)
 	assert(api.nvim_win_get_cursor(win)[1] == 5)
-	buffer.jump_hunk(buf, -1)
+	panel.jump_kind(buf, 'hunk', -1)
 	assert(api.nvim_win_get_cursor(win)[1] == 5)
 
 	-- yy copies item value.
 	api.nvim_win_set_cursor(win, { 4, 0 })
-	assert(buffer.copy_at_point(buf) == 'file_a.lua')
+	assert(panel.copy_at_point(buf) == 'file_a.lua')
 	assert(vim.fn.getreg '"' == 'file_a.lua')
 
 	-- Snapshot and restore preserve fold state and cursor identity.
 	api.nvim_win_set_cursor(win, { 4, 2 })
-	local snap = buffer.snapshot_state(buf)
+	local snap = panel.snapshot_state(buf)
 	assert(snap.cursor_id == 'file:a' and snap.folded_ids['sec:b'] == true)
-	buffer.render(buf, doc, { snap = snap })
+	panel.render(buf, doc, { snap = snap })
 	assert(api.nvim_win_get_cursor(win)[1] == 4)
 	assert(vim.fn.foldclosed(9) == 9)
 
@@ -232,14 +232,14 @@ local ok, err = xpcall(function()
 	local hwin, hbuf = help.open(buf)
 	assert(hwin and hbuf and api.nvim_win_is_valid(hwin))
 	local htext = table.concat(api.nvim_buf_get_lines(hbuf, 0, -1, false), '\n')
-	for _, entry in ipairs(registry.get(buf)) do
+	for _, entry in ipairs(keymaps.get(buf)) do
 		assert(htext:find(entry.lhs, 1, true), 'help missing key ' .. entry.lhs)
 		assert(htext:find(entry.desc, 1, true), 'help missing desc ' .. entry.desc)
 	end
 	api.nvim_win_close(hwin, true)
 
 	-- q returns to origin buffer, cursor, and original window options.
-	buffer.close(buf)
+	panel.close(buf)
 	assert(api.nvim_get_current_buf() == origin_buf)
 	assert(vim.deep_equal(api.nvim_win_get_cursor(0), { 2, 3 }))
 	assert(vim.wo[origin_win].number == true)

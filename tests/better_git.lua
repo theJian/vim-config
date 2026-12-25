@@ -314,7 +314,7 @@ local ok, err = xpcall(function()
 	assert(vim.fn.foldclosed(staged_app_line) == -1, 'collapsed file row must not leave a closed fold')
 	local collapsed_line = api.nvim_buf_get_lines(dbuf, staged_app_line - 1, staged_app_line, false)[1]
 	assert(collapsed_line == pre_expand_line, 'collapsed file row text must match pre-expand')
-	local row_ns = assert(require('better_git.buffer').state(dbuf)).ns
+	local row_ns = assert(require('lib.panel').state(dbuf)).ns
 	local marks = api.nvim_buf_get_extmarks(
 		dbuf,
 		row_ns,

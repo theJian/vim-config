@@ -1,130 +1,29 @@
--- Shared special-buffer engine, native foldexpr, node tracking, navigation,
--- yank, and close helpers for Better Git views.
+-- Reusable read-only, unlisted, foldable section panel buffer engine.
+-- Built on `lib.win` and `lib.path` with zero feature-specific dependencies.
 local M = {}
+
 local api = vim.api
+local path = require 'lib.path'
+local win_lib = require 'lib.win'
 
 ---@type table<integer, table>
 local states = {}
----@type table<integer, table<string, any>>
-local saved_win_opts = {}
-local win_opts_augroup_ready = false
 
-local managed_win_opts = {
-	'wrap',
-	'number',
-	'relativenumber',
-	'signcolumn',
-	'foldenable',
-	'foldmethod',
-	'foldexpr',
-	'foldtext',
-	'foldlevel',
-	'foldcolumn',
-	'fillchars',
-	'winhighlight',
-}
-
-local function capture_normal_win_opts(win)
-	if not api.nvim_win_is_valid(win) then
-		return
-	end
-	local snap = {}
-	for _, opt in ipairs(managed_win_opts) do
-		snap[opt] = vim.wo[win][opt]
-	end
-	saved_win_opts[win] = snap
-end
-
-local function inherit_saved_win_opts(win, source_win)
-	if not saved_win_opts[win] and source_win and saved_win_opts[source_win] then
-		saved_win_opts[win] = vim.deepcopy(saved_win_opts[source_win])
-	end
-end
-
----Restore window-local options saved before Better Git took over `win`
----(or copy from `fallback_win` for newly created splits/tabs).
----@param win integer
----@param fallback_win? integer
-function M.restore_window(win, fallback_win)
-	if not api.nvim_win_is_valid(win) then
-		return
-	end
-	local snap = (fallback_win and fallback_win ~= win and saved_win_opts[fallback_win]) or saved_win_opts[win]
-	if not snap then
-		return
-	end
-	for _, opt in ipairs(managed_win_opts) do
-		if snap[opt] ~= nil then
-			vim.wo[win][opt] = snap[opt]
-		end
-	end
-	saved_win_opts[win] = nil
-end
-
-local function apply_window_opts(win, buf, fallback_win)
-	if not api.nvim_win_is_valid(win) then
-		return
-	end
-	inherit_saved_win_opts(win, fallback_win)
-	vim.wo[win].wrap = false
-	vim.wo[win].number = false
-	vim.wo[win].relativenumber = false
-	vim.wo[win].signcolumn = 'no'
-	vim.wo[win].foldenable = true
-	vim.wo[win].foldmethod = 'expr'
-	vim.wo[win].foldexpr = "v:lua.require'better_git.buffer'.foldexpr(v:lnum)"
+local default_win_opts = {
+	wrap = false,
+	number = false,
+	relativenumber = false,
+	signcolumn = 'no',
+	foldenable = true,
+	foldmethod = 'expr',
+	foldexpr = "v:lua.require'lib.panel'.foldexpr(v:lnum)",
 	-- Transparent native foldtext preserves extmark colors without Folded/fillchar overrides.
-	vim.wo[win].foldtext = ''
-	vim.wo[win].foldlevel = 99
-	vim.wo[win].foldcolumn = '0'
-	vim.wo[win].fillchars = 'fold: '
-	vim.wo[win].winhighlight = 'Folded:Normal'
-	local state = states[buf]
-	if state then
-		vim.b[buf].better_git_repo = state.repo
-	end
-end
-
-local function ensure_win_opts_autocmds()
-	if win_opts_augroup_ready then
-		return
-	end
-	win_opts_augroup_ready = true
-	local aug = api.nvim_create_augroup('BetterGitWindowOpts', { clear = true })
-	api.nvim_create_autocmd('BufLeave', {
-		group = aug,
-		callback = function(ev)
-			local win = api.nvim_get_current_win()
-			if api.nvim_win_is_valid(win) and not states[ev.buf] then
-				capture_normal_win_opts(win)
-			end
-		end,
-	})
-	api.nvim_create_autocmd('BufWinEnter', {
-		group = aug,
-		callback = function(ev)
-			local win = api.nvim_get_current_win()
-			if not api.nvim_win_is_valid(win) then
-				return
-			end
-			if states[ev.buf] then
-				local prev_win = vim.fn.win_getid(vim.fn.winnr '#')
-				apply_window_opts(win, ev.buf, prev_win ~= win and prev_win or nil)
-			elseif saved_win_opts[win] then
-				M.restore_window(win)
-			end
-		end,
-	})
-	api.nvim_create_autocmd('WinClosed', {
-		group = aug,
-		callback = function(ev)
-			local win = tonumber(ev.match)
-			if win then
-				saved_win_opts[win] = nil
-			end
-		end,
-	})
-end
+	foldtext = '',
+	foldlevel = 99,
+	foldcolumn = '0',
+	fillchars = 'fold: ',
+	winhighlight = 'Folded:Normal',
+}
 
 ---@param lnum integer 1-indexed line number
 ---@return string
@@ -137,11 +36,10 @@ function M.foldexpr(lnum)
 	return state.fold_levels[lnum] or '0'
 end
 
----@param opts { name: string, filetype: string, repo: string, view: string }
+---Create or reuse a read-only special panel buffer with managed window options.
+---@param opts { name: string, filetype: string, namespace?: string, vars?: table<string, any>, win_opts?: table<string, any> }
 ---@return integer buf
 function M.create(opts)
-	require('better_git.highlights').ensure()
-	ensure_win_opts_autocmds()
 	local existing = vim.fn.bufnr(opts.name)
 	if existing ~= -1 and api.nvim_buf_is_valid(existing) and states[existing] then
 		return existing
@@ -155,13 +53,18 @@ function M.create(opts)
 	vim.bo[buf].undofile = false
 	vim.bo[buf].modifiable = false
 	vim.bo[buf].filetype = opts.filetype
-	vim.b[buf].better_git_repo = opts.repo
+	if opts.vars then
+		for k, v in pairs(opts.vars) do
+			vim.b[buf][k] = v
+		end
+	end
+
+	local win_opts = vim.tbl_extend('force', default_win_opts, opts.win_opts or {})
+	win_lib.manage(buf, win_opts)
 
 	states[buf] = {
 		buf = buf,
-		repo = opts.repo,
-		view = opts.view,
-		ns = api.nvim_create_namespace('better-git-' .. opts.view),
+		ns = api.nvim_create_namespace(opts.namespace or ('lib-panel-' .. opts.filetype)),
 		nodes = {},
 		node_by_id = {},
 		line_nodes = {},
@@ -189,29 +92,30 @@ function M.state(buf)
 	return states[buf]
 end
 
+---Display `buf` in the current window (or vertical/horizontal split),
+---reusing an existing window in the current tabpage if already visible.
 ---@param buf integer
 ---@param opts? { vertical?: boolean, horizontal?: boolean }
 ---@return integer win
 function M.display(buf, opts)
 	opts = opts or {}
-	local state = assert(states[buf], 'unknown Better Git buffer')
+	local state = assert(states[buf], 'unknown panel buffer')
 	local cur_win = api.nvim_get_current_win()
 	local cur_buf = api.nvim_get_current_buf()
 	if cur_buf ~= buf then
-		if not states[cur_buf] then
-			capture_normal_win_opts(cur_win)
+		if not win_lib.is_managed(cur_buf) then
+			win_lib.capture(cur_win)
 		end
 		state.origin_win = cur_win
 		state.origin_buf = cur_buf
 		state.origin_cursor = api.nvim_win_get_cursor(cur_win)
 	end
 
-	-- Reuse a window already showing this buffer inside the current tabpage.
 	local cur_tab = api.nvim_get_current_tabpage()
 	for _, win in ipairs(api.nvim_tabpage_list_wins(cur_tab)) do
 		if api.nvim_win_get_buf(win) == buf then
 			api.nvim_set_current_win(win)
-			apply_window_opts(win, buf)
+			win_lib.apply(win, buf, cur_win)
 			return win
 		end
 	end
@@ -227,11 +131,11 @@ function M.display(buf, opts)
 	end
 	local win = api.nvim_get_current_win()
 	api.nvim_win_set_buf(win, buf)
-	apply_window_opts(win, buf, cur_win)
+	win_lib.apply(win, buf, cur_win)
 	return win
 end
 
----Close the Better Git buffer and return to where the user came from.
+---Close the panel buffer and return to where the user came from.
 ---@param buf integer
 function M.close(buf)
 	local state = states[buf]
@@ -245,8 +149,8 @@ function M.close(buf)
 	end
 	if state and state.origin_buf and api.nvim_buf_is_valid(state.origin_buf) and state.origin_buf ~= buf then
 		api.nvim_win_set_buf(cur_win, state.origin_buf)
-		if not states[state.origin_buf] then
-			M.restore_window(cur_win)
+		if not win_lib.is_managed(state.origin_buf) then
+			win_lib.restore(cur_win)
 		end
 		if state.origin_cursor then
 			local count = api.nvim_buf_line_count(state.origin_buf)
@@ -258,13 +162,13 @@ function M.close(buf)
 	local alt = vim.fn.bufnr '#'
 	if alt ~= -1 and alt ~= buf and api.nvim_buf_is_valid(alt) and vim.bo[alt].buflisted then
 		api.nvim_win_set_buf(cur_win, alt)
-		if not states[alt] then
-			M.restore_window(cur_win)
+		if not win_lib.is_managed(alt) then
+			win_lib.restore(cur_win)
 		end
 		return
 	end
 	vim.cmd.enew()
-	M.restore_window(api.nvim_get_current_win())
+	win_lib.restore(api.nvim_get_current_win())
 end
 
 local function find_win_for_buf(buf)
@@ -341,7 +245,7 @@ local function build_fold_levels(line_count, nodes)
 	return expr
 end
 
----Render lines, highlights, and node hierarchy into a Better Git buffer.
+---Render lines, highlights, and hierarchical nodes into a panel buffer.
 ---@param buf integer
 ---@param doc { lines: string[], highlights: table[], nodes: table[] }
 ---@param opts? { snap?: table, default_folded?: table<string, boolean>, apply_defaults?: boolean }
@@ -362,7 +266,6 @@ function M.render(buf, doc, opts)
 	for _, n in ipairs(doc.nodes) do
 		node_by_id[n.id] = n
 		for l = n.start_line, math.min(#lines, n.end_line) do
-			-- Deepest node covering line l wins.
 			local prev = line_nodes[l]
 			if not prev or (n.level or 0) >= (prev.level or 0) then
 				line_nodes[l] = n
@@ -397,10 +300,8 @@ function M.render(buf, doc, opts)
 	end
 	api.nvim_win_call(win, function()
 		vim.cmd 'silent! normal! zR'
-		local to_fold = {}
 		local folded_map = snap and snap.folded_ids or {}
 		local defaults = opts.default_folded or {}
-		-- Close deepest folds first so closing a parent does not hide child lookup.
 		local foldable = {}
 		for _, n in ipairs(doc.nodes) do
 			if n.foldable and n.end_line > n.start_line then
@@ -409,13 +310,11 @@ function M.render(buf, doc, opts)
 				end
 			end
 		end
+		-- Close deepest folds first so closing a parent does not obscure children.
 		table.sort(foldable, function(a, b)
 			return (a.level or 0) > (b.level or 0)
 		end)
 		for _, n in ipairs(foldable) do
-			to_fold[#to_fold + 1] = n
-		end
-		for _, n in ipairs(to_fold) do
 			api.nvim_win_set_cursor(win, { n.start_line, 0 })
 			vim.cmd 'silent! normal! zc'
 		end
@@ -430,9 +329,7 @@ function M.render(buf, doc, opts)
 			end
 		end
 		target_line = math.min(#lines, math.max(1, target_line))
-		-- Ensure cursor does not violate line length.
-		local max_col = #lines[target_line]
-		target_col = math.min(target_col, max_col)
+		target_col = math.min(target_col, #lines[target_line])
 		pcall(api.nvim_win_set_cursor, win, { target_line, target_col })
 	end)
 end
@@ -472,9 +369,9 @@ function M.toggle_fold_at(buf)
 	return true
 end
 
----Jump to the next (dir=1) or previous (dir=-1) section/item at the same level.
+---Jump to the next (`dir = 1`) or previous (`dir = -1`) node at the same level.
 ---@param buf integer
----@param dir integer 1 or -1
+---@param dir integer
 function M.jump_section(buf, dir)
 	local state = states[buf]
 	local win = find_win_for_buf(buf)
@@ -511,10 +408,11 @@ function M.jump_section(buf, dir)
 	end
 end
 
----Jump to the next (dir=1) or previous (dir=-1) hunk header.
+---Jump to the next (`dir = 1`) or previous (`dir = -1`) node of `kind`.
 ---@param buf integer
----@param dir integer 1 or -1
-function M.jump_hunk(buf, dir)
+---@param kind string
+---@param dir integer
+function M.jump_kind(buf, kind, dir)
 	local state = states[buf]
 	local win = find_win_for_buf(buf)
 	if not state or not win then
@@ -523,7 +421,7 @@ function M.jump_hunk(buf, dir)
 	local cur_line = api.nvim_win_get_cursor(win)[1]
 	local candidates = {}
 	for _, n in ipairs(state.nodes) do
-		if n.kind == 'hunk' then
+		if n.kind == kind then
 			candidates[#candidates + 1] = n.start_line
 		end
 	end
@@ -548,7 +446,7 @@ function M.jump_hunk(buf, dir)
 	end
 end
 
----Copy the value at point (path, full commit hash, or ref name).
+---Copy the value at point (`yank`, `path`, `oid`, or `ref`).
 ---@param buf integer
 ---@return string? copied
 function M.copy_at_point(buf)
@@ -564,16 +462,8 @@ function M.copy_at_point(buf)
 	if vim.o.clipboard:find('unnamedplus', 1, true) then
 		pcall(vim.fn.setreg, '+', value)
 	end
-	vim.notify('Copied: ' .. value:gsub('\n', '\\n'), vim.log.levels.INFO)
+	vim.notify('Copied: ' .. path.display(value), vim.log.levels.INFO)
 	return value
-end
-
----Escape control characters for safe single-line display while leaving raw
----paths untouched in structured node metadata.
----@param text string
----@return string
-function M.display_text(text)
-	return (text:gsub('\r', '\\r'):gsub('\n', '\\n'):gsub('\t', '\\t'))
 end
 
 return M

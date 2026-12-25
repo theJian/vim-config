@@ -30,6 +30,7 @@ Read the relevant source before changing behavior or bindings; avoid duplicating
 - `doc/ffi.txt` - Rust library, Lua module API, build, and verification
 - `doc/projects-workspaces.txt` - Project and workspace bindings, settings, persistence, and verification
 - `doc/indent.txt` - Language indentation baselines, sniffing, precedence, and verification
+- `doc/better_git.txt` - Better Git overview, Interaction contract, Status and Process buffers, and verification
 
 ## Architecture
 
@@ -50,6 +51,8 @@ Read the relevant source before changing behavior or bindings; avoid duplicating
 - `lua/projects.lua` - Project commands
 - `lua/workspaces.lua` - Named tab workspaces and session snapshots
 - `lua/workspace_store.lua` - JSON persistence and selection lists
+- `lua/lib/*.lua` - Strictly lazy, reusable Lua primitives (`lib.path`, `lib.win`, `lib.keymap`, `lib.panel`) with no feature dependencies or barrel `init.lua`
+- `lua/better_git/*.lua` - Lazy-loaded first-party Git client (`:BetterGit`, Status buffer, Process log, keymap policy, highlights, help popup)
 - `lsp/*.lua` - Native LSP server configurations
 
 ### Native Packages
@@ -66,7 +69,12 @@ and native Git tests. The workspace tests isolate persistence in temporary direc
 
 ```sh
 cargo build --release
+nvim --headless -u NONE -i NONE -l tests/lib.lua
 nvim --headless -u NONE -i NONE -l tests/ffi_git.lua
+nvim --headless -u NONE -i NONE -l tests/ffi_git_ops.lua
+nvim --headless -u NONE -i NONE -l tests/better_git_core.lua
+nvim --headless -u NONE -i NONE -l tests/better_git_process.lua
+nvim --headless -u NONE -i NONE -l tests/better_git.lua
 nvim --headless -u NONE -i NONE -l tests/better_statusline.lua
 nvim --headless -u NONE -i NONE -l tests/prelude.lua
 nvim --headless -u NONE -i NONE -l tests/indent.lua

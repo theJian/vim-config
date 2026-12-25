@@ -5,9 +5,10 @@
 -- because `vim.o.shell` may be fish.
 local M = {}
 
-local buffer = require 'better_git.buffer'
 local help = require 'better_git.help'
-local registry = require 'better_git.registry'
+local keymaps = require 'better_git.keymaps'
+local panel = require 'lib.panel'
+local path = require 'lib.path'
 
 ---@type table<string, table[]>
 local histories = {}
@@ -49,7 +50,7 @@ end
 
 local function build_doc(repo)
 	local list = history_for(repo)
-	local lines = { 'Process log for ' .. buffer.display_text(repo), '' }
+	local lines = { 'Process log for ' .. path.display(repo), '' }
 	local hls = { { 0, 0, #lines[1], 'BetterGitHeaderLabel' } }
 	local nodes = {}
 	local default_folded = {}
@@ -75,12 +76,12 @@ local function build_doc(repo)
 		local dur = entry.duration_ms and ('%.0fms'):format(entry.duration_ms) or ''
 		local prefix = ('[%s] '):format(status_text)
 		local suffix = dur ~= '' and ('  ' .. dur) or ''
-		local header = prefix .. buffer.display_text(entry.label) .. suffix
+		local header = prefix .. path.display(entry.label) .. suffix
 		local start_line = #lines + 1
 		lines[start_line] = header
 		hls[#hls + 1] = { start_line - 1, 0, #prefix - 1, status_hl }
 		local label_start = #prefix
-		local label_end = label_start + #buffer.display_text(entry.label)
+		local label_end = label_start + #path.display(entry.label)
 		hls[#hls + 1] = { start_line - 1, label_start, label_end, 'BetterGitSectionHeading' }
 		if suffix ~= '' then
 			hls[#hls + 1] = { start_line - 1, label_end, #header, 'BetterGitMuted' }
@@ -90,7 +91,7 @@ local function build_doc(repo)
 		local end_line = start_line
 		if #out_lines > 0 then
 			for _, ol in ipairs(out_lines) do
-				lines[#lines + 1] = '  ' .. buffer.display_text(ol)
+				lines[#lines + 1] = '  ' .. path.display(ol)
 				end_line = #lines
 			end
 		end
@@ -117,9 +118,9 @@ function M.refresh(repo, apply_defaults)
 	if not buf or not vim.api.nvim_buf_is_valid(buf) then
 		return
 	end
-	local snap = buffer.snapshot_state(buf)
+	local snap = panel.snapshot_state(buf)
 	local doc, defaults = build_doc(key)
-	buffer.render(buf, doc, {
+	panel.render(buf, doc, {
 		snap = snap,
 		default_folded = defaults,
 		apply_defaults = apply_defaults,
@@ -243,20 +244,21 @@ end
 function M.open(repo, opts)
 	local key = normalize_repo(repo)
 	local name = 'bettergit://' .. key .. '/Process'
-	local buf = buffer.create {
+	require('better_git.highlights').ensure()
+	local buf = panel.create {
 		name = name,
 		filetype = 'bettergitprocess',
-		repo = key,
-		view = 'Process',
+		namespace = 'better-git-process',
+		vars = { better_git_repo = key },
 	}
 	local is_new = buffers[key] ~= buf
 	buffers[key] = buf
 	if is_new then
-		registry.apply(buf, {
+		keymaps.apply(buf, {
 			{
 				lhs = '<Tab>',
 				rhs = function()
-					buffer.toggle_fold_at(buf)
+					panel.toggle_fold_at(buf)
 				end,
 				desc = 'Toggle output fold',
 				group = 'Folding',
@@ -282,7 +284,7 @@ function M.open(repo, opts)
 			{
 				lhs = ']]',
 				rhs = function()
-					buffer.jump_section(buf, 1)
+					panel.jump_section(buf, 1)
 				end,
 				desc = 'Next process entry',
 				group = 'Navigation',
@@ -290,7 +292,7 @@ function M.open(repo, opts)
 			{
 				lhs = '[[',
 				rhs = function()
-					buffer.jump_section(buf, -1)
+					panel.jump_section(buf, -1)
 				end,
 				desc = 'Previous process entry',
 				group = 'Navigation',
@@ -307,7 +309,7 @@ function M.open(repo, opts)
 			{
 				lhs = 'yy',
 				rhs = function()
-					buffer.copy_at_point(buf)
+					panel.copy_at_point(buf)
 				end,
 				desc = 'Copy command label',
 				group = 'Actions',
@@ -323,14 +325,14 @@ function M.open(repo, opts)
 			{
 				lhs = 'q',
 				rhs = function()
-					buffer.close(buf)
+					panel.close(buf)
 				end,
 				desc = 'Close process log',
 				group = 'General',
 			},
 		})
 	end
-	buffer.display(buf, opts or {})
+	panel.display(buf, opts or {})
 	M.refresh(key, is_new)
 	return buf
 end
