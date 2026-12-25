@@ -3,7 +3,7 @@
 BETTER GIT					*better-start-nvim-better-git*
 
 Better Git (`lua/better_git/`, `:BetterGit`) is a first-party Git client for
-Neovim 0.13+ with no third-party Neovim plugin dependencies. Stage 1 provides
+Neovim 0.13+ with no third-party Neovim plugin dependencies. It provides
 the lazy-loaded entry point, read-only Status buffer, inline structured diffs
 backed by Rust/`git2`, per-repository Process log (`$`), and registry-driven
 `?` help popup.
@@ -47,16 +47,15 @@ feature submodules, highlight definitions, refresh autocmds, and the native
 ==============================================================================
 INTERACTION CONTRACT		      *better-start-nvim-better-git-contract*
 
-This section is authoritative for Stage 1 and all later Better Git stages.
+Rules shared across Better Git buffers.
 
 Buffers ~
 
 Better Git buffers are read-only special buffers (`buftype=nofile`,
 `bufhidden=hide`, `modifiable=false`, `swapfile=false`, `undofile=false`).
-Message editors and conflict result files added in later stages are the only
-editable exceptions. Buffers are unlisted, use `bettergit*` filetypes, and are
-named `bettergit://<repo>/<View>`. Long lines do not wrap (`nowrap`) so
-`zh`/`zl` horizontal scrolling remains usable.
+Buffers are unlisted, use `bettergit*` filetypes, and are named
+`bettergit://<repo>/<View>`. Long lines do not wrap (`nowrap`) so `zh`/`zl`
+horizontal scrolling remains usable.
 
 Never mapped by Better Git ~
 
@@ -76,9 +75,8 @@ Common keys in every Better Git buffer ~
 - `]]` / `[[`	Move to the next / previous section at the same level.
 - `]c` / `[c`	Move to the next / previous hunk.
 - `<CR>`	Visit the thing at point (a file opens the editable worktree
-		file at the matching line, even from a staged hunk; a commit
-		opens its commit view once that exists; a heading toggles; a
-		truncation row reveals more entries).
+		file at the matching line, even from a staged hunk; a heading
+		toggles; a truncation row reveals more entries).
 - `o`		Visit in a horizontal split.
 - `gO`		Visit in a vertical split.
 - `O`		Visit in a new tab.
@@ -89,23 +87,10 @@ Common keys in every Better Git buffer ~
 - `$`		Open the per-repository Process log.
 - `yy`		Copy the value at point (path, full hash, or ref name).
 
-Change keys (added in Stage 2) ~
-
-`s` stage, `u` unstage, `S` stage all, `U` unstage all, `x` discard. In
-Visual mode they act on the selection.
-
-Menu prefixes (added by the stage that ships them) ~
-
-Identical in every Better Git buffer:
-`c` Commit, `b` Branch, `f` Fetch, `F` Pull, `P` Push, `M` Remote, `l` Log,
-`d` Diff, `D` refine this buffer's diff arguments, `E` side-by-side compare,
-`Z` Stash, `m` Merge, `r` Rebase, `A` Cherry-pick, `_` Revert, `X` Reset,
-`t` Tag, `!` run a Git command.
-
 Native keys deliberately re-purposed ~
 
 Safe because Better Git buffers are read-only:
-`c d f l m r s u x A D E F M P S U X Z t _ ! $ ? o O q`
+`$ ? o O q`
 
 No other native key may be re-purposed without updating this contract.
 
