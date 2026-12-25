@@ -1,12 +1,12 @@
-*better_git.txt*  First-party Magit-inspired Git client
+*better_git.txt*  Native Git client for Neovim
 
 BETTER GIT					*better-start-nvim-better-git*
 
-Better Git (`lua/better_git/`, `:BetterGit`) is a first-party, Magit-inspired
-Git client for Neovim 0.13+ with zero third-party Neovim plugin dependencies.
-Stage 1 provides the lazy-loaded foundation, the read-only Status cockpit,
-inline structured diffs backed by Rust/`git2`, the per-repository Process log
-(`$`), and the registry-driven `?` help popup.
+Better Git (`lua/better_git/`, `:BetterGit`) is a first-party Git client for
+Neovim 0.13+ with no third-party Neovim plugin dependencies. Stage 1 provides
+the lazy-loaded entry point, read-only Status buffer, inline structured diffs
+backed by Rust/`git2`, per-repository Process log (`$`), and registry-driven
+`?` help popup.
 
 Part of |better-start-nvim|.
 
