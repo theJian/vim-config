@@ -104,6 +104,9 @@ for key, item in pairs {
 	)
 end
 
+-- Git
+keymap.set('n', '<leader>gg', '<Plug>(better-git-status)', { desc = 'Open Better Git status', unique = true })
+
 -- Projects
 for key, item in pairs {
 	['.'] = { 'browse', 'Browse project' },

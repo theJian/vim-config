@@ -9,6 +9,16 @@ vim.api.nvim_create_autocmd('VimEnter', {
 				assert(not package.loaded.lualine)
 				assert(vim.o.statusline:find('better_statusline', 1, true))
 				assert(package.loaded.workspaces and package.loaded.projects)
+				assert(package.loaded.better_git and vim.fn.exists ':BetterGit' == 2)
+				local gg = vim.fn.maparg('<leader>gg', 'n', false, true)
+				assert(gg.rhs == '<Plug>(better-git-status)' and gg.desc == 'Open Better Git status')
+				for name in pairs(package.loaded) do
+					assert(name:sub(1, 11) ~= 'better_git.', 'eagerly loaded better_git submodule: ' .. name)
+				end
+				assert(package.loaded['ffi.better_git'] == nil, 'eagerly loaded ffi.better_git')
+				assert(vim.fn.hlexists 'BetterGitSectionHeading' == 0, 'eagerly defined BetterGit highlights')
+				local refresh_ok, refresh_cmds = pcall(vim.api.nvim_get_autocmds, { group = 'BetterGitRefresh' })
+				assert(not refresh_ok or #refresh_cmds == 0, 'eagerly registered BetterGitRefresh autocmds')
 				assert(package.loaded.indent and vim.fn.exists ':DetectIndent' == 2)
 				assert(package.loaded.which_key and vim.o.timeoutlen == 400)
 				assert(vim.fn.maparg('<leader>', 'n', false, true).desc == 'Which-key prefix')
