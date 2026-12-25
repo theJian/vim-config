@@ -85,7 +85,7 @@ local ok, err = xpcall(function()
 	git(repo, 'init', '-b', 'main')
 	local unborn, u_err = await_call(git_ffi.head, repo)
 	assert(not u_err and unborn.head.kind == 'unborn' and unborn.head.name == 'main')
-	assert(unborn.upstream == vim.NIL and unborn.push == vim.NIL)
+	assert(unborn.upstream == nil and unborn.push == nil)
 
 	write_bytes(repo .. '/base.txt', 'line 1\nline 2\nline 3\n')
 	write_bytes(repo .. '/rename-me.txt', 'rename body\nline two\nline three\n')
@@ -95,6 +95,10 @@ local ok, err = xpcall(function()
 	git(repo, 'add', '.')
 	local unborn_diff, ud_err = await_call(git_ffi.diff_file, repo, { path = 'base.txt', staged = true })
 	assert(not ud_err and unborn_diff.status == 'new' and #unborn_diff.hunks == 1)
+	assert(unborn_diff.old_path == nil)
+	assert(unborn_diff.hunks[1].lines[1].origin == '+')
+	assert(unborn_diff.hunks[1].lines[1].old_lineno == nil)
+	assert(unborn_diff.hunks[1].lines[1].new_lineno == 1)
 	git(repo, 'commit', '-m', 'initial commit')
 
 	local nested_info, ni_err = await_call(git_ffi.discover, repo .. '/nested/sub')
@@ -134,7 +138,7 @@ local ok, err = xpcall(function()
 	assert(find_entry(ch.untracked, 'untracked.txt'))
 
 	local staged_base = find_entry(ch.staged, 'base.txt')
-	assert(staged_base and staged_base.status == 'modified')
+	assert(staged_base and staged_base.status == 'modified' and staged_base.old_path == nil)
 	local unstaged_base = find_entry(ch.unstaged, 'base.txt')
 	assert(unstaged_base and unstaged_base.status == 'modified')
 
@@ -169,6 +173,19 @@ local ok, err = xpcall(function()
 	git(repo, 'add', 'big.txt')
 	local big_diff, big_err = await_call(git_ffi.diff_file, repo, { path = 'big.txt', staged = true, max_bytes = 2048 })
 	assert(not big_err and big_diff.truncated == true and big_diff.total_lines > 0 and big_diff.total_lines < 500)
+
+	-- Full large diff (> 16 KiB) without retry or truncation.
+	local full_diff, full_err = await_call(git_ffi.diff_file, repo, { path = 'big.txt', staged = true })
+	assert(not full_err and full_diff.truncated == false and full_diff.total_lines == 500)
+	assert(#full_diff.hunks == 1 and #full_diff.hunks[1].lines == 500)
+	assert(full_diff.hunks[1].lines[500].new_lineno == 500)
+
+	-- Deleted line has nil new_lineno.
+	local del_diff, del_err = await_call(git_ffi.diff_file, repo, { path = 'delete-me.txt', staged = false })
+	assert(not del_err and del_diff.status == 'deleted' and #del_diff.hunks == 1)
+	assert(del_diff.hunks[1].lines[1].origin == '-')
+	assert(del_diff.hunks[1].lines[1].old_lineno == 1)
+	assert(del_diff.hunks[1].lines[1].new_lineno == nil)
 
 	-- Stashes.
 	git(repo, 'stash', 'push', '-u', '-m', 'wip stash')
@@ -222,9 +239,9 @@ local ok, err = xpcall(function()
 
 	local div, div_err = await_call(git_ffi.head, repo)
 	assert(not div_err)
-	assert(div.upstream ~= vim.NIL and div.upstream.name == 'origin/main')
+	assert(div.upstream ~= nil and div.upstream.name == 'origin/main')
 	assert(div.upstream.ahead == 1 and div.upstream.behind == 1)
-	assert(div.push ~= vim.NIL and div.push.name == 'fork/main')
+	assert(div.push ~= nil and div.push.name == 'fork/main')
 
 	local unpushed, up_err =
 		await_call(git_ffi.revwalk, repo, { include = div.head.oid, exclude = div.upstream.oid, limit = 10 })
@@ -249,7 +266,17 @@ local ok, err = xpcall(function()
 	local det, det_err = await_call(git_ffi.head, repo)
 	assert(not det_err and det.head.kind == 'detached' and #det.head.short_oid >= 7)
 
-	-- 8. Concurrent calls across primitives.
+	-- 8. Large changes list (> 4 KiB) transfers cleanly without retries.
+	local many_dir = temp .. '/many'
+	vim.fn.mkdir(many_dir, 'p')
+	git(many_dir, 'init', '-b', 'main')
+	for i = 1, 260 do
+		write_bytes(('%s/untracked-file-%04d-padding.txt'):format(many_dir, i), 'x')
+	end
+	local many_ch, many_err = await_call(git_ffi.changes, many_dir)
+	assert(not many_err and #many_ch.untracked == 260, 'expected 260 untracked entries')
+
+	-- 9. Concurrent calls across primitives.
 	local completed = 0
 	for _ = 1, 12 do
 		assert(git_ffi.head(repo, function(v, e)
@@ -268,6 +295,16 @@ local ok, err = xpcall(function()
 	assert(not pcall(git_ffi.discover, repo .. '\0bad', function() end))
 	assert(not pcall(git_ffi.revwalk, repo, { include = 'a\0b' }, function() end))
 	assert(not pcall(git_ffi.diff_file, repo, { path = 'a\0b' }, function() end))
+
+	-- Destructors safely ignore null pointers.
+	local ffi = require 'ffi'
+	local lib = ffi.load(require('ffi.loader').path)
+	lib.ffi_git_free_discover(nil)
+	lib.ffi_git_free_head(nil)
+	lib.ffi_git_free_changes(nil)
+	lib.ffi_git_free_stashes(nil)
+	lib.ffi_git_free_revwalk(nil)
+	lib.ffi_git_free_diff_file(nil)
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')

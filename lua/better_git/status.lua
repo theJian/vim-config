@@ -82,7 +82,7 @@ local function format_file_row(item)
 	local badge, badge_hl = badge_info(item)
 	local pad = string.rep(' ', math.max(1, 13 - #badge))
 	local display_path
-	if item.status == 'renamed' and item.old_path and item.old_path ~= vim.NIL and item.old_path ~= '' then
+	if item.status == 'renamed' and item.old_path and item.old_path ~= '' then
 		display_path = path_lib.display(item.old_path) .. ' -> ' .. path_lib.display(item.path)
 	else
 		display_path = path_lib.display(item.path)
@@ -277,8 +277,8 @@ local function render_inline_diff(lines, hls, nodes, diff, dkey, item, sec_id, i
 				hl = 'BetterGitDiffMeta'
 			end
 			hls[#hls + 1] = { lno - 1, 4, #text, hl }
-			local new_l = dl.new_lineno ~= vim.NIL and tonumber(dl.new_lineno) or nil
-			local old_l = dl.old_lineno ~= vim.NIL and tonumber(dl.old_lineno) or nil
+			local new_l = dl.new_lineno and tonumber(dl.new_lineno) or nil
+			local old_l = dl.old_lineno and tonumber(dl.old_lineno) or nil
 			local target_line = math.max(1, new_l or old_l or hstart_target)
 			nodes[#nodes + 1] = {
 				id = ('dline:%s:%d:%d'):format(dkey, h_idx, l_idx),
@@ -290,7 +290,7 @@ local function render_inline_diff(lines, hls, nodes, diff, dkey, item, sec_id, i
 				section_id = sec_id,
 				staged = is_staged,
 				path = item.path,
-				old_path = item.old_path ~= vim.NIL and item.old_path or nil,
+				old_path = item.old_path,
 				status = item.status,
 				target_line = target_line,
 				parent_hunk_line = hline,
@@ -308,7 +308,7 @@ local function render_inline_diff(lines, hls, nodes, diff, dkey, item, sec_id, i
 			section_id = sec_id,
 			staged = is_staged,
 			path = item.path,
-			old_path = item.old_path ~= vim.NIL and item.old_path or nil,
+			old_path = item.old_path,
 			status = item.status,
 			target_line = hstart_target,
 			yank = item.path,
@@ -346,7 +346,7 @@ local function render_file(st, lines, hls, nodes, sec_id, is_staged, is_untracke
 			staged = is_staged,
 			untracked = is_untracked,
 			path = item.path,
-			old_path = item.old_path ~= vim.NIL and item.old_path or nil,
+			old_path = item.old_path,
 			status = item.status,
 			binary = item.binary == true,
 			submodule = item.submodule == true,
@@ -400,7 +400,7 @@ build_doc = function(st)
 	end
 	add_header(lines, hls, 'Head:     ', head_parts)
 
-	local upstream = data.upstream ~= vim.NIL and data.upstream or nil
+	local upstream = data.upstream
 	if upstream then
 		local parts = { { upstream.name, 'BetterGitUpstream' } }
 		if (upstream.ahead or 0) > 0 then
@@ -425,7 +425,7 @@ build_doc = function(st)
 		}
 	end
 
-	local push = data.push ~= vim.NIL and data.push or nil
+	local push = data.push
 	if push and (not upstream or push.name ~= upstream.name) then
 		local parts = { { push.name, 'BetterGitPush' } }
 		if push.oid and push.oid ~= '' then
@@ -588,7 +588,7 @@ local function fetch_diff(st, sec_id, item, cb)
 	local dkey = diff_key_for(sec_id, item.path)
 	local req = {
 		path = item.path,
-		old_path = item.old_path ~= vim.NIL and item.old_path or nil,
+		old_path = item.old_path,
 		staged = sec_id == 'staged',
 		max_bytes = max_diff_bytes,
 	}
@@ -837,7 +837,7 @@ local function fetch_repo_snapshot(key, cb)
 			end)
 		end
 
-		local up = head_info.upstream ~= vim.NIL and head_info.upstream or nil
+		local up = head_info.upstream
 		if head_oid ~= '' and up and up.oid and up.oid ~= '' then
 			if (up.behind or 0) > 0 then
 				pending = pending + 1
