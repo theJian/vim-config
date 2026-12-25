@@ -1,20 +1,23 @@
----@mod ffi.better_git Asynchronous structured Git queries through Rust git2
----@brief [[
----Lazily wraps the structured Rust/git2 exports in the shared native
----library (`libffi`). All queries execute on libuv worker threads and decode
----their structured JSON payloads on Neovim's main loop.
----
----Nothing is loaded until the first query runs. Build the library with
----`cargo build --release` before invoking any API. See |better-start-nvim-ffi|
----for ABI details.
----@brief ]]
+-- Lazily loaded libuv wrappers for structured Rust/git2 primitives exported
+-- by `src/git.rs`. Callers use these through `require('ffi.git')`.
 local M = {}
 
 local pending = {}
 
 local cdef = [[
 	int32_t ffi_git_discover(const char *path, char *out, size_t capacity, size_t *out_needed);
-	int32_t ffi_git_repo_status(const char *path, size_t max_recent, char *out, size_t capacity, size_t *out_needed);
+	int32_t ffi_git_head(const char *path, char *out, size_t capacity, size_t *out_needed);
+	int32_t ffi_git_changes(const char *path, char *out, size_t capacity, size_t *out_needed);
+	int32_t ffi_git_stashes(const char *path, char *out, size_t capacity, size_t *out_needed);
+	int32_t ffi_git_revwalk(
+		const char *path,
+		const char *include_ref,
+		const char *exclude_ref,
+		size_t limit,
+		char *out,
+		size_t capacity,
+		size_t *out_needed
+	);
 	int32_t ffi_git_diff_file(
 		const char *path,
 		const char *file_path,
@@ -39,13 +42,16 @@ local function ensure_library()
 		ffi.cdef(cdef)
 		local lib = ffi.load(loader.path)
 		assert(lib.ffi_git_discover, 'native library is missing ffi_git_discover')
-		assert(lib.ffi_git_repo_status, 'native library is missing ffi_git_repo_status')
+		assert(lib.ffi_git_head, 'native library is missing ffi_git_head')
+		assert(lib.ffi_git_changes, 'native library is missing ffi_git_changes')
+		assert(lib.ffi_git_stashes, 'native library is missing ffi_git_stashes')
+		assert(lib.ffi_git_revwalk, 'native library is missing ffi_git_revwalk')
 		assert(lib.ffi_git_diff_file, 'native library is missing ffi_git_diff_file')
 	end)
 	if ok then
 		library_path = loader.path
 	else
-		load_error = ('Cannot load Better Git native exports from %s: %s. Run cargo build --release and restart Neovim.'):format(
+		load_error = ('Cannot load Git native exports from %s: %s. Run cargo build --release and restart Neovim.'):format(
 			loader.path,
 			err
 		)
@@ -53,9 +59,9 @@ local function ensure_library()
 	return library_path, load_error
 end
 
--- libuv workers execute in isolated Lua states, so pass primitives only and
--- perform at most one exact-size retry when the native call returns -2.
-local function worker(lib_path, decls, kind, dir, arg1, arg2, flag, limit_bytes)
+-- libuv workers execute in isolated Lua states, so pass at most 8 primitives
+-- and perform an exact-size retry when the native call returns -2.
+local function worker(lib_path, decls, kind, dir, arg1, arg2, flag, limit)
 	local buffer_too_small = -2
 	local init_cap = 4096
 	local max_cap = 32 * 1024 * 1024
@@ -72,26 +78,32 @@ local function worker(lib_path, decls, kind, dir, arg1, arg2, flag, limit_bytes)
 			local size
 			if kind == 'discover' then
 				size = lib.ffi_git_discover(dir, out, capacity, needed)
-			elseif kind == 'status' then
-				size = lib.ffi_git_repo_status(dir, arg1, out, capacity, needed)
+			elseif kind == 'head' then
+				size = lib.ffi_git_head(dir, out, capacity, needed)
+			elseif kind == 'changes' then
+				size = lib.ffi_git_changes(dir, out, capacity, needed)
+			elseif kind == 'stashes' then
+				size = lib.ffi_git_stashes(dir, out, capacity, needed)
+			elseif kind == 'revwalk' then
+				size = lib.ffi_git_revwalk(dir, arg1 ~= '' and arg1 or nil, arg2 ~= '' and arg2 or nil, limit, out, capacity, needed)
 			else
-				size = lib.ffi_git_diff_file(dir, arg1, arg2 ~= '' and arg2 or nil, flag, limit_bytes, out, capacity, needed)
+				size = lib.ffi_git_diff_file(dir, arg1, arg2 ~= '' and arg2 or nil, flag, limit, out, capacity, needed)
 			end
 			if size >= 0 then
 				return ffi.string(out, size), nil
 			elseif size ~= buffer_too_small then
-				return '', 'Better Git lookup failed (native status ' .. tonumber(size) .. ')'
+				return '', 'Git lookup failed (native status ' .. tonumber(size) .. ')'
 			end
 			local req = tonumber(needed[0]) or 0
 			if req > capacity and req <= max_cap then
 				capacity = req
 			elseif req > max_cap then
-				return '', 'Better Git response exceeds the native buffer limit'
+				return '', 'Git response exceeds the native buffer limit'
 			else
 				capacity = capacity * 2
 			end
 		end
-		return '', 'Better Git response exceeds the native buffer limit'
+		return '', 'Git response exceeds the native buffer limit'
 	end)
 	if not ok then
 		return '', tostring(payload)
@@ -99,7 +111,7 @@ local function worker(lib_path, decls, kind, dir, arg1, arg2, flag, limit_bytes)
 	return payload, diagnostic
 end
 
-local function enqueue(kind, dir, arg1, arg2, flag, limit_bytes, callback)
+local function enqueue(kind, dir, arg1, arg2, flag, limit, callback)
 	assert(type(dir) == 'string' and not dir:find('\0', 1, true), 'dir must be a string without NUL bytes')
 	assert(type(callback) == 'function', 'callback must be a function')
 	local lib_path, err = ensure_library()
@@ -121,19 +133,19 @@ local function enqueue(kind, dir, arg1, arg2, flag, limit_bytes, callback)
 				end
 				local decoded_ok, decoded = pcall(vim.json.decode, payload)
 				if not decoded_ok then
-					callback(nil, 'Failed to decode Better Git response: ' .. tostring(decoded))
+					callback(nil, 'Failed to decode Git response: ' .. tostring(decoded))
 					return
 				end
 				callback(decoded, nil)
 			end)
 		end)
-		assert(work, 'could not create Better Git native worker')
+		assert(work, 'could not create native Git worker')
 	end)
 	if not created then
 		return false, tostring(create_err)
 	end
 	pending[work] = true
-	local ok, queued, queue_err = pcall(work.queue, work, lib_path, cdef, kind, dir, arg1, arg2, flag, limit_bytes)
+	local ok, queued, queue_err = pcall(work.queue, work, lib_path, cdef, kind, dir, arg1, arg2, flag, limit)
 	if not ok or not queued then
 		pending[work] = nil
 		return false, tostring(ok and queue_err or queued)
@@ -141,37 +153,36 @@ local function enqueue(kind, dir, arg1, arg2, flag, limit_bytes, callback)
 	return true
 end
 
----Discover the Git repository containing `dir`.
----@param dir string
----@param callback fun(info?: { root: string, git_dir: string, bare: boolean }, err?: string)
----@return boolean queued
----@return string? error
 function M.discover(dir, callback)
-	return enqueue('discover', dir, 0, '', 0, 0, callback)
+	return enqueue('discover', dir, '', '', 0, 0, callback)
 end
 
----Fetch structured repository status asynchronously.
----@param dir string
----@param opts? { max_recent?: integer }|fun(status?: table, err?: string)
----@param callback? fun(status?: table, err?: string)
----@return boolean queued
----@return string? error
-function M.status(dir, opts, callback)
+function M.head(dir, callback)
+	return enqueue('head', dir, '', '', 0, 0, callback)
+end
+
+function M.changes(dir, callback)
+	return enqueue('changes', dir, '', '', 0, 0, callback)
+end
+
+function M.stashes(dir, callback)
+	return enqueue('stashes', dir, '', '', 0, 0, callback)
+end
+
+function M.revwalk(dir, opts, callback)
 	if type(opts) == 'function' then
 		callback = opts
 		opts = {}
 	end
 	opts = opts or {}
-	local max_recent = tonumber(opts.max_recent) or 10
-	return enqueue('status', dir, max_recent, '', 0, 0, callback)
+	local include_ref = opts.include or ''
+	local exclude_ref = opts.exclude or ''
+	assert(type(include_ref) == 'string' and not include_ref:find('\0', 1, true), 'opts.include must not contain NUL bytes')
+	assert(type(exclude_ref) == 'string' and not exclude_ref:find('\0', 1, true), 'opts.exclude must not contain NUL bytes')
+	local limit = tonumber(opts.limit) or 0
+	return enqueue('revwalk', dir, include_ref, exclude_ref, 0, limit, callback)
 end
 
----Fetch structured single-file diff asynchronously.
----@param dir string
----@param req { path: string, old_path?: string, staged?: boolean, max_bytes?: integer }
----@param callback fun(diff?: table, err?: string)
----@return boolean queued
----@return string? error
 function M.diff_file(dir, req, callback)
 	assert(type(req) == 'table', 'req must be a table')
 	assert(type(req.path) == 'string' and not req.path:find('\0', 1, true), 'req.path must be a string without NUL bytes')

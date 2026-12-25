@@ -1,7 +1,8 @@
--- Exercise the structured Rust/git2 exports through lua/ffi/better_git.lua
+-- Exercise the generic structured Rust/git2 primitives exported through
+-- `ffi.git` (`discover`, `head`, `changes`, `stashes`, `revwalk`, `diff_file`)
 -- against isolated temporary repositories.
 -- Run after cargo build --release:
---   /usr/local/bin/nvim --headless -u NONE -i NONE -l tests/better_git_ffi.lua
+--   /usr/local/bin/nvim --headless -u NONE -i NONE -l tests/ffi_git_ops.lua
 vim.opt.rtp:prepend(vim.fn.getcwd())
 
 vim.env.GIT_CONFIG_GLOBAL = '/dev/null'
@@ -11,7 +12,7 @@ vim.env.GIT_AUTHOR_EMAIL = 'test@example.com'
 vim.env.GIT_COMMITTER_NAME = 'Test'
 vim.env.GIT_COMMITTER_EMAIL = 'test@example.com'
 
-local bg = require 'ffi.better_git'
+local git_ffi = require 'ffi.git'
 local temp = vim.fn.tempname()
 vim.fn.mkdir(temp, 'p')
 
@@ -63,26 +64,26 @@ local ok, err = xpcall(function()
 	-- 1. Non-repository fails cleanly.
 	local outside = temp .. '/outside'
 	vim.fn.mkdir(outside, 'p')
-	local d_out, d_err = await_call(bg.discover, outside)
+	local d_out, d_err = await_call(git_ffi.discover, outside)
 	assert(d_out == nil and type(d_err) == 'string', 'outside dir must fail discover')
 
-	-- 2. Bare repository discovery and status.
+	-- 2. Bare repository discovery, head, and empty changes.
 	local bare = temp .. '/bare.git'
 	vim.fn.mkdir(bare, 'p')
 	git(bare, 'init', '--bare', '-b', 'main')
-	local bare_info, bare_err = await_call(bg.discover, bare)
+	local bare_info, bare_err = await_call(git_ffi.discover, bare)
 	assert(not bare_err and bare_info.bare == true and bare_info.root == realpath(bare))
-	local bare_status, bs_err = await_call(bg.status, bare, { max_recent = 5 })
-	assert(not bs_err)
-	assert(bare_status.bare == true)
-	assert(bare_status.head.kind == 'unborn' and bare_status.head.name == 'main')
-	assert(#bare_status.untracked == 0 and #bare_status.unstaged == 0 and #bare_status.staged == 0)
+	local bare_head, bh_err = await_call(git_ffi.head, bare)
+	assert(not bh_err and bare_head.bare == true)
+	assert(bare_head.head.kind == 'unborn' and bare_head.head.name == 'main')
+	local bare_changes, bc_err = await_call(git_ffi.changes, bare)
+	assert(not bc_err and #bare_changes.untracked == 0 and #bare_changes.unstaged == 0 and #bare_changes.staged == 0)
 
 	-- 3. Unborn branch, nested discovery, and first commit.
 	local repo = temp .. '/repo'
 	vim.fn.mkdir(repo .. '/nested/sub', 'p')
 	git(repo, 'init', '-b', 'main')
-	local unborn, u_err = await_call(bg.status, repo)
+	local unborn, u_err = await_call(git_ffi.head, repo)
 	assert(not u_err and unborn.head.kind == 'unborn' and unborn.head.name == 'main')
 	assert(unborn.upstream == vim.NIL and unborn.push == vim.NIL)
 
@@ -92,18 +93,17 @@ local ok, err = xpcall(function()
 	write_bytes(repo .. '/type.txt', 'regular file\n')
 	write_bytes(repo .. '/bin.dat', 'a\0b\0c\0')
 	git(repo, 'add', '.')
-	-- Verify staged diff on unborn branch.
-	local unborn_diff, ud_err = await_call(bg.diff_file, repo, { path = 'base.txt', staged = true })
+	local unborn_diff, ud_err = await_call(git_ffi.diff_file, repo, { path = 'base.txt', staged = true })
 	assert(not ud_err and unborn_diff.status == 'new' and #unborn_diff.hunks == 1)
 	git(repo, 'commit', '-m', 'initial commit')
 
-	local nested_info, ni_err = await_call(bg.discover, repo .. '/nested/sub')
+	local nested_info, ni_err = await_call(git_ffi.discover, repo .. '/nested/sub')
 	assert(not ni_err and nested_info.root == realpath(repo) and nested_info.bare == false)
 
 	-- 4. Linked worktree discovery.
 	local linked = temp .. '/linked'
 	git(repo, 'worktree', 'add', '-b', 'wt-branch', linked)
-	local wt_info, wt_err = await_call(bg.discover, linked)
+	local wt_info, wt_err = await_call(git_ffi.discover, linked)
 	assert(not wt_err and wt_info.root == realpath(linked) and wt_info.bare == false)
 
 	-- 5. Dirty tree: modified, renamed, deleted, typechange, binary, tricky paths, stash.
@@ -126,40 +126,38 @@ local ok, err = xpcall(function()
 	write_bytes(repo .. '/' .. nl_name, 'newline path edited\n')
 	write_bytes(repo .. '/untracked.txt', 'new\n')
 
-	local st, st_err = await_call(bg.status, repo, { max_recent = 10 })
-	assert(not st_err, st_err)
-	assert(st.head.kind == 'branch' and st.head.name == 'main' and st.head.subject == 'initial commit')
-	assert(find_entry(st.untracked, 'untracked.txt'))
+	local h, h_err = await_call(git_ffi.head, repo)
+	assert(not h_err, h_err)
+	assert(h.head.kind == 'branch' and h.head.name == 'main' and h.head.subject == 'initial commit')
+	local ch, ch_err = await_call(git_ffi.changes, repo)
+	assert(not ch_err, ch_err)
+	assert(find_entry(ch.untracked, 'untracked.txt'))
 
-	local staged_base = find_entry(st.staged, 'base.txt')
+	local staged_base = find_entry(ch.staged, 'base.txt')
 	assert(staged_base and staged_base.status == 'modified')
-	local unstaged_base = find_entry(st.unstaged, 'base.txt')
+	local unstaged_base = find_entry(ch.unstaged, 'base.txt')
 	assert(unstaged_base and unstaged_base.status == 'modified')
 
-	local renamed = find_entry(st.staged, 'renamed.txt')
+	local renamed = find_entry(ch.staged, 'renamed.txt')
 	assert(renamed and renamed.status == 'renamed' and renamed.old_path == 'rename-me.txt')
-
-	local deleted = find_entry(st.unstaged, 'delete-me.txt')
+	local deleted = find_entry(ch.unstaged, 'delete-me.txt')
 	assert(deleted and deleted.status == 'deleted')
-
-	local typechanged = find_entry(st.unstaged, 'type.txt')
+	local typechanged = find_entry(ch.unstaged, 'type.txt')
 	assert(typechanged and typechanged.status == 'typechange')
-
-	local bin_entry = find_entry(st.unstaged, 'bin.dat')
+	local bin_entry = find_entry(ch.unstaged, 'bin.dat')
 	assert(bin_entry and bin_entry.binary == true)
-
-	assert(find_entry(st.unstaged, space_name))
-	assert(find_entry(st.unstaged, nl_name))
+	assert(find_entry(ch.unstaged, space_name))
+	assert(find_entry(ch.unstaged, nl_name))
 
 	-- Diff file on tricky paths, binary, rename, and byte truncation.
-	local sp_diff, sp_err = await_call(bg.diff_file, repo, { path = space_name, staged = false })
+	local sp_diff, sp_err = await_call(git_ffi.diff_file, repo, { path = space_name, staged = false })
 	assert(not sp_err and #sp_diff.hunks == 1 and sp_diff.binary == false)
-	local nl_diff, nl_err = await_call(bg.diff_file, repo, { path = nl_name, staged = false })
+	local nl_diff, nl_err = await_call(git_ffi.diff_file, repo, { path = nl_name, staged = false })
 	assert(not nl_err and #nl_diff.hunks == 1 and nl_diff.path == nl_name)
-	local bin_diff, bd_err = await_call(bg.diff_file, repo, { path = 'bin.dat', staged = false })
+	local bin_diff, bd_err = await_call(git_ffi.diff_file, repo, { path = 'bin.dat', staged = false })
 	assert(not bd_err and bin_diff.binary == true and #bin_diff.hunks == 0)
 	local ren_diff, rd_err =
-		await_call(bg.diff_file, repo, { path = 'renamed.txt', old_path = 'rename-me.txt', staged = true })
+		await_call(git_ffi.diff_file, repo, { path = 'renamed.txt', old_path = 'rename-me.txt', staged = true })
 	assert(not rd_err and ren_diff.status == 'renamed' and ren_diff.old_path == 'rename-me.txt')
 
 	-- Byte-bounded large diff.
@@ -169,13 +167,13 @@ local ok, err = xpcall(function()
 	end
 	write_bytes(repo .. '/big.txt', table.concat(big, '\n') .. '\n')
 	git(repo, 'add', 'big.txt')
-	local big_diff, big_err = await_call(bg.diff_file, repo, { path = 'big.txt', staged = true, max_bytes = 2048 })
+	local big_diff, big_err = await_call(git_ffi.diff_file, repo, { path = 'big.txt', staged = true, max_bytes = 2048 })
 	assert(not big_err and big_diff.truncated == true and big_diff.total_lines > 0 and big_diff.total_lines < 500)
 
-	-- Stash entry.
+	-- Stashes.
 	git(repo, 'stash', 'push', '-u', '-m', 'wip stash')
-	local with_stash, ws_err = await_call(bg.status, repo)
-	assert(not ws_err and #with_stash.stashes == 1 and with_stash.stashes[1].message:find('wip stash', 1, true))
+	local stashes, st_err = await_call(git_ffi.stashes, repo)
+	assert(not st_err and #stashes == 1 and stashes[1].message:find('wip stash', 1, true))
 
 	-- 6. Submodule entry (using local file transport).
 	local sub_src = temp .. '/sub_src'
@@ -191,17 +189,16 @@ local ok, err = xpcall(function()
 	git(sub_src, 'commit', '-m', 'sub second')
 	git(repo .. '/deps/sub', 'fetch', sub_src, 'main')
 	git(repo .. '/deps/sub', 'checkout', 'FETCH_HEAD')
-	local sm_st, sm_err = await_call(bg.status, repo)
+	local sm_ch, sm_err = await_call(git_ffi.changes, repo)
 	assert(not sm_err)
-	local sm_entry = find_entry(sm_st.unstaged, 'deps/sub')
+	local sm_entry = find_entry(sm_ch.unstaged, 'deps/sub')
 	assert(sm_entry and sm_entry.submodule == true, 'submodule entry missing or unmarked')
-	local sm_diff, smd_err = await_call(bg.diff_file, repo, { path = 'deps/sub', staged = false })
+	local sm_diff, smd_err = await_call(git_ffi.diff_file, repo, { path = 'deps/sub', staged = false })
 	assert(not smd_err and sm_diff.submodule == true)
 	git(repo, 'reset', '--hard', 'HEAD')
-	git(repo, '-C', repo .. '/deps/sub', 'checkout', 'HEAD~0')
 	git(repo, 'submodule', 'update', '--init', '--force')
 
-	-- 7. Upstream ahead/behind, distinct push target, conflict, detached HEAD.
+	-- 7. Upstream ahead/behind, distinct push target, revwalk, conflict, detached HEAD.
 	local remote_dir = temp .. '/remote.git'
 	local fork_dir = temp .. '/fork.git'
 	git(temp, 'init', '--bare', '-b', 'main', remote_dir)
@@ -223,31 +220,39 @@ local ok, err = xpcall(function()
 	git(other, 'push', 'origin', 'main')
 	git(repo, 'fetch', 'origin')
 
-	local div, div_err = await_call(bg.status, repo)
+	local div, div_err = await_call(git_ffi.head, repo)
 	assert(not div_err)
 	assert(div.upstream ~= vim.NIL and div.upstream.name == 'origin/main')
 	assert(div.upstream.ahead == 1 and div.upstream.behind == 1)
-	assert(#div.unpushed == 1 and #div.unpulled == 1)
 	assert(div.push ~= vim.NIL and div.push.name == 'fork/main')
+
+	local unpushed, up_err =
+		await_call(git_ffi.revwalk, repo, { include = div.head.oid, exclude = div.upstream.oid, limit = 10 })
+	assert(not up_err and #unpushed == 1 and unpushed[1].subject == 'local ahead')
+	local unpulled, down_err =
+		await_call(git_ffi.revwalk, repo, { include = div.upstream.oid, exclude = div.head.oid, limit = 10 })
+	assert(not down_err and #unpulled == 1 and unpulled[1].subject == 'remote ahead')
+	local recent, rec_err = await_call(git_ffi.revwalk, repo, { limit = 2 })
+	assert(not rec_err and #recent == 2 and recent[1].subject == 'local ahead')
 
 	-- Conflict.
 	local merge = vim.system({ 'git', '-C', repo, 'merge', 'origin/main' }, { text = true }):wait()
 	assert(merge.code ~= 0)
-	local cst, cst_err = await_call(bg.status, repo)
-	assert(not cst_err)
-	local conflict_entry = find_entry(cst.unstaged, 'ahead.txt')
+	local cch, cch_err = await_call(git_ffi.changes, repo)
+	assert(not cch_err)
+	local conflict_entry = find_entry(cch.unstaged, 'ahead.txt')
 	assert(conflict_entry and conflict_entry.status == 'conflict')
 	git(repo, 'merge', '--abort')
 
 	-- Detached HEAD.
 	git(repo, 'checkout', '--detach')
-	local det, det_err = await_call(bg.status, repo)
+	local det, det_err = await_call(git_ffi.head, repo)
 	assert(not det_err and det.head.kind == 'detached' and #det.head.short_oid >= 7)
 
-	-- 8. Concurrent calls.
+	-- 8. Concurrent calls across primitives.
 	local completed = 0
 	for _ = 1, 12 do
-		assert(bg.status(repo, { max_recent = 5 }, function(v, e)
+		assert(git_ffi.head(repo, function(v, e)
 			assert(not e and v.head.kind == 'detached')
 			completed = completed + 1
 		end))
@@ -256,12 +261,13 @@ local ok, err = xpcall(function()
 		vim.wait(5000, function()
 			return completed == 12
 		end),
-		'concurrent status calls timed out'
+		'concurrent head calls timed out'
 	)
 
 	-- Argument validation.
-	assert(not pcall(bg.discover, repo .. '\0bad', function() end))
-	assert(not pcall(bg.diff_file, repo, { path = 'a\0b' }, function() end))
+	assert(not pcall(git_ffi.discover, repo .. '\0bad', function() end))
+	assert(not pcall(git_ffi.revwalk, repo, { include = 'a\0b' }, function() end))
+	assert(not pcall(git_ffi.diff_file, repo, { path = 'a\0b' }, function() end))
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')
@@ -269,5 +275,5 @@ if not ok then
 	io.stderr:write(err .. '\n')
 	vim.cmd 'cquit'
 end
-print 'PASS: ffi.better_git structured discovery, status, diffs, tricky paths, and concurrency'
+print 'PASS: ffi.git structured primitives (discover, head, changes, stashes, revwalk, diff_file)'
 vim.cmd 'qa!'

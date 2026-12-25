@@ -42,7 +42,7 @@ without opening a buffer.
 
 Startup loads only the minimal entry module (`lua/better_git/init.lua`). All
 feature submodules, highlight definitions, refresh autocmds, and the native
-`ffi.better_git` wrapper load lazily on first use.
+`ffi.git_ops` wrapper load lazily on first use.
 
 ==============================================================================
 INTERACTION CONTRACT		      *better-start-nvim-better-git-contract*
@@ -194,7 +194,7 @@ Run from the repository root after `cargo build --release`:
     cargo clippy --offline --locked -- -D warnings
     cargo build --release --offline --locked
     nvim --headless -u NONE -i NONE -l tests/ffi_git.lua
-    nvim --headless -u NONE -i NONE -l tests/better_git_ffi.lua
+    nvim --headless -u NONE -i NONE -l tests/ffi_git_ops.lua
     nvim --headless -u NONE -i NONE -l tests/better_git_core.lua
     nvim --headless -u NONE -i NONE -l tests/better_git_process.lua
     nvim --headless -u NONE -i NONE -l tests/better_git.lua

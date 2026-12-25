@@ -5,8 +5,8 @@ local M = {}
 
 local api = vim.api
 local buffer = require 'better_git.buffer'
+local git_ffi = require 'ffi.git'
 local help = require 'better_git.help'
-local native = require 'ffi.better_git'
 local process = require 'better_git.process'
 local registry = require 'better_git.registry'
 
@@ -604,7 +604,7 @@ local function fetch_diff(st, sec_id, item, cb)
 		staged = sec_id == 'staged',
 		max_bytes = max_diff_bytes,
 	}
-	native.diff_file(st.root, req, function(diff, err)
+	git_ffi.diff_file(st.root, req, function(diff, err)
 		if repos[st.root] ~= st then
 			return
 		end
@@ -808,6 +808,112 @@ local function visit(st, mode)
 	end
 end
 
+local function fetch_repo_snapshot(key, cb)
+	local result = {
+		untracked = {},
+		unstaged = {},
+		staged = {},
+		stashes = {},
+		unpulled = {},
+		unpushed = {},
+		recent = {},
+	}
+	local pending = 3
+	local failed = false
+
+	local function finish_one(err)
+		if failed then
+			return
+		end
+		if err then
+			failed = true
+			cb(nil, err)
+			return
+		end
+		pending = pending - 1
+		if pending == 0 then
+			cb(result, nil)
+		end
+	end
+
+	git_ffi.head(key, function(head_info, err)
+		if failed then
+			return
+		end
+		if err or not head_info then
+			finish_one(err or 'Failed to read repository HEAD')
+			return
+		end
+		result.root = head_info.root
+		result.git_dir = head_info.git_dir
+		result.bare = head_info.bare
+		result.head = head_info.head
+		result.upstream = head_info.upstream
+		result.push = head_info.push
+
+		local head_oid = head_info.head and head_info.head.oid or ''
+		if head_oid ~= '' then
+			pending = pending + 1
+			git_ffi.revwalk(key, { include = head_oid, limit = 10 }, function(commits, rerr)
+				if not rerr and commits then
+					result.recent = commits
+				end
+				finish_one(rerr)
+			end)
+		end
+
+		local up = head_info.upstream ~= vim.NIL and head_info.upstream or nil
+		if head_oid ~= '' and up and up.oid and up.oid ~= '' then
+			if (up.behind or 0) > 0 then
+				pending = pending + 1
+				git_ffi.revwalk(key, { include = up.oid, exclude = head_oid, limit = 500 }, function(commits, rerr)
+					if not rerr and commits then
+						result.unpulled = commits
+					end
+					finish_one(rerr)
+				end)
+			end
+			if (up.ahead or 0) > 0 then
+				pending = pending + 1
+				git_ffi.revwalk(key, { include = head_oid, exclude = up.oid, limit = 500 }, function(commits, rerr)
+					if not rerr and commits then
+						result.unpushed = commits
+					end
+					finish_one(rerr)
+				end)
+			end
+		end
+
+		finish_one(nil)
+	end)
+
+	git_ffi.changes(key, function(change_info, err)
+		if failed then
+			return
+		end
+		if err or not change_info then
+			finish_one(err or 'Failed to read repository changes')
+			return
+		end
+		result.untracked = change_info.untracked or {}
+		result.unstaged = change_info.unstaged or {}
+		result.staged = change_info.staged or {}
+		finish_one(nil)
+	end)
+
+	git_ffi.stashes(key, function(stash_list, err)
+		if failed then
+			return
+		end
+		if err or not stash_list then
+			finish_one(err or 'Failed to read repository stashes')
+			return
+		end
+		result.stashes = stash_list
+		finish_one(nil)
+	end)
+end
+
 function M.refresh(root, opts)
 	opts = opts or {}
 	local key = normalize_dir(root)
@@ -821,7 +927,7 @@ function M.refresh(root, opts)
 	if not st.data then
 		render_loading(st)
 	end
-	native.status(key, { max_recent = 10 }, function(status_data, err)
+	fetch_repo_snapshot(key, function(status_data, err)
 		if repos[key] ~= st or st.generation ~= gen or not api.nvim_buf_is_valid(st.buf) then
 			return
 		end
@@ -1074,7 +1180,7 @@ local function offer_git_init(dir, opts)
 				end
 				return
 			end
-			native.discover(dir, function(info, err)
+			git_ffi.discover(dir, function(info, err)
 				if err or not info then
 					vim.notify('Failed to open initialized repository: ' .. tostring(err), vim.log.levels.ERROR)
 					if opts.on_done then
@@ -1092,7 +1198,7 @@ end
 function M.open(opts)
 	opts = opts or {}
 	local dir = target_dir(opts)
-	native.discover(dir, function(info, err)
+	git_ffi.discover(dir, function(info, err)
 		if err or not info then
 			offer_git_init(dir, opts)
 			return

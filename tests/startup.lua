@@ -15,7 +15,7 @@ vim.api.nvim_create_autocmd('VimEnter', {
 				for name in pairs(package.loaded) do
 					assert(name:sub(1, 11) ~= 'better_git.', 'eagerly loaded better_git submodule: ' .. name)
 				end
-				assert(package.loaded['ffi.better_git'] == nil, 'eagerly loaded ffi.better_git')
+				assert(package.loaded['ffi.git_ops'] == nil, 'eagerly loaded ffi.git_ops')
 				assert(vim.fn.hlexists 'BetterGitSectionHeading' == 0, 'eagerly defined BetterGit highlights')
 				local refresh_ok, refresh_cmds = pcall(vim.api.nvim_get_autocmds, { group = 'BetterGitRefresh' })
 				assert(not refresh_ok or #refresh_cmds == 0, 'eagerly registered BetterGitRefresh autocmds')

@@ -6,7 +6,6 @@
 //! Build with `cargo build --release` before importing the Lua wrapper, and
 //! restart Neovim after building or replacing the library.
 
-mod better_git;
 mod git;
 
 pub use git::GitCounts;
@@ -138,7 +137,7 @@ unsafe fn write_json_output(
     json.len() as i32
 }
 
-/// Discovers the Git repository containing `path` and writes a JSON object
+/// Discovers the Git repository containing `path` and writes JSON
 /// `{ "root", "git_dir", "bare" }` into `out`. On `BUFFER_TOO_SMALL` (-2),
 /// writes the required byte count (including NUL) to `out_needed` when non-null.
 /// Returns byte length excluding NUL, -1 on failure, -2 on small buffer, or -3 on panic.
@@ -163,7 +162,7 @@ pub unsafe extern "C" fn ffi_git_discover(
             Ok(path) => path,
             Err(_) => return LOOKUP_FAILED,
         };
-        let json = match better_git::discover(path) {
+        let json = match git::discover(path) {
             Ok(json) => json,
             Err(_) => return LOOKUP_FAILED,
         };
@@ -172,18 +171,15 @@ pub unsafe extern "C" fn ffi_git_discover(
     .unwrap_or(PANICKED)
 }
 
-/// Writes structured repository status JSON into `out`. Supports bare repos,
-/// unborn branches, detached HEAD, upstream/push targets, categorized file
-/// entries, stashes, unpulled/unpushed commits, and recent commits.
-/// `max_recent == 0` uses the default limit (10).
+/// Writes HEAD, repository path metadata, upstream, and distinct push target
+/// JSON into `out`. Supports bare repos, unborn branches, and detached HEAD.
 /// Return codes and `out_needed` follow `ffi_git_discover`.
 ///
 /// # Safety
 /// Same pointer validity and non-overlap requirements as `ffi_git_discover`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ffi_git_repo_status(
+pub unsafe extern "C" fn ffi_git_head(
     path: *const c_char,
-    max_recent: usize,
     out: *mut c_char,
     capacity: usize,
     out_needed: *mut usize,
@@ -197,7 +193,120 @@ pub unsafe extern "C" fn ffi_git_repo_status(
             Ok(path) => path,
             Err(_) => return LOOKUP_FAILED,
         };
-        let json = match better_git::status(path, max_recent) {
+        let json = match git::head(path) {
+            Ok(json) => json,
+            Err(_) => return LOOKUP_FAILED,
+        };
+        unsafe { write_json_output(&json, out, capacity, out_needed) }
+    })
+    .unwrap_or(PANICKED)
+}
+
+/// Writes categorized working-tree and index changes JSON
+/// `{ "untracked", "unstaged", "staged" }` into `out`. Bare repositories
+/// return empty arrays. Return codes and `out_needed` follow `ffi_git_discover`.
+///
+/// # Safety
+/// Same pointer validity and non-overlap requirements as `ffi_git_discover`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ffi_git_changes(
+    path: *const c_char,
+    out: *mut c_char,
+    capacity: usize,
+    out_needed: *mut usize,
+) -> i32 {
+    if path.is_null() || (out.is_null() && capacity > 0) {
+        return LOOKUP_FAILED;
+    }
+    catch_unwind(|| {
+        let path = unsafe { CStr::from_ptr(path) };
+        let path = match filesystem_path(path) {
+            Ok(path) => path,
+            Err(_) => return LOOKUP_FAILED,
+        };
+        let json = match git::changes(path) {
+            Ok(json) => json,
+            Err(_) => return LOOKUP_FAILED,
+        };
+        unsafe { write_json_output(&json, out, capacity, out_needed) }
+    })
+    .unwrap_or(PANICKED)
+}
+
+/// Writes stash entries JSON `[{ "index", "oid", "short_oid", "message" }]` into `out`.
+/// Return codes and `out_needed` follow `ffi_git_discover`.
+///
+/// # Safety
+/// Same pointer validity and non-overlap requirements as `ffi_git_discover`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ffi_git_stashes(
+    path: *const c_char,
+    out: *mut c_char,
+    capacity: usize,
+    out_needed: *mut usize,
+) -> i32 {
+    if path.is_null() || (out.is_null() && capacity > 0) {
+        return LOOKUP_FAILED;
+    }
+    catch_unwind(|| {
+        let path = unsafe { CStr::from_ptr(path) };
+        let path = match filesystem_path(path) {
+            Ok(path) => path,
+            Err(_) => return LOOKUP_FAILED,
+        };
+        let json = match git::stashes(path) {
+            Ok(json) => json,
+            Err(_) => return LOOKUP_FAILED,
+        };
+        unsafe { write_json_output(&json, out, capacity, out_needed) }
+    })
+    .unwrap_or(PANICKED)
+}
+
+/// Walks commits reachable from `include_ref` (defaults to `"HEAD"` when null or
+/// empty), optionally excluding `exclude_ref`, up to `limit` (default 500 when 0),
+/// and writes JSON `[{ "oid", "short_oid", "subject" }]` into `out`.
+/// Return codes and `out_needed` follow `ffi_git_discover`.
+///
+/// # Safety
+/// `path`, `out`, and `out_needed` follow `ffi_git_discover`.
+/// `include_ref` and `exclude_ref`, when non-null, must be valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ffi_git_revwalk(
+    path: *const c_char,
+    include_ref: *const c_char,
+    exclude_ref: *const c_char,
+    limit: usize,
+    out: *mut c_char,
+    capacity: usize,
+    out_needed: *mut usize,
+) -> i32 {
+    if path.is_null() || (out.is_null() && capacity > 0) {
+        return LOOKUP_FAILED;
+    }
+    catch_unwind(|| {
+        let path = unsafe { CStr::from_ptr(path) };
+        let path = match filesystem_path(path) {
+            Ok(path) => path,
+            Err(_) => return LOOKUP_FAILED,
+        };
+        let include = if include_ref.is_null() {
+            None
+        } else {
+            match unsafe { CStr::from_ptr(include_ref) }.to_str() {
+                Ok(s) => Some(s),
+                Err(_) => return LOOKUP_FAILED,
+            }
+        };
+        let exclude = if exclude_ref.is_null() {
+            None
+        } else {
+            match unsafe { CStr::from_ptr(exclude_ref) }.to_str() {
+                Ok(s) => Some(s),
+                Err(_) => return LOOKUP_FAILED,
+            }
+        };
+        let json = match git::revwalk(path, include, exclude, limit) {
             Ok(json) => json,
             Err(_) => return LOOKUP_FAILED,
         };
@@ -242,7 +351,7 @@ pub unsafe extern "C" fn ffi_git_diff_file(
         } else {
             Some(unsafe { CStr::from_ptr(old_path) }.to_bytes())
         };
-        let json = match better_git::diff_file(path, file_path, old_path, staged != 0, max_bytes) {
+        let json = match git::diff_file(path, file_path, old_path, staged != 0, max_bytes) {
             Ok(json) => json,
             Err(_) => return LOOKUP_FAILED,
         };

@@ -15,7 +15,7 @@ CONTENTS
     Build and try		|better-start-nvim-ffi-build|
     Branch API			|better-start-nvim-ffi-branch|
     Status API			|better-start-nvim-ffi-status|
-    Better Git API		|better-start-nvim-ffi-better-git|
+    Structured queries API	|better-start-nvim-ffi-queries|
     Boundary and integration	|better-start-nvim-ffi-boundary|
     C ABI			|better-start-nvim-ffi-abi|
     Statusline integration	|better-start-nvim-ffi-statusline|
@@ -120,27 +120,37 @@ HEADs. This call never fetches remotes or spawns Git commands.
 Lookup failures invoke the callback with nil and a diagnostic.
 
 ==============================================================================
-BETTER GIT API				    *better-start-nvim-ffi-better-git*
+STRUCTURED QUERIES API			    *better-start-nvim-ffi-queries*
 
-`lua/ffi/better_git.lua` lazily wraps the structured Rust/git2 exports.
-Nothing is loaded into LuaJIT FFI until the first call. Every function runs on
-a libuv worker thread and decodes its JSON response on Neovim's main loop.
+`ffi.git` exposes generic, reusable structured queries implemented in
+`lua/ffi/git_ops.lua` and loaded lazily on first call. Every function executes
+on a libuv worker thread and decodes its JSON response on Neovim's main loop.
 
-discover({dir}, {callback})	    *better-start-nvim-ffi.better_git.discover()*
+discover({dir}, {callback})		   *better-start-nvim-ffi.git.discover()*
     Resolves the repository containing `dir` (supporting parent search, linked
     worktrees, and bare repositories). Invokes `callback(info, err)` with
     `info = { root, git_dir, bare }`.
 
-status({dir}, {opts?}, {callback})    *better-start-nvim-ffi.better_git.status()*
-    Returns structured repository state for Better Git. `opts.max_recent`
-    controls the recent commit count (default 10). `opts` may be omitted to
-    pass `callback` as the second argument. The decoded table contains `root`,
-    `git_dir`, `bare`, `head` (`kind`, `name`, `oid`, `short_oid`, `subject`),
-    `upstream` (or `vim.NIL`), `push` (or `vim.NIL`), `untracked`, `unstaged`,
-    `staged`, `stashes`, `unpulled`, `unpushed`, and `recent`. Bare
-    repositories omit worktree changes without error.
+head({dir}, {callback})			       *better-start-nvim-ffi.git.head()*
+    Returns `{ root, git_dir, bare, head, upstream, push }`. `head` includes
+    `kind` (`branch`, `detached`, or `unborn`), `name`, `oid`, `short_oid`,
+    and `subject`. `upstream` and `push` are tables with `name`, `oid`,
+    `ahead`, and `behind`, or `vim.NIL`.
 
-diff_file({dir}, {req}, {callback}) *better-start-nvim-ffi.better_git.diff_file()*
+changes({dir}, {callback})		    *better-start-nvim-ffi.git.changes()*
+    Returns `{ untracked, unstaged, staged }` arrays of file entries (`path`,
+    `old_path`, `status`, `binary`, `submodule`). Bare repositories return
+    empty arrays without error.
+
+stashes({dir}, {callback})		    *better-start-nvim-ffi.git.stashes()*
+    Returns stash entries `{ index, oid, short_oid, message }`.
+
+revwalk({dir}, {opts?}, {callback})	    *better-start-nvim-ffi.git.revwalk()*
+    Walks commits reachable from `opts.include` (default `"HEAD"`), optionally
+    excluding `opts.exclude`, up to `opts.limit` (default 500). Returns
+    `{ oid, short_oid, subject }` entries. `opts` may be omitted.
+
+diff_file({dir}, {req}, {callback})	  *better-start-nvim-ffi.git.diff_file()*
     Returns a structured single-file diff using literal path matching. `req`
     accepts `path` (required), `old_path`, `staged` (boolean), and `max_bytes`
     (0 uses the default 256 KiB bound). The decoded table contains `path`,
@@ -200,31 +210,56 @@ failed calls leave outputs unchanged. Discard both outputs on failure.
 ffi_git_discover()		     *better-start-nvim-ffi_git_discover()*
 >c
     int32_t ffi_git_discover(const char *path, char *out,
-                                size_t capacity, size_t *out_needed);
+                             size_t capacity, size_t *out_needed);
 <
 Discovers the repository containing `path` and writes JSON
 `{"root","git_dir","bare"}` into `out`. On `-2` (BUFFER_TOO_SMALL), writes the
 required byte length including the NUL terminator to `out_needed` when
 non-null so callers can retry once with an exact-sized buffer.
 
-ffi_git_repo_status()		       *better-start-nvim-ffi_git_repo_status()*
+ffi_git_head()				 *better-start-nvim-ffi_git_head()*
 >c
-    int32_t ffi_git_repo_status(const char *path, size_t max_recent,
-                              char *out, size_t capacity, size_t *out_needed);
+    int32_t ffi_git_head(const char *path, char *out,
+                         size_t capacity, size_t *out_needed);
 <
-Writes structured repository status JSON into `out`. `max_recent == 0` selects
-the default limit of 10 commits. Supports bare repos, unborn branches,
-detached HEAD, upstream/push targets, categorized file entries (including
-conflicts, binaries, renames, typechanges, and submodules), stashes,
-unpulled/unpushed commits (capped at 500), and recent commits. Return codes
+Writes HEAD, repository path metadata, upstream, and distinct push target JSON
+into `out`. Supports bare repos, unborn branches, and detached HEAD. Return
+codes and `out_needed` follow `ffi_git_discover()`.
+
+ffi_git_changes()		      *better-start-nvim-ffi_git_changes()*
+>c
+    int32_t ffi_git_changes(const char *path, char *out,
+                            size_t capacity, size_t *out_needed);
+<
+Writes categorized `{"untracked","unstaged","staged"}` file entries JSON into
+`out`. Bare repositories return empty arrays. Return codes and `out_needed`
+follow `ffi_git_discover()`.
+
+ffi_git_stashes()		      *better-start-nvim-ffi_git_stashes()*
+>c
+    int32_t ffi_git_stashes(const char *path, char *out,
+                            size_t capacity, size_t *out_needed);
+<
+Writes stash entries JSON `[{"index","oid","short_oid","message"}]` into `out`.
+Return codes and `out_needed` follow `ffi_git_discover()`.
+
+ffi_git_revwalk()		      *better-start-nvim-ffi_git_revwalk()*
+>c
+    int32_t ffi_git_revwalk(const char *path, const char *include_ref,
+                            const char *exclude_ref, size_t limit,
+                            char *out, size_t capacity, size_t *out_needed);
+<
+Walks commits reachable from `include_ref` (defaults to `"HEAD"` when NULL or
+empty), optionally excluding `exclude_ref`, up to `limit` (default 500 when
+0), and writes JSON `[{"oid","short_oid","subject"}]` into `out`. Return codes
 and `out_needed` follow `ffi_git_discover()`.
 
 ffi_git_diff_file()		    *better-start-nvim-ffi_git_diff_file()*
 >c
     int32_t ffi_git_diff_file(const char *path, const char *file_path,
-                                 const char *old_path, int32_t staged,
-                                 size_t max_bytes, char *out,
-                                 size_t capacity, size_t *out_needed);
+                              const char *old_path, int32_t staged,
+                              size_t max_bytes, char *out,
+                              size_t capacity, size_t *out_needed);
 <
 Writes structured single-file diff JSON into `out` using literal path matching
 (`disable_pathspec_match(true)`). `staged != 0` diffs `HEAD -> index`;
