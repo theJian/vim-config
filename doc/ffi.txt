@@ -15,6 +15,7 @@ CONTENTS
     Build and try		|better-start-nvim-ffi-build|
     Branch API			|better-start-nvim-ffi-branch|
     Status API			|better-start-nvim-ffi-status|
+    Better Git v1 API		|better-start-nvim-ffi-better-git|
     Boundary and integration	|better-start-nvim-ffi-boundary|
     C ABI			|better-start-nvim-ffi-abi|
     Statusline integration	|better-start-nvim-ffi-statusline|
@@ -119,6 +120,34 @@ HEADs. This call never fetches remotes or spawns Git commands.
 Lookup failures invoke the callback with nil and a diagnostic.
 
 ==============================================================================
+BETTER GIT V1 API			    *better-start-nvim-ffi-better-git*
+
+`lua/ffi/better_git.lua` lazily wraps the versioned `*_v1` Rust/git2 exports.
+Nothing is loaded into LuaJIT FFI until the first call. Every function runs on
+a libuv worker thread and decodes its JSON response on Neovim's main loop.
+
+discover({dir}, {callback})	    *better-start-nvim-ffi.better_git.discover()*
+    Resolves the repository containing `dir` (supporting parent search, linked
+    worktrees, and bare repositories). Invokes `callback(info, err)` with
+    `info = { root, git_dir, bare }`.
+
+status({dir}, {opts?}, {callback})    *better-start-nvim-ffi.better_git.status()*
+    Returns structured repository state for Better Git. `opts.max_recent`
+    controls the recent commit count (default 10). `opts` may be omitted to
+    pass `callback` as the second argument. The decoded table contains `root`,
+    `git_dir`, `bare`, `head` (`kind`, `name`, `oid`, `short_oid`, `subject`),
+    `upstream` (or `vim.NIL`), `push` (or `vim.NIL`), `untracked`, `unstaged`,
+    `staged`, `stashes`, `unpulled`, `unpushed`, and `recent`. Bare
+    repositories omit worktree changes without error.
+
+diff_file({dir}, {req}, {callback}) *better-start-nvim-ffi.better_git.diff_file()*
+    Returns a structured single-file diff using literal path matching. `req`
+    accepts `path` (required), `old_path`, `staged` (boolean), and `max_bytes`
+    (0 uses the default 256 KiB bound). The decoded table contains `path`,
+    `old_path`, `status`, `binary`, `submodule`, `truncated`, `total_lines`,
+    and `hunks` (each with `header`, line ranges, and `lines`).
+
+==============================================================================
 BOUNDARY AND INTEGRATION		      *better-start-nvim-ffi-boundary*
 
 `src/git.rs` uses git2 for repository discovery. `src/lib.rs` translates its
@@ -167,6 +196,41 @@ point to writable, aligned storage for one FfiGitCounts. All three regions must
 remain valid and non-overlapping throughout the call. A successful call writes
 both the NUL-terminated branch text and all counts. Null pointers are rejected;
 failed calls leave outputs unchanged. Discard both outputs on failure.
+
+ffi_git_discover_v1()		     *better-start-nvim-ffi_git_discover_v1()*
+>c
+    int32_t ffi_git_discover_v1(const char *path, char *out,
+                                size_t capacity, size_t *out_needed);
+<
+Discovers the repository containing `path` and writes JSON
+`{"root","git_dir","bare"}` into `out`. On `-2` (BUFFER_TOO_SMALL), writes the
+required byte length including the NUL terminator to `out_needed` when
+non-null so callers can retry once with an exact-sized buffer.
+
+ffi_git_status_v1()		       *better-start-nvim-ffi_git_status_v1()*
+>c
+    int32_t ffi_git_status_v1(const char *path, size_t max_recent,
+                              char *out, size_t capacity, size_t *out_needed);
+<
+Writes structured repository status JSON into `out`. `max_recent == 0` selects
+the default limit of 10 commits. Supports bare repos, unborn branches,
+detached HEAD, upstream/push targets, categorized file entries (including
+conflicts, binaries, renames, typechanges, and submodules), stashes,
+unpulled/unpushed commits (capped at 500), and recent commits. Return codes
+and `out_needed` follow `ffi_git_discover_v1()`.
+
+ffi_git_diff_file_v1()		    *better-start-nvim-ffi_git_diff_file_v1()*
+>c
+    int32_t ffi_git_diff_file_v1(const char *path, const char *file_path,
+                                 const char *old_path, int32_t staged,
+                                 size_t max_bytes, char *out,
+                                 size_t capacity, size_t *out_needed);
+<
+Writes structured single-file diff JSON into `out` using literal path matching
+(`disable_pathspec_match(true)`). `staged != 0` diffs `HEAD -> index`;
+`staged == 0` diffs `index -> workdir`. `old_path` may be NULL or empty.
+`max_bytes == 0` selects the default 256 KiB bound. Return codes and
+`out_needed` follow `ffi_git_discover_v1()`.
 
 ==============================================================================
 STATUSLINE INTEGRATION			    *better-start-nvim-ffi-statusline*
