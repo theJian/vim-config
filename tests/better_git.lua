@@ -85,7 +85,7 @@ local ok, err = xpcall(function()
 	assert(init_ok, init_err)
 	assert(vim.fn.isdirectory(outside .. '/.git') == 1)
 	assert(#changed >= 1)
-	assert(#process.entries(outside) >= 1 and process.entries(outside)[1].label:find('git init', 1, true))
+	assert(#process.entries(realpath(outside)) >= 1 and process.entries(realpath(outside))[1].label:find('git init', 1, true))
 	assert(vim.bo.filetype == 'bettergitstatus')
 	assert(buf_text():find('(no commits yet)', 1, true))
 
@@ -150,6 +150,96 @@ local ok, err = xpcall(function()
 	assert(wait_status(bare, { dir = bare }))
 	assert(buf_text():find('Bare repository', 1, true))
 	assert(buf_text():find('no working tree', 1, true))
+
+	-- 5. Clean working tree, headers, ordering, auto-fold (>10), >200 truncation, tricky paths.
+	local rich = temp .. '/rich'
+	local origin_bare = temp .. '/rich_origin.git'
+	local fork_bare = temp .. '/rich_fork.git'
+	vim.fn.mkdir(rich, 'p')
+	git(temp, 'init', '--bare', '-b', 'main', origin_bare)
+	git(temp, 'init', '--bare', '-b', 'main', fork_bare)
+	git(rich, 'init', '-b', 'main')
+	vim.fn.writefile({ 'init' }, rich .. '/seed.txt')
+	git(rich, 'add', '.')
+	git(rich, 'commit', '-m', 'seed commit')
+	git(rich, 'remote', 'add', 'origin', origin_bare)
+	git(rich, 'remote', 'add', 'fork', fork_bare)
+	git(rich, 'push', '-u', 'origin', 'main')
+	git(rich, 'push', 'fork', 'main')
+	git(rich, 'config', 'branch.main.pushRemote', 'fork')
+
+	assert(wait_status(rich, { dir = rich }))
+	local clean_text = buf_text()
+	assert(clean_text:find('Head:     main seed commit', 1, true))
+	assert(clean_text:find('Upstream: origin/main', 1, true))
+	assert(clean_text:find('Push:     fork/main', 1, true))
+	assert(clean_text:find('Working tree clean', 1, true))
+	assert(not clean_text:find('Untracked files', 1, true))
+	assert(clean_text:find('Recent commits (1)', 1, true))
+
+	-- Push 12 commits ahead so Unpushed starts folded (>10), Recent stays expanded.
+	for i = 1, 12 do
+		vim.fn.writefile({ 'c' .. i }, rich .. '/seed.txt')
+		git(rich, 'commit', '-am', 'commit ' .. i)
+	end
+	-- Add >200 untracked files plus tricky paths.
+	vim.fn.mkdir(rich .. '/many', 'p')
+	for i = 1, 205 do
+		vim.fn.writefile({ 'x' }, ('%s/many/f_%03d.txt'):format(rich, i))
+	end
+	vim.fn.writefile({ 'u' }, rich .. '/space name 你好.txt')
+	local nl_file = 'nl\nname.txt'
+	local f = assert(io.open(rich .. '/' .. nl_file, 'wb'))
+	f:write 'nl'
+	f:close()
+
+	-- Stage one file and modify another so ordering is verified.
+	vim.fn.writefile({ 'staged' }, rich .. '/staged.txt')
+	git(rich, 'add', 'staged.txt')
+	vim.fn.writefile({ 'unstaged' }, rich .. '/seed.txt')
+
+	-- Close existing buffer so initial auto-fold defaults run.
+	local rich_st = status.state(rich)
+	if rich_st and api.nvim_buf_is_valid(rich_st.buf) then
+		api.nvim_buf_delete(rich_st.buf, { force = true })
+	end
+	assert(wait_status(rich, { dir = rich }))
+	local rbuf = api.nvim_get_current_buf()
+	local rtext = buf_text(rbuf)
+	assert(rtext:find('Untracked files (207)', 1, true), rtext)
+	assert(rtext:find('… 7 more', 1, true), rtext)
+	-- Tricky paths sort after many/* so they appear once the truncation row is expanded.
+	assert(not rtext:find('space name 你好.txt', 1, true))
+
+	local p_untracked = rtext:find('Untracked files', 1, true)
+	local p_unstaged = rtext:find('Unstaged changes', 1, true)
+	local p_staged = rtext:find('Staged changes', 1, true)
+	local p_unpushed = rtext:find('Unpushed to origin/main (12)', 1, true)
+	local p_recent = rtext:find('Recent commits (10)', 1, true)
+	assert(p_untracked and p_unstaged and p_staged and p_unpushed and p_recent)
+	assert(p_untracked < p_unstaged and p_unstaged < p_staged and p_staged < p_unpushed and p_unpushed < p_recent)
+
+	local unpushed_line, recent_line, more_line
+	for i, line in ipairs(api.nvim_buf_get_lines(rbuf, 0, -1, false)) do
+		if line:find('^Unpushed to origin/main') then
+			unpushed_line = i
+		elseif line:find('^Recent commits') then
+			recent_line = i
+		elseif line:find('… 7 more', 1, true) then
+			more_line = i
+		end
+	end
+	assert(unpushed_line and vim.fn.foldclosed(unpushed_line) == unpushed_line, 'Unpushed > 10 should start folded')
+	assert(recent_line and vim.fn.foldclosed(recent_line) == -1, 'Recent commits should start expanded')
+
+	-- Expand `… 7 more` row with <CR>.
+	assert(more_line)
+	api.nvim_win_set_cursor(0, { more_line, 0 })
+	vim.cmd 'normal \r'
+	local expanded_text = buf_text(rbuf)
+	assert(not expanded_text:find('… 7 more', 1, true), 'expanding truncation row should reveal remaining items')
+	assert(expanded_text:find('space name 你好.txt', 1, true))
+	assert(expanded_text:find('nl\\nname.txt', 1, true))
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')
