@@ -90,6 +90,32 @@ local ok, err = xpcall(function()
 	api.nvim_win_set_cursor(origin_win, { 4, 0 })
 	assert(panel.copy_at_point(pbuf) == 'item-a')
 
+	-- Cursor-fallback resolution when the current node disappears.
+	local fb_doc = {
+		lines = { 'Section', '  B', '  C' },
+		highlights = {},
+		nodes = {
+			{ id = 'sec', kind = 'section', level = 1, start_line = 1, end_line = 3, foldable = true },
+			{ id = 'b', kind = 'item', level = 2, start_line = 2, end_line = 2, foldable = false },
+			{ id = 'c', kind = 'item', level = 2, start_line = 3, end_line = 3, foldable = false },
+		},
+	}
+	-- Disappeared `a` jumps to first surviving fallback `b`.
+	panel.render(pbuf, fb_doc, {
+		snap = { cursor_id = 'a', cursor_line = 2, cursor_col = 0, cursor_fallback_ids = { 'b', 'c', 'sec' } },
+	})
+	assert(api.nvim_win_get_cursor(origin_win)[1] == 2)
+	-- Disappeared last item `d` wraps to fallback `b`.
+	panel.render(pbuf, fb_doc, {
+		snap = { cursor_id = 'd', cursor_line = 3, cursor_col = 0, cursor_fallback_ids = { 'e', 'b', 'c' } },
+	})
+	assert(api.nvim_win_get_cursor(origin_win)[1] == 2)
+	-- Surviving `c` stays on `c` regardless of fallbacks.
+	panel.render(pbuf, fb_doc, {
+		snap = { cursor_id = 'c', cursor_line = 1, cursor_col = 0, cursor_fallback_ids = { 'b' } },
+	})
+	assert(api.nvim_win_get_cursor(origin_win)[1] == 3)
+
 	-- 4. lib.win.open_file restores normal options across splits/tabs.
 	local sample = temp .. '/nested/with space.txt'
 	vim.fn.writefile({ 'one', 'two', 'three', 'four' }, sample)

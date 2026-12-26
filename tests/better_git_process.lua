@@ -90,6 +90,40 @@ local ok, err = xpcall(function()
 	end
 	assert(init_line and vim.fn.foldclosed(init_line) == init_line, 'succeeded output should start folded')
 
+	-- Raw stdin with text = false preserves exact CRLF bytes (verified via git blob hash).
+	local expected_oid = vim.trim(
+		assert(vim.system({ 'git', 'hash-object', '--stdin' }, { stdin = 'a\r\nb\r\n', text = false }):wait().stdout)
+	)
+	local lf_oid = vim.trim(
+		assert(vim.system({ 'git', 'hash-object', '--stdin' }, { stdin = 'a\nb\n', text = false }):wait().stdout)
+	)
+	assert(expected_oid ~= lf_oid)
+	local crlf_done, crlf_res
+	process.run_cli(repo_a, { 'git', 'hash-object', '--stdin' }, {
+		stdin = 'a\r\nb\r\n',
+		text = false,
+		label = 'git hash-object raw crlf',
+		notify = false,
+	}, function(r)
+		crlf_res, crlf_done = r, true
+	end)
+	assert(
+		vim.wait(5000, function()
+			return crlf_done
+		end),
+		'raw stdin run_cli timed out'
+	)
+	assert(crlf_res.ok and vim.trim(crlf_res.stdout) == expected_oid, 'CRLF bytes must pass through unmodified')
+	assert(process.entries(repo_a)[1].label == 'git hash-object raw crlf')
+
+	-- Concise single-line error formatter.
+	local msg1 = process.format_error('Stage hunk', { code = 1, stderr = '\nerror: patch failed\nsecond line\n' })
+	assert(msg1 == 'Stage hunk failed: error: patch failed (press $ for details)', msg1)
+	local msg2 = process.format_error('Stage', { error = 'index locked' })
+	assert(msg2 == 'Stage failed: index locked (press $ for details)', msg2)
+	local msg3 = process.format_error('Discard', { code = 128 })
+	assert(msg3 == 'Discard failed: exit 128 (press $ for details)', msg3)
+
 	api.nvim_del_augroup_by_id(aug)
 end, debug.traceback)
 
