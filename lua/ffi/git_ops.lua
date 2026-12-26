@@ -45,7 +45,7 @@ local required_symbols = {
 	'ffi_git_diff_file',
 }
 
-local library_path, load_error, ffi_mod, native_lib
+local library_path, load_error, native_lib
 
 local function ensure_library()
 	if library_path or load_error then
@@ -59,7 +59,6 @@ local function ensure_library()
 		for _, sym in ipairs(required_symbols) do
 			assert(lib[sym], 'native library is missing ' .. sym)
 		end
-		ffi_mod = ffi
 		native_lib = lib
 	end)
 	if ok then
@@ -125,22 +124,27 @@ local function enqueue(kind, dir, arg1, arg2, flag, limit, callback)
 			local decoded, read_err
 			if diagnostic then
 				read_err = diagnostic
-			elseif type(buf_bytes) ~= 'string' or #buf_bytes ~= ffi_mod.sizeof 'FfiBuf' then
+			elseif type(buf_bytes) ~= 'string' then
 				read_err = 'Invalid native buffer descriptor size'
 			else
-				local buf = ffi_mod.new 'FfiBuf[1]'
-				ffi_mod.copy(buf, buf_bytes, #buf_bytes)
-				-- Always free immediately on the main thread before vim.schedule so
-				-- Rust memory is reclaimed even if a scheduled callback is skipped.
-				local decode_ok, result = pcall(function()
-					assert(buf[0].ptr ~= nil and tonumber(buf[0].len) > 0, 'empty MessagePack buffer')
-					return vim.mpack.decode(ffi_mod.string(buf[0].ptr, buf[0].len))
-				end)
-				native_lib.ffi_git_free(buf)
-				if decode_ok then
-					decoded = result
+				local ffi = require 'ffi'
+				if #buf_bytes ~= ffi.sizeof 'FfiBuf' then
+					read_err = 'Invalid native buffer descriptor size'
 				else
-					read_err = 'Failed to decode Git response: ' .. tostring(result)
+					local buf = ffi.new 'FfiBuf[1]'
+					ffi.copy(buf, buf_bytes, #buf_bytes)
+					-- Always free immediately on the main thread before vim.schedule so
+					-- Rust memory is reclaimed even if a scheduled callback is skipped.
+					local decode_ok, result = pcall(function()
+						assert(buf[0].ptr ~= nil and tonumber(buf[0].len) > 0, 'empty MessagePack buffer')
+						return vim.mpack.decode(ffi.string(buf[0].ptr, buf[0].len))
+					end)
+					native_lib.ffi_git_free(buf)
+					if decode_ok then
+						decoded = result
+					else
+						read_err = 'Failed to decode Git response: ' .. tostring(result)
+					end
 				end
 			end
 			vim.schedule(function()
