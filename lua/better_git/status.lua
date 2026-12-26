@@ -652,7 +652,7 @@ local function fetch_diff(st, sec_id, item, cb)
 		context_lines = 3,
 		max_bytes = max_diff_bytes,
 	}
-	git_ffi.diff_file_v1(st.root, req, function(diff, err)
+	git_ffi.diff_file(st.root, req, function(diff, err)
 		if repos[st.root] ~= st then
 			return
 		end
