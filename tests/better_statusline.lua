@@ -97,8 +97,12 @@ local ok, err = xpcall(function()
 	for _, symbol in ipairs { '?', '↑', '↓', '↔' } do
 		assert(not status():find(symbol, 1, true), 'zero count displayed: ' .. symbol)
 	end
-	local function git_update(expected)
-		api.nvim_exec_autocmds('FocusGained', {})
+	local function git_update(expected, event)
+		if event == 'BetterGitChanged' then
+			api.nvim_exec_autocmds('User', { pattern = 'BetterGitChanged', data = { repo = temp } })
+		else
+			api.nvim_exec_autocmds(event or 'FocusGained', {})
+		end
 		assert(
 			vim.wait(3000, function()
 				return status():find(expected, 1, true) ~= nil
@@ -159,7 +163,7 @@ local ok, err = xpcall(function()
 	git_update 'status%#Error#'
 	contains(m.statusline(), 'status%%#Error#')
 	git('checkout', 'status-test')
-	git_update 'status-test '
+	git_update('status-test ', 'BetterGitChanged')
 	assert(
 		vim.wait(3000, function()
 			return not status():find('↑', 1, true)
@@ -168,6 +172,19 @@ local ok, err = xpcall(function()
 		end),
 		'clean synchronized repository retained counts'
 	)
+	-- Better Git buffers resolve to their repository root even when cwd is outside.
+	local outside_cwd = vim.fn.tempname()
+	vim.fn.mkdir(outside_cwd, 'p')
+	local prev_cwd = vim.fn.getcwd()
+	vim.cmd.cd(outside_cwd)
+	local bg_buf = api.nvim_create_buf(false, true)
+	api.nvim_buf_set_name(bg_buf, 'bettergit://' .. temp .. '/Status')
+	vim.bo[bg_buf].buftype = 'nofile'
+	api.nvim_set_current_buf(bg_buf)
+	git_update('status-test', 'BetterGitChanged')
+	vim.cmd.cd(prev_cwd)
+	vim.fn.delete(outside_cwd, 'rf')
+	api.nvim_buf_delete(bg_buf, { force = true })
 	vim.cmd.edit { bang = true }
 	contains(status(), 'NORMAL')
 	api.nvim_win_set_cursor(0, { 2, 1 })

@@ -1,0 +1,208 @@
+*better_git.txt*  Native Git client for Neovim
+
+BETTER GIT					*better-start-nvim-better-git*
+
+Better Git (`lua/better_git/`, `:BetterGit`) is a first-party Git client with
+no third-party Neovim plugin dependencies. It provides the lazy-loaded entry
+point, read-only Status buffer, inline structured diffs backed by Rust/`git2`,
+per-repository Process log (`$`), and registry-driven `?` help popup.
+
+Part of |better-start-nvim|.
+
+CONTENTS
+
+    Commands and entry		|better-start-nvim-better-git-commands|
+    Interaction contract	|better-start-nvim-better-git-contract|
+    Status buffer		|better-start-nvim-better-git-status|
+    Process log			|better-start-nvim-better-git-process|
+    Verification		|better-start-nvim-better-git-verification|
+
+==============================================================================
+COMMANDS AND ENTRY		      *better-start-nvim-better-git-commands*
+
+`:BetterGit` opens the Status buffer for the repository of the current file
+(or current working directory) in the current window. If a Status buffer for
+that repository already exists, it is reused and refreshed.
+
+- `:BetterGit`			Open Status in the current window.
+- `:vertical BetterGit`		Open Status in a vertical split.
+- `:horizontal BetterGit`	Open Status in a horizontal split.
+- `:BetterGit status {dir}`	Open Status for the repository at `{dir}`.
+- `<leader>gg`			Global mapping to `<Plug>(better-git-status)`.
+
+Outside a Git repository, Better Git prompts with `vim.ui.select` and offers
+`Cancel` first before `Initialize Git repository`. Choosing initialize runs
+`git init` asynchronously via an argv list, records it in `$`, emits
+`User BetterGitChanged`, and opens Status.
+
+Startup loads only the minimal entry module (`lua/better_git/init.lua`). All
+feature submodules, highlight definitions, refresh autocmds, and the native
+`ffi.git_ops` wrapper load lazily on first use.
+
+==============================================================================
+INTERACTION CONTRACT		      *better-start-nvim-better-git-contract*
+
+Rules shared across Better Git buffers.
+
+Buffers ~
+
+Better Git buffers are read-only special buffers (`buftype=nofile`,
+`bufhidden=hide`, `modifiable=false`, `swapfile=false`, `undofile=false`).
+Buffers are unlisted, use `bettergit*` filetypes, and are named
+`bettergit://<repo>/<View>`. Long lines do not wrap (`nowrap`) so `zh`/`zl`
+horizontal scrolling remains usable.
+
+Never mapped by Better Git ~
+
+The following keys are never mapped inside Better Git buffers:
+`h j k w b e W B E 0 ^ gg G H M L`, `/ n N * #`, counts, `v V <C-v>`, `y`
+with motions, `z` scrolling/centering commands (`zz zt zb zh zl zH zL`) and
+bare `z`, `<C-d> <C-u> <C-f> <C-b> <C-e> <C-y>`, `: ;`, and window commands.
+
+Common keys in every Better Git buffer ~
+
+- `<Tab>`	Toggle the section or inline diff at point.
+- `<S-Tab>`	Cycle all sections through visibility levels (headings, files,
+		hunks, full diff).
+- `za zo zc zR zM`
+		Act on sections via native Vim folds (bare `z` is never
+		mapped).
+- `]]` / `[[`	Move to the next / previous section at the same level.
+- `]c` / `[c`	Move to the next / previous hunk.
+- `<CR>`	Visit the thing at point (a file opens the editable worktree
+		file at the matching line, even from a staged hunk; a heading
+		toggles; a truncation row reveals more entries).
+- `o`		Visit in a horizontal split.
+- `gO`		Visit in a vertical split.
+- `O`		Visit in a new tab.
+- `q`		Close the buffer and return to where the user came from.
+- `gr`		Refresh immediately (mapped with `nowait` so global `gr*` maps
+		do not delay it).
+- `?`		Open help popup listing all mappings of the current buffer.
+- `$`		Open the per-repository Process log.
+- `yy`		Copy the value at point (path, full hash, or ref name).
+
+Native keys deliberately re-purposed ~
+
+Safe because Better Git buffers are read-only:
+`$ ? o O q`
+
+No other native key may be re-purposed without updating this contract.
+
+Confirmation policy ~
+
+Confirm only what is irreversible or rewrites a remote: discarding uncommitted
+changes, hard reset, force push, deleting unmerged branches or pushed tags.
+Everything else runs at once.
+
+Highlight groups ~
+
+All `BetterGit*` groups link by default (`default = true`) to standard
+Neovim highlight groups and refresh on `ColorScheme`:
+
+- Headers: `BetterGitHeaderLabel` (`Title`), `BetterGitBranch` (`Identifier`),
+  `BetterGitDetached` (`WarningMsg`), `BetterGitUnborn` (`Comment`),
+  `BetterGitUpstream` (`Constant`), `BetterGitPush` (`Special`),
+  `BetterGitAhead` (`DiffAdd`), `BetterGitBehind` (`DiffDelete`).
+- Sections and status: `BetterGitSectionHeading` (`Title`), `BetterGitCount`
+  (`Number`), `BetterGitClean` (`DiagnosticOk`), `BetterGitMuted` (`Comment`).
+- Files: `BetterGitFileModified` (`DiagnosticWarn`), `BetterGitFileNew`
+  (`Added`), `BetterGitFileDeleted` (`Removed`), `BetterGitFileRenamed`
+  (`Changed`), `BetterGitFileTypechange` (`Special`), `BetterGitFileBinary`
+  (`Comment`), `BetterGitFileConflict` (`DiagnosticError`),
+  `BetterGitFileSubmodule` (`Directory`), `BetterGitFilePath` (`Normal`).
+- Commits and stashes: `BetterGitHash` (`Identifier`),
+  `BetterGitCommitSubject` (`Normal`), `BetterGitStashRef` (`Special`).
+- Diffs: `BetterGitDiffHunkHeader` (`DiffText`), `BetterGitDiffAdd`
+  (`DiffAdd`), `BetterGitDiffDelete` (`DiffDelete`), `BetterGitDiffContext`
+  (`Normal`), `BetterGitDiffMeta` (`Comment`).
+- Process and help: `BetterGitProcessOk` (`DiagnosticOk`),
+  `BetterGitProcessError` (`DiagnosticError`), `BetterGitProcessPending`
+  (`DiagnosticWarn`), `BetterGitHelpKey` (`Special`), `BetterGitHelpGroup`
+  (`Title`).
+
+==============================================================================
+STATUS BUFFER				*better-start-nvim-better-git-status*
+
+Buffer name: `bettergit://<repo>/Status`, filetype `bettergitstatus`.
+
+Headers show:
+- `Head:` branch name or detached short hash plus subject, or
+  `(no commits yet)` on an unborn branch.
+- `Upstream:` tracking ref plus `+ahead -behind` when configured.
+- `Push:` push target when configured and distinct from upstream.
+
+Bare repositories render header metadata and an explicit notice that the
+repository has no working tree, omitting worktree sections.
+
+Sections render in order with item counts and are hidden when empty:
+1. `Untracked files`
+2. `Unstaged changes` (includes conflicted files with a `conflict` badge)
+3. `Staged changes`
+4. `Stashes` (starts folded when > 10 entries)
+5. `Unpulled from <upstream>` (starts folded when > 10 entries)
+6. `Unpushed to <upstream>` (starts folded when > 10 entries)
+7. `Recent commits` (up to 10, starts expanded)
+
+A clean non-bare working tree prints `Working tree clean`. Sections exceeding
+200 entries display the first 200 items followed by an expandable `… N more`
+row (`<CR>` or `<Tab>` reveals additional items).
+
+File rows show a change badge (`modified`, `new`, `deleted`, `renamed` with
+`old -> new`, `typechange`, `binary`, `conflict`). Submodules appear as single
+rows. Paths containing spaces, Unicode, or newlines are escaped for
+single-line display while preserving exact raw paths in node metadata for
+visiting, yanking, and native diff lookup.
+
+Press `<Tab>` on a tracked file to lazily load and expand its structured diff
+inline with foldable hunk headers. Binary files show a summary line; very large
+diffs are bounded at 256 KiB in Rust and marked truncated.
+
+Status refreshes on `gr`, after mutating Better Git operations
+(`User BetterGitChanged`), on `FocusGained`, and on debounced `BufWritePost`
+(150 ms) for files inside the repository. Writes outside the repository are
+ignored. Cursor position (same section, file, hunk, or diff line, or nearest
+neighbour) and fold states survive refreshes.
+
+==============================================================================
+PROCESS LOG			       *better-start-nvim-better-git-process*
+
+Buffer name: `bettergit://<repo>/Process`, filetype `bettergitprocess`.
+
+Press `$` in any Better Git buffer to open the per-repository Process log.
+Every mutating operation Better Git runs (both async `git` CLI argv commands
+and native `git2` writes) is listed newest-first with status/exit code,
+duration, and foldable output. Succeeded entries start folded; failed entries
+start expanded.
+
+Every completed mutating operation emits `User BetterGitChanged` with
+`data = { repo = <repo_root> }`, triggering immediate refreshes in open
+Status buffers and `better_statusline`.
+
+==============================================================================
+VERIFICATION			  *better-start-nvim-better-git-verification*
+
+Run from the repository root after `cargo build --release`:
+
+>sh
+    cargo fmt --check
+    cargo clippy --offline --locked -- -D warnings
+    cargo build --release --offline --locked
+    nvim --headless -u NONE -i NONE -l tests/lib.lua
+    nvim --headless -u NONE -i NONE -l tests/ffi_git.lua
+    nvim --headless -u NONE -i NONE -l tests/ffi_git_ops.lua
+    nvim --headless -u NONE -i NONE -l tests/better_git_core.lua
+    nvim --headless -u NONE -i NONE -l tests/better_git_process.lua
+    nvim --headless -u NONE -i NONE -l tests/better_git.lua
+    nvim --headless -u NONE -i NONE -l tests/better_statusline.lua
+    nvim --headless -u NONE -i NONE -c 'helptags doc' -c 'qa'
+<
+
+Run `tests/startup.lua` with isolated `XDG_CACHE_HOME`, `XDG_STATE_HOME`, and
+`NVIM_LOG_FILE` directories to confirm strict lazy startup.
+
+------------------------------------------------------------------------------
+See also: |better-start-nvim|, |better-start-nvim-ffi|,
+|better-start-nvim-statusline|
+
+ vim:tw=78:ts=8:noet:ft=help:norl:

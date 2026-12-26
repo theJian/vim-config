@@ -50,10 +50,12 @@ Git indicators follow the branch, in this order:
 
 Each changed file is counted once, even with both staged and unstaged changes.
 Counts cover the whole repository containing the current file, including
-individual untracked files inside new directories. Special and unnamed buffers
-use the current directory's repository. Only saved changes count; unsaved edits
-keep their separate filename marker. Zero counts are hidden. Ahead/behind are
-omitted without a usable upstream; no network fetch is performed.
+individual untracked files inside new directories. Better Git buffers
+(`bettergit://<repo>/<View>`) resolve to their repository root. Other special
+and unnamed buffers use the current directory's repository. Only saved changes
+count; unsaved edits keep their separate filename marker. Zero counts are
+hidden. Ahead/behind are omitted without a usable upstream; no network fetch
+is performed.
 
 Git discovery uses the required Rust library through `ffi.git`, including
 worktrees, unborn branches, and detached HEADs. Build it with
@@ -109,8 +111,9 @@ Editor events combine into deferred updates, while redraws use cached strings.
 Cursor positions remain current through Neovim's native formatting. Git
 queries run asynchronously, so branches and counts may appear shortly after
 other content. Ordinary editor events request Git lookups at most once per
-two seconds per directory. Saves and focus gains bypass this throttle, so
-counts update after writes and external Git commands.
+two seconds per directory. Saves, focus gains, and `User BetterGitChanged`
+events bypass this throttle, so counts update after writes, Better Git
+operations, and external Git commands.
 
 Language server names animate while the server reports unfinished work. Idle
 servers do not trigger animation redraws. After direct metadata changes, use

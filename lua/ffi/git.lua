@@ -130,4 +130,62 @@ function M.status(dir, callback)
 	return request(dir, callback, true)
 end
 
+---Discover the Git repository containing `dir` asynchronously.
+---Lazily loads `ffi.git_ops` on first call so startup parses no extra cdefs.
+---@param dir string Directory path.
+---@param callback fun(info?: { root: string, git_dir: string, bare: boolean }, error?: string)
+---@return boolean queued
+---@return string? error
+function M.discover(dir, callback)
+	return require('ffi.git_ops').discover(dir, callback)
+end
+
+---Fetch HEAD, repository paths, upstream, and distinct push target asynchronously.
+---@param dir string Directory path.
+---@param callback fun(info?: table, error?: string)
+---@return boolean queued
+---@return string? error
+function M.head(dir, callback)
+	return require('ffi.git_ops').head(dir, callback)
+end
+
+---Fetch categorized `{ untracked, unstaged, staged }` entries asynchronously.
+---@param dir string Directory path.
+---@param callback fun(changes?: { untracked: table[], unstaged: table[], staged: table[] }, error?: string)
+---@return boolean queued
+---@return string? error
+function M.changes(dir, callback)
+	return require('ffi.git_ops').changes(dir, callback)
+end
+
+---Fetch stash entries asynchronously.
+---@param dir string Directory path.
+---@param callback fun(stashes?: table[], error?: string)
+---@return boolean queued
+---@return string? error
+function M.stashes(dir, callback)
+	return require('ffi.git_ops').stashes(dir, callback)
+end
+
+---Walk commits asynchronously from `opts.include` (default `"HEAD"`), optionally
+---excluding `opts.exclude`, up to `opts.limit` (default 500).
+---@param dir string Directory path.
+---@param opts? { include?: string, exclude?: string, limit?: integer }|fun(commits?: table[], error?: string)
+---@param callback? fun(commits?: table[], error?: string)
+---@return boolean queued
+---@return string? error
+function M.revwalk(dir, opts, callback)
+	return require('ffi.git_ops').revwalk(dir, opts, callback)
+end
+
+---Fetch a structured single-file diff asynchronously using literal path matching.
+---@param dir string Directory path.
+---@param req { path: string, old_path?: string, staged?: boolean, max_bytes?: integer }
+---@param callback fun(diff?: table, error?: string)
+---@return boolean queued
+---@return string? error
+function M.diff_file(dir, req, callback)
+	return require('ffi.git_ops').diff_file(dir, req, callback)
+end
+
 return M

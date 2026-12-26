@@ -1,3 +1,8 @@
+if vim.fn.has 'nvim-0.13' ~= 1 then
+	vim.notify('Better Start Nvim requires Neovim 0.13+', vim.log.levels.ERROR)
+	return
+end
+
 vim.loader.enable()
 
 -- Keep bundled help available before other configuration modules load.
@@ -31,11 +36,13 @@ require 'ui'
 require 'keymaps'
 require('workspaces').setup()
 require('projects').setup()
+require('better_git').setup()
 require('indent').setup()
 require 'autocmds'
 
 require('which_key').setup {
 	groups = {
+		['<leader>g'] = 'Git',
 		['<leader>p'] = 'Projects',
 		['<leader><Tab>'] = 'Workspaces',
 		['<leader>w'] = 'Windows',

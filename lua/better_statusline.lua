@@ -392,10 +392,27 @@ local function build_tabline()
 	return table.concat(tabs) .. '%#TabLineFill#%='
 end
 
+---@param buf integer
+---@return string dir Directory used for Git lookup.
+local function buffer_git_dir(buf)
+	local repo = vim.b[buf].better_git_repo
+	if type(repo) == 'string' and repo ~= '' then
+		return repo
+	end
+	local name = api.nvim_buf_get_name(buf)
+	local uri_repo = name:match '^bettergit://(.+)/[^/]+$'
+	if uri_repo and uri_repo ~= '' then
+		return uri_repo
+	end
+	if vim.bo[buf].buftype == '' and name ~= '' then
+		return vim.fn.fnamemodify(name, ':h')
+	end
+	return vim.fn.getcwd()
+end
+
 local function build_statusline()
 	local buf = api.nvim_get_current_buf()
-	local name = api.nvim_buf_get_name(buf)
-	local dir = vim.bo[buf].buftype == '' and name ~= '' and vim.fn.fnamemodify(name, ':h') or vim.fn.getcwd()
+	local dir = buffer_git_dir(buf)
 	local git = cached_git(dir)
 	local parts = {}
 	local mode = api.nvim_get_mode().mode
@@ -442,7 +459,7 @@ end
 ---Returns immediately; requests made while an update is pending share that update.
 ---Does nothing before setup(). Git caches are not invalidated, so this is not a
 ---forced Git rescan. Ordinary editor events request throttled Git lookups;
----writes and focus gains bypass that throttle.
+---writes, focus gains, and User BetterGitChanged bypass that throttle.
 ---
 ---Example: >lua
 ---  vim.t.tabname = 'Review'
@@ -539,6 +556,7 @@ function M.setup(opts)
 		request_refresh()
 	end
 	on_event({ 'BufWritePost', 'FocusGained' }, { callback = invalidate_git })
+	on_event('User', { pattern = 'BetterGitChanged', callback = invalidate_git })
 	on_event('OptionSet', { pattern = { 'modified', 'readonly', 'modifiable', 'buftype' }, callback = request_refresh })
 	on_event('ColorScheme', {
 		callback = function()

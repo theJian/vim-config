@@ -2,7 +2,7 @@
 
 BETTER START NVIM					   *better-start-nvim*
 
-Better Start Nvim is a Lua configuration for Neovim 0.12+ with native package
+Better Start Nvim is a Lua configuration for Neovim 0.13+ with native package
 builds, pickers, status bars, and project workspaces. Start with
 |better-start-nvim-install|, then read |better-start-nvim-first-use| before
 editing files. The guides below explain individual features and their APIs.
@@ -16,7 +16,7 @@ INSTALLATION					 *better-start-nvim-install*
 
 Prerequisites ~
 
-Install Neovim 0.12+ with LuaJIT FFI, Git, a C build toolchain, and Rust with
+Install Neovim 0.13+ with LuaJIT FFI, Git, a C build toolchain, and Rust with
 Cargo to build the native library used by the statusline.
 
 Separate configuration ~
@@ -96,6 +96,9 @@ GUIDES						    *better-start-nvim-guides*
 
 Projects and workspaces		|better-start-nvim-projects-workspaces|
     Find project files, run project commands, and save named tab workspaces.
+
+Better Git			|better-start-nvim-better-git|
+    Inspect repository status, inline diffs, and Git operations in Neovim.
 
 Picker				|better-start-nvim-select|
     Search Lua values, use live providers, and configure picker callbacks.
