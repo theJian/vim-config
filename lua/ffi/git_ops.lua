@@ -36,20 +36,6 @@ local cdef = [[
 		size_t max_bytes,
 		FfiBuf *out
 	);
-	int32_t ffi_git_stage_paths(
-		const char *path,
-		const char *const *paths,
-		size_t count,
-		FfiBuf *out
-	);
-	int32_t ffi_git_stage_all(const char *path, FfiBuf *out);
-	int32_t ffi_git_unstage_paths(
-		const char *path,
-		const char *const *paths,
-		size_t count,
-		FfiBuf *out
-	);
-	int32_t ffi_git_unstage_all(const char *path, FfiBuf *out);
 ]]
 
 local required_symbols = {
@@ -60,10 +46,6 @@ local required_symbols = {
 	'ffi_git_stashes',
 	'ffi_git_revwalk',
 	'ffi_git_diff_file',
-	'ffi_git_stage_paths',
-	'ffi_git_stage_all',
-	'ffi_git_unstage_paths',
-	'ffi_git_unstage_all',
 }
 
 local library_path, load_error, native_lib
@@ -115,18 +97,6 @@ local function worker(lib_path, decls, kind, dir, encoded_args)
 			rc = lib.ffi_git_stashes(dir, out)
 		elseif kind == 'revwalk' then
 			rc = lib.ffi_git_revwalk(dir, args.include, args.exclude, args.limit, out)
-		elseif kind == 'stage_paths' then
-			local n = #args.paths
-			local cpaths = n > 0 and ffi.new('const char *[?]', n, args.paths) or nil
-			rc = lib.ffi_git_stage_paths(dir, cpaths, n, out)
-		elseif kind == 'stage_all' then
-			rc = lib.ffi_git_stage_all(dir, out)
-		elseif kind == 'unstage_paths' then
-			local n = #args.paths
-			local cpaths = n > 0 and ffi.new('const char *[?]', n, args.paths) or nil
-			rc = lib.ffi_git_unstage_paths(dir, cpaths, n, out)
-		elseif kind == 'unstage_all' then
-			rc = lib.ffi_git_unstage_all(dir, out)
 		else
 			rc = lib.ffi_git_diff_file(
 				dir,
@@ -263,33 +233,6 @@ function M.diff_file(dir, req, callback)
 		context_lines = math.floor(context_lines),
 		max_bytes = max_bytes,
 	}, callback)
-end
-
-local function validate_paths(paths)
-	assert(type(paths) == 'table', 'paths must be a list of strings')
-	local cleaned = {}
-	for i = 1, #paths do
-		local p = paths[i]
-		assert(type(p) == 'string' and not p:find('\0', 1, true), 'path must be a string without NUL bytes')
-		cleaned[i] = p
-	end
-	return cleaned
-end
-
-function M.stage_paths(dir, paths, callback)
-	return enqueue('stage_paths', dir, { paths = validate_paths(paths) }, callback)
-end
-
-function M.stage_all(dir, callback)
-	return enqueue('stage_all', dir, nil, callback)
-end
-
-function M.unstage_paths(dir, paths, callback)
-	return enqueue('unstage_paths', dir, { paths = validate_paths(paths) }, callback)
-end
-
-function M.unstage_all(dir, callback)
-	return enqueue('unstage_all', dir, nil, callback)
 end
 
 return M

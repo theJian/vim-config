@@ -191,42 +191,4 @@ function M.diff_file(dir, req, callback)
 	return require('ffi.git_ops').diff_file(dir, req, callback)
 end
 
----Stage a batch of repository-relative paths in one native index write.
----@param dir string Directory path.
----@param paths string[] Raw repository-relative paths.
----@param callback fun(res?: { ok: boolean, count: integer, error?: string }, error?: string)
----@return boolean queued
----@return string? error
-function M.stage_paths(dir, paths, callback)
-	return require('ffi.git_ops').stage_paths(dir, paths, callback)
-end
-
----Stage all unstaged tracked changes, conflicts, and untracked files natively.
----@param dir string Directory path.
----@param callback fun(res?: { ok: boolean, count: integer, error?: string }, error?: string)
----@return boolean queued
----@return string? error
-function M.stage_all(dir, callback)
-	return require('ffi.git_ops').stage_all(dir, callback)
-end
-
----Unstage a batch of repository-relative paths in one native index write.
----@param dir string Directory path.
----@param paths string[] Raw repository-relative paths.
----@param callback fun(res?: { ok: boolean, count: integer, error?: string }, error?: string)
----@return boolean queued
----@return string? error
-function M.unstage_paths(dir, paths, callback)
-	return require('ffi.git_ops').unstage_paths(dir, paths, callback)
-end
-
----Unstage all staged changes in one native index write (clears on unborn HEAD).
----@param dir string Directory path.
----@param callback fun(res?: { ok: boolean, count: integer, error?: string }, error?: string)
----@return boolean queued
----@return string? error
-function M.unstage_all(dir, callback)
-	return require('ffi.git_ops').unstage_all(dir, callback)
-end
-
 return M
