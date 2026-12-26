@@ -1,9 +1,10 @@
 //! Repository discovery, branch/status summaries, and generic structured Git
 //! queries (head, working-tree changes, stashes, revwalk, and single-file diff).
 //! Lookups run synchronously; Lua wrappers execute them in libuv workers.
-//! Structured queries return Rust-allocated `#[repr(C)]` structs backed by
-//! contiguous byte arenas so Lua reads fields directly after an 8-byte pointer
-//! handoff and releases each allocation with its matching `free_*` function.
+//! Structured queries encode MessagePack bytes into a `Vec<u8>`, which `src/lib.rs`
+//! wraps in a single `FfiBuf` returned by pointer and decoded by Neovim's C
+//! `vim.mpack.decode`. Optional map keys are omitted when absent so Lua receives
+//! plain `nil` instead of `vim.NIL`.
 
 use git2::{
     Branch, BranchType, Commit, Delta, DiffFindOptions, DiffOptions, Error, ErrorCode, FileMode,
@@ -17,24 +18,7 @@ use std::path::Path;
 const DEFAULT_MAX_REVWALK: usize = 500;
 const DEFAULT_MAX_DIFF_BYTES: usize = 256 * 1024;
 const BINARY_SNIFF_BYTES: usize = 8000;
-
-const STATUS_MODIFIED: u8 = 0;
-const STATUS_NEW: u8 = 1;
-const STATUS_DELETED: u8 = 2;
-const STATUS_RENAMED: u8 = 3;
-const STATUS_COPIED: u8 = 4;
-const STATUS_TYPECHANGE: u8 = 5;
-const STATUS_CONFLICT: u8 = 6;
-
-const HEAD_KIND_BRANCH: u8 = 0;
-const HEAD_KIND_DETACHED: u8 = 1;
-const HEAD_KIND_UNBORN: u8 = 2;
-
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
-
-// Distinct non-null sentinel address for present-but-empty strings (`Some("")`),
-// reserving `ptr == null` strictly for absent optional strings (`None`).
-static EMPTY_BYTE: u8 = 0;
 
 pub(crate) fn branch(directory: &Path) -> Result<Vec<u8>, Error> {
     let repo = Repository::discover(directory)?;
@@ -110,316 +94,102 @@ pub(crate) fn status(directory: &Path) -> Result<(Vec<u8>, GitCounts), Error> {
     Ok((name, counts))
 }
 
-/// Borrowed byte slice valid until the owning result struct is freed.
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct GitStr {
-    pub ptr: *const u8,
-    pub len: usize,
+struct MpackWriter {
+    buf: Vec<u8>,
 }
 
-impl GitStr {
-    const NULL: Self = Self {
-        ptr: std::ptr::null(),
-        len: 0,
-    };
-
-    const EMPTY: Self = Self {
-        ptr: &EMPTY_BYTE,
-        len: 0,
-    };
-}
-
-/// Owns a heap-allocated slice using a raw pointer so moving the wrapper into
-/// a `Box` cannot invalidate pointers borrowed into the allocation.
-struct OwnedSlice<T> {
-    ptr: *mut T,
-    len: usize,
-}
-
-impl<T> OwnedSlice<T> {
-    fn from_vec(v: Vec<T>) -> Self {
-        if v.is_empty() {
-            return Self {
-                ptr: std::ptr::null_mut(),
-                len: 0,
-            };
-        }
-        let len = v.len();
-        let boxed = v.into_boxed_slice();
-        let ptr = Box::into_raw(boxed).cast::<T>();
-        Self { ptr, len }
-    }
-
-    fn as_ptr(&self) -> *const T {
-        self.ptr.cast_const()
-    }
-}
-
-impl<T> Drop for OwnedSlice<T> {
-    fn drop(&mut self) {
-        if !self.ptr.is_null() {
-            unsafe {
-                drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                    self.ptr, self.len,
-                )));
-            }
-        }
-    }
-}
-
-#[derive(Copy, Clone)]
-struct Span {
-    off: usize,
-    len: usize,
-}
-
-impl Span {
-    const NONE: Self = Self {
-        off: usize::MAX,
-        len: 0,
-    };
-
-    const EMPTY: Self = Self { off: 0, len: 0 };
-}
-
-struct ByteArena {
-    bytes: Vec<u8>,
-}
-
-impl ByteArena {
+impl MpackWriter {
     fn new() -> Self {
-        Self { bytes: Vec::new() }
+        Self { buf: Vec::new() }
     }
 
-    fn push_bytes(&mut self, data: &[u8]) -> Span {
-        if data.is_empty() {
-            return Span::EMPTY;
-        }
-        let off = self.bytes.len();
-        self.bytes.extend_from_slice(data);
-        Span {
-            off,
-            len: data.len(),
-        }
+    fn into_bytes(self) -> Vec<u8> {
+        self.buf
     }
 
-    fn push_str(&mut self, s: &str) -> Span {
-        self.push_bytes(s.as_bytes())
+    fn write_bool(&mut self, v: bool) {
+        self.buf.push(if v { 0xc3 } else { 0xc2 });
     }
 
-    fn push_opt_bytes(&mut self, data: Option<&[u8]>) -> Span {
-        match data {
-            Some(bytes) => self.push_bytes(bytes),
-            None => Span::NONE,
-        }
-    }
-
-    fn push_oid(&mut self, oid: Oid) -> Span {
-        let off = self.bytes.len();
-        for &byte in oid.as_bytes() {
-            self.bytes.push(HEX_DIGITS[(byte >> 4) as usize]);
-            self.bytes.push(HEX_DIGITS[(byte & 0x0f) as usize]);
-        }
-        Span {
-            off,
-            len: self.bytes.len() - off,
+    fn write_u64(&mut self, v: u64) {
+        if v <= 0x7f {
+            self.buf.push(v as u8);
+        } else if v <= u64::from(u8::MAX) {
+            self.buf.push(0xcc);
+            self.buf.push(v as u8);
+        } else if v <= u64::from(u16::MAX) {
+            self.buf.push(0xcd);
+            self.buf.extend_from_slice(&(v as u16).to_be_bytes());
+        } else if v <= u64::from(u32::MAX) {
+            self.buf.push(0xce);
+            self.buf.extend_from_slice(&(v as u32).to_be_bytes());
+        } else {
+            self.buf.push(0xcf);
+            self.buf.extend_from_slice(&v.to_be_bytes());
         }
     }
 
-    fn freeze(self) -> OwnedSlice<u8> {
-        OwnedSlice::from_vec(self.bytes)
+    fn write_usize(&mut self, v: usize) {
+        self.write_u64(v as u64);
     }
-}
 
-fn resolve_span(base: *const u8, span: Span) -> GitStr {
-    if span.off == usize::MAX {
-        GitStr::NULL
-    } else if span.len == 0 {
-        GitStr::EMPTY
-    } else {
-        GitStr {
-            ptr: unsafe { base.add(span.off) },
-            len: span.len,
+    fn write_u32(&mut self, v: u32) {
+        self.write_u64(u64::from(v));
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        let len = bytes.len();
+        if len <= 31 {
+            self.buf.push(0xa0 | (len as u8));
+        } else if len <= usize::from(u8::MAX) {
+            self.buf.push(0xd9);
+            self.buf.push(len as u8);
+        } else if len <= usize::from(u16::MAX) {
+            self.buf.push(0xda);
+            self.buf.extend_from_slice(&(len as u16).to_be_bytes());
+        } else {
+            self.buf.push(0xdb);
+            self.buf.extend_from_slice(&(len as u32).to_be_bytes());
+        }
+        self.buf.extend_from_slice(bytes);
+    }
+
+    fn write_str(&mut self, s: &str) {
+        self.write_bytes(s.as_bytes());
+    }
+
+    fn write_oid(&mut self, oid: Oid) {
+        let mut hex = [0u8; 40];
+        for (i, &byte) in oid.as_bytes().iter().enumerate() {
+            hex[i * 2] = HEX_DIGITS[(byte >> 4) as usize];
+            hex[i * 2 + 1] = HEX_DIGITS[(byte & 0x0f) as usize];
+        }
+        self.write_bytes(&hex);
+    }
+
+    fn write_array_len(&mut self, len: usize) {
+        if len <= 15 {
+            self.buf.push(0x90 | (len as u8));
+        } else if len <= usize::from(u16::MAX) {
+            self.buf.push(0xdc);
+            self.buf.extend_from_slice(&(len as u16).to_be_bytes());
+        } else {
+            self.buf.push(0xdd);
+            self.buf.extend_from_slice(&(len as u32).to_be_bytes());
         }
     }
-}
 
-/// Repository discovery result allocated by Rust and freed via `free_discover`.
-#[repr(C)]
-pub struct GitDiscover {
-    pub root: GitStr,
-    pub git_dir: GitStr,
-    pub bare: u8,
-}
-
-#[repr(C)]
-struct OwnedDiscover {
-    c: GitDiscover,
-    _arena: OwnedSlice<u8>,
-}
-
-/// Upstream or push target metadata embedded inside `GitHead`.
-#[repr(C)]
-pub struct GitRefInfo {
-    pub present: u8,
-    pub name: GitStr,
-    pub oid: GitStr,
-    pub ahead: usize,
-    pub behind: usize,
-}
-
-impl GitRefInfo {
-    const ABSENT: Self = Self {
-        present: 0,
-        name: GitStr::NULL,
-        oid: GitStr::NULL,
-        ahead: 0,
-        behind: 0,
-    };
-}
-
-/// Repository HEAD, upstream, and push target snapshot allocated by Rust.
-#[repr(C)]
-pub struct GitHead {
-    pub root: GitStr,
-    pub git_dir: GitStr,
-    pub bare: u8,
-    pub head_kind: u8,
-    pub head_name: GitStr,
-    pub head_oid: GitStr,
-    pub head_short_oid: GitStr,
-    pub head_subject: GitStr,
-    pub upstream: GitRefInfo,
-    pub push: GitRefInfo,
-}
-
-#[repr(C)]
-struct OwnedHead {
-    c: GitHead,
-    _arena: OwnedSlice<u8>,
-}
-
-/// Single categorized file entry inside `GitChanges`.
-#[repr(C)]
-pub struct GitFileEntry {
-    pub path: GitStr,
-    pub old_path: GitStr,
-    pub status: u8,
-    pub binary: u8,
-    pub submodule: u8,
-}
-
-/// Categorized untracked, unstaged, and staged entries allocated by Rust.
-#[repr(C)]
-pub struct GitChanges {
-    pub untracked: *const GitFileEntry,
-    pub untracked_len: usize,
-    pub unstaged: *const GitFileEntry,
-    pub unstaged_len: usize,
-    pub staged: *const GitFileEntry,
-    pub staged_len: usize,
-}
-
-#[repr(C)]
-struct OwnedChanges {
-    c: GitChanges,
-    _arena: OwnedSlice<u8>,
-    _untracked: OwnedSlice<GitFileEntry>,
-    _unstaged: OwnedSlice<GitFileEntry>,
-    _staged: OwnedSlice<GitFileEntry>,
-}
-
-/// Single stash entry inside `GitStashes`.
-#[repr(C)]
-pub struct GitStashEntry {
-    pub index: usize,
-    pub oid: GitStr,
-    pub short_oid: GitStr,
-    pub message: GitStr,
-}
-
-/// Stash list allocated by Rust and freed via `free_stashes`.
-#[repr(C)]
-pub struct GitStashes {
-    pub entries: *const GitStashEntry,
-    pub len: usize,
-}
-
-#[repr(C)]
-struct OwnedStashes {
-    c: GitStashes,
-    _arena: OwnedSlice<u8>,
-    _entries: OwnedSlice<GitStashEntry>,
-}
-
-/// Single commit summary inside `GitRevwalk`.
-#[repr(C)]
-pub struct GitCommitEntry {
-    pub oid: GitStr,
-    pub short_oid: GitStr,
-    pub subject: GitStr,
-}
-
-/// Revwalk commit list allocated by Rust and freed via `free_revwalk`.
-#[repr(C)]
-pub struct GitRevwalk {
-    pub entries: *const GitCommitEntry,
-    pub len: usize,
-}
-
-#[repr(C)]
-struct OwnedRevwalk {
-    c: GitRevwalk,
-    _arena: OwnedSlice<u8>,
-    _entries: OwnedSlice<GitCommitEntry>,
-}
-
-/// Single diff line stored in the flat `GitDiffFile.lines` array.
-#[repr(C)]
-pub struct GitDiffLine {
-    pub content: GitStr,
-    pub old_lineno: u32,
-    pub new_lineno: u32,
-    pub origin: u8,
-    pub has_old_lineno: u8,
-    pub has_new_lineno: u8,
-}
-
-/// Single diff hunk referencing a slice of `GitDiffFile.lines`.
-#[repr(C)]
-pub struct GitDiffHunk {
-    pub header: GitStr,
-    pub old_start: u32,
-    pub old_lines: u32,
-    pub new_start: u32,
-    pub new_lines: u32,
-    pub lines_offset: usize,
-    pub lines_len: usize,
-}
-
-/// Structured single-file diff allocated by Rust and freed via `free_diff_file`.
-#[repr(C)]
-pub struct GitDiffFile {
-    pub path: GitStr,
-    pub old_path: GitStr,
-    pub status: u8,
-    pub binary: u8,
-    pub submodule: u8,
-    pub truncated: u8,
-    pub total_lines: usize,
-    pub hunks: *const GitDiffHunk,
-    pub hunks_len: usize,
-    pub lines: *const GitDiffLine,
-    pub lines_len: usize,
-}
-
-#[repr(C)]
-struct OwnedDiffFile {
-    c: GitDiffFile,
-    _arena: OwnedSlice<u8>,
-    _hunks: OwnedSlice<GitDiffHunk>,
-    _lines: OwnedSlice<GitDiffLine>,
+    fn write_map_len(&mut self, len: usize) {
+        if len <= 15 {
+            self.buf.push(0x80 | (len as u8));
+        } else if len <= usize::from(u16::MAX) {
+            self.buf.push(0xde);
+            self.buf.extend_from_slice(&(len as u16).to_be_bytes());
+        } else {
+            self.buf.push(0xdf);
+            self.buf.extend_from_slice(&(len as u32).to_be_bytes());
+        }
+    }
 }
 
 fn canonical_path_string(path: &Path) -> String {
@@ -440,21 +210,21 @@ fn repo_root_string(repo: &Repository) -> String {
     }
 }
 
-fn push_short_oid(arena: &mut ByteArena, repo: &Repository, oid: Oid) -> Span {
+fn short_oid(repo: &Repository, oid: Oid) -> Vec<u8> {
     if let Ok(obj) = repo.find_object(oid, None)
         && let Ok(short) = obj.short_id()
     {
-        return arena.push_bytes(&short);
+        return short.to_vec();
     }
     let full = oid.to_string();
-    arena.push_bytes(&full.as_bytes()[..full.len().min(7)])
+    full.as_bytes()[..full.len().min(7)].to_vec()
 }
 
-fn push_commit_summary(arena: &mut ByteArena, commit: &Commit<'_>) -> Span {
-    match commit.summary_bytes() {
-        Some(bytes) => arena.push_bytes(bytes),
-        None => Span::EMPTY,
-    }
+fn commit_summary_bytes(commit: &Commit<'_>) -> Vec<u8> {
+    commit
+        .summary_bytes()
+        .map(|b| b.to_vec())
+        .unwrap_or_default()
 }
 
 fn path_bytes_to_string(bytes: &[u8]) -> String {
@@ -474,16 +244,16 @@ fn bytes_to_path(bytes: &[u8]) -> &Path {
     }
 }
 
-fn delta_status_code(status: Delta) -> u8 {
+fn delta_status_name(status: Delta) -> &'static str {
     match status {
-        Delta::Added | Delta::Untracked => STATUS_NEW,
-        Delta::Deleted => STATUS_DELETED,
-        Delta::Modified => STATUS_MODIFIED,
-        Delta::Renamed => STATUS_RENAMED,
-        Delta::Copied => STATUS_COPIED,
-        Delta::Typechange => STATUS_TYPECHANGE,
-        Delta::Conflicted => STATUS_CONFLICT,
-        _ => STATUS_MODIFIED,
+        Delta::Added | Delta::Untracked => "new",
+        Delta::Deleted => "deleted",
+        Delta::Modified => "modified",
+        Delta::Renamed => "renamed",
+        Delta::Copied => "copied",
+        Delta::Typechange => "typechange",
+        Delta::Conflicted => "conflict",
+        _ => "modified",
     }
 }
 
@@ -559,25 +329,24 @@ fn delta_is_submodule(
 struct FileEntry {
     path: Vec<u8>,
     old_path: Option<Vec<u8>>,
-    status: u8,
+    status: &'static str,
     binary: bool,
     submodule: bool,
 }
 
-struct RawRefInfo {
-    name: Span,
-    oid: Span,
+struct RefInfo {
+    name: String,
+    oid: Option<Oid>,
     ahead: usize,
     behind: usize,
 }
 
 fn resolve_push_target(
     repo: &Repository,
-    arena: &mut ByteArena,
     branch_name: &str,
     upstream_name: Option<&str>,
     local_oid: Option<Oid>,
-) -> Option<RawRefInfo> {
+) -> Option<RefInfo> {
     let config = repo.config().ok()?;
     let push_remote = config
         .get_string(&format!("branch.{branch_name}.pushRemote"))
@@ -609,156 +378,109 @@ fn resolve_push_target(
         (Some(l), Some(t)) => repo.graph_ahead_behind(l, t).unwrap_or((0, 0)),
         _ => (0, 0),
     };
-    Some(RawRefInfo {
-        name: arena.push_str(&push_name),
-        oid: target_oid.map(|o| arena.push_oid(o)).unwrap_or(Span::EMPTY),
+    Some(RefInfo {
+        name: push_name,
+        oid: target_oid,
         ahead,
         behind,
     })
 }
 
-fn materialize_ref_info(base: *const u8, info: Option<RawRefInfo>) -> GitRefInfo {
-    match info {
-        None => GitRefInfo::ABSENT,
-        Some(r) => GitRefInfo {
-            present: 1,
-            name: resolve_span(base, r.name),
-            oid: resolve_span(base, r.oid),
-            ahead: r.ahead,
-            behind: r.behind,
-        },
+fn write_ref_info(mw: &mut MpackWriter, info: &RefInfo) {
+    mw.write_map_len(4);
+    mw.write_str("name");
+    mw.write_str(&info.name);
+    mw.write_str("oid");
+    match info.oid {
+        Some(oid) => mw.write_oid(oid),
+        None => mw.write_str(""),
     }
+    mw.write_str("ahead");
+    mw.write_usize(info.ahead);
+    mw.write_str("behind");
+    mw.write_usize(info.behind);
 }
 
-fn pack_file_entries(entries: Vec<FileEntry>, arena: &mut ByteArena) -> Vec<RawFileEntry> {
-    let mut raw = Vec::with_capacity(entries.len());
+fn write_file_entries(mw: &mut MpackWriter, entries: &[FileEntry]) {
+    mw.write_array_len(entries.len());
     for entry in entries {
-        raw.push(RawFileEntry {
-            path: arena.push_bytes(&entry.path),
-            old_path: arena.push_opt_bytes(entry.old_path.as_deref()),
-            status: entry.status,
-            binary: u8::from(entry.binary),
-            submodule: u8::from(entry.submodule),
-        });
+        mw.write_map_len(4 + usize::from(entry.old_path.is_some()));
+        mw.write_str("path");
+        mw.write_bytes(&entry.path);
+        if let Some(old_path) = entry.old_path.as_deref() {
+            mw.write_str("old_path");
+            mw.write_bytes(old_path);
+        }
+        mw.write_str("status");
+        mw.write_str(entry.status);
+        mw.write_str("binary");
+        mw.write_bool(entry.binary);
+        mw.write_str("submodule");
+        mw.write_bool(entry.submodule);
     }
-    raw
 }
 
-struct RawFileEntry {
-    path: Span,
-    old_path: Span,
-    status: u8,
-    binary: u8,
-    submodule: u8,
-}
-
-fn materialize_file_entries(base: *const u8, raw: Vec<RawFileEntry>) -> OwnedSlice<GitFileEntry> {
-    let mut out = Vec::with_capacity(raw.len());
-    for entry in raw {
-        out.push(GitFileEntry {
-            path: resolve_span(base, entry.path),
-            old_path: resolve_span(base, entry.old_path),
-            status: entry.status,
-            binary: entry.binary,
-            submodule: entry.submodule,
-        });
-    }
-    OwnedSlice::from_vec(out)
-}
-
-pub(crate) fn discover(directory: &Path) -> Result<*mut GitDiscover, Error> {
+pub(crate) fn discover(directory: &Path) -> Result<Vec<u8>, Error> {
     let repo = Repository::discover(directory)?;
-    let mut arena = ByteArena::new();
-    let root = arena.push_str(&repo_root_string(&repo));
-    let git_dir = arena.push_str(&canonical_path_string(repo.path()));
-    let bare = u8::from(repo.is_bare());
-    let arena = arena.freeze();
-    let base = arena.as_ptr();
-    let owned = Box::new(OwnedDiscover {
-        c: GitDiscover {
-            root: resolve_span(base, root),
-            git_dir: resolve_span(base, git_dir),
-            bare,
-        },
-        _arena: arena,
-    });
-    Ok(Box::into_raw(owned).cast::<GitDiscover>())
+    let mut mw = MpackWriter::new();
+    mw.write_map_len(3);
+    mw.write_str("root");
+    mw.write_str(&repo_root_string(&repo));
+    mw.write_str("git_dir");
+    mw.write_str(&canonical_path_string(repo.path()));
+    mw.write_str("bare");
+    mw.write_bool(repo.is_bare());
+    Ok(mw.into_bytes())
 }
 
-pub(crate) fn head(directory: &Path) -> Result<*mut GitHead, Error> {
+pub(crate) fn head(directory: &Path) -> Result<Vec<u8>, Error> {
     let repo = Repository::discover(directory)?;
-    let bare = u8::from(repo.is_bare());
-    let mut arena = ByteArena::new();
-    let root = arena.push_str(&repo_root_string(&repo));
-    let git_dir = arena.push_str(&canonical_path_string(repo.path()));
+    let bare = repo.is_bare();
+    let root = repo_root_string(&repo);
+    let git_dir = canonical_path_string(repo.path());
 
-    let (head_kind, head_name_str, head_name_span, head_oid, head_oid_span, head_short, head_subj) =
-        match repo.head() {
-            Ok(head) => {
-                let commit = head
-                    .peel(ObjectType::Commit)
-                    .ok()
-                    .and_then(|o| o.into_commit().ok());
-                let oid = commit.as_ref().map(|c| c.id());
-                let oid_span = oid.map(|id| arena.push_oid(id)).unwrap_or(Span::EMPTY);
-                let short_span = oid
-                    .map(|id| push_short_oid(&mut arena, &repo, id))
-                    .unwrap_or(Span::EMPTY);
-                let subj_span = commit
-                    .as_ref()
-                    .map(|c| push_commit_summary(&mut arena, c))
-                    .unwrap_or(Span::EMPTY);
-                if repo.head_detached().unwrap_or(false) {
-                    (
-                        HEAD_KIND_DETACHED,
-                        String::new(),
-                        short_span,
-                        oid,
-                        oid_span,
-                        short_span,
-                        subj_span,
-                    )
-                } else {
-                    let name = path_bytes_to_string(head.shorthand_bytes());
-                    let name_span = arena.push_str(&name);
-                    (
-                        HEAD_KIND_BRANCH,
-                        name,
-                        name_span,
-                        oid,
-                        oid_span,
-                        short_span,
-                        subj_span,
-                    )
-                }
-            }
-            Err(err) if err.code() == ErrorCode::UnbornBranch => {
-                let name = repo
-                    .find_reference("HEAD")
-                    .ok()
-                    .and_then(|r| {
-                        r.symbolic_target_bytes()
-                            .and_then(|b| b.strip_prefix(b"refs/heads/"))
-                            .map(path_bytes_to_string)
-                    })
-                    .unwrap_or_else(|| "HEAD".to_string());
-                let name_span = arena.push_str(&name);
+    let (head_kind, head_name, head_oid, head_short_oid, head_subject) = match repo.head() {
+        Ok(head) => {
+            let commit = head
+                .peel(ObjectType::Commit)
+                .ok()
+                .and_then(|o| o.into_commit().ok());
+            let oid = commit.as_ref().map(|c| c.id());
+            let short = oid.map(|id| short_oid(&repo, id)).unwrap_or_default();
+            let subject = commit
+                .as_ref()
+                .map(commit_summary_bytes)
+                .unwrap_or_default();
+            if repo.head_detached().unwrap_or(false) {
                 (
-                    HEAD_KIND_UNBORN,
-                    name,
-                    name_span,
-                    None,
-                    Span::EMPTY,
-                    Span::EMPTY,
-                    Span::EMPTY,
+                    "detached",
+                    path_bytes_to_string(&short),
+                    oid,
+                    short,
+                    subject,
                 )
+            } else {
+                let name = path_bytes_to_string(head.shorthand_bytes());
+                ("branch", name, oid, short, subject)
             }
-            Err(err) => return Err(err),
-        };
+        }
+        Err(err) if err.code() == ErrorCode::UnbornBranch => {
+            let name = repo
+                .find_reference("HEAD")
+                .ok()
+                .and_then(|r| {
+                    r.symbolic_target_bytes()
+                        .and_then(|b| b.strip_prefix(b"refs/heads/"))
+                        .map(path_bytes_to_string)
+                })
+                .unwrap_or_else(|| "HEAD".to_string());
+            ("unborn", name, None, Vec::new(), Vec::new())
+        }
+        Err(err) => return Err(err),
+    };
 
-    let mut upstream_name = None;
-    let upstream_info = if head_kind == HEAD_KIND_BRANCH {
-        repo.find_branch(&head_name_str, BranchType::Local)
+    let upstream_info = if head_kind == "branch" {
+        repo.find_branch(&head_name, BranchType::Local)
             .ok()
             .and_then(|branch: Branch<'_>| branch.upstream().ok())
             .and_then(|up| {
@@ -772,12 +494,9 @@ pub(crate) fn head(directory: &Path) -> Result<*mut GitHead, Error> {
                     (Some(l), Some(u)) => repo.graph_ahead_behind(l, u).unwrap_or((0, 0)),
                     _ => (0, 0),
                 };
-                let name_span = arena.push_str(&name);
-                let oid_span = up_oid.map(|o| arena.push_oid(o)).unwrap_or(Span::EMPTY);
-                upstream_name = Some(name);
-                Some(RawRefInfo {
-                    name: name_span,
-                    oid: oid_span,
+                Some(RefInfo {
+                    name,
+                    oid: up_oid,
                     ahead,
                     behind,
                 })
@@ -786,39 +505,54 @@ pub(crate) fn head(directory: &Path) -> Result<*mut GitHead, Error> {
         None
     };
 
-    let push_info = if head_kind == HEAD_KIND_BRANCH {
+    let push_info = if head_kind == "branch" {
         resolve_push_target(
             &repo,
-            &mut arena,
-            &head_name_str,
-            upstream_name.as_deref(),
+            &head_name,
+            upstream_info.as_ref().map(|u| u.name.as_str()),
             head_oid,
         )
     } else {
         None
     };
 
-    let arena = arena.freeze();
-    let base = arena.as_ptr();
-    let owned = Box::new(OwnedHead {
-        c: GitHead {
-            root: resolve_span(base, root),
-            git_dir: resolve_span(base, git_dir),
-            bare,
-            head_kind,
-            head_name: resolve_span(base, head_name_span),
-            head_oid: resolve_span(base, head_oid_span),
-            head_short_oid: resolve_span(base, head_short),
-            head_subject: resolve_span(base, head_subj),
-            upstream: materialize_ref_info(base, upstream_info),
-            push: materialize_ref_info(base, push_info),
-        },
-        _arena: arena,
-    });
-    Ok(Box::into_raw(owned).cast::<GitHead>())
+    let mut mw = MpackWriter::new();
+    mw.write_map_len(4 + usize::from(upstream_info.is_some()) + usize::from(push_info.is_some()));
+    mw.write_str("root");
+    mw.write_str(&root);
+    mw.write_str("git_dir");
+    mw.write_str(&git_dir);
+    mw.write_str("bare");
+    mw.write_bool(bare);
+
+    mw.write_str("head");
+    mw.write_map_len(5);
+    mw.write_str("kind");
+    mw.write_str(head_kind);
+    mw.write_str("name");
+    mw.write_str(&head_name);
+    mw.write_str("oid");
+    match head_oid {
+        Some(oid) => mw.write_oid(oid),
+        None => mw.write_str(""),
+    }
+    mw.write_str("short_oid");
+    mw.write_bytes(&head_short_oid);
+    mw.write_str("subject");
+    mw.write_bytes(&head_subject);
+
+    if let Some(up) = upstream_info.as_ref() {
+        mw.write_str("upstream");
+        write_ref_info(&mut mw, up);
+    }
+    if let Some(push) = push_info.as_ref() {
+        mw.write_str("push");
+        write_ref_info(&mut mw, push);
+    }
+    Ok(mw.into_bytes())
 }
 
-pub(crate) fn changes(directory: &Path) -> Result<*mut GitChanges, Error> {
+pub(crate) fn changes(directory: &Path) -> Result<Vec<u8>, Error> {
     let repo = Repository::discover(directory)?;
     let mut untracked = Vec::new();
     let mut unstaged = Vec::new();
@@ -847,7 +581,7 @@ pub(crate) fn changes(directory: &Path) -> Result<*mut GitChanges, Error> {
                 unstaged.push(FileEntry {
                     path: raw_path,
                     old_path: None,
-                    status: STATUS_CONFLICT,
+                    status: "conflict",
                     binary,
                     submodule,
                 });
@@ -863,7 +597,7 @@ pub(crate) fn changes(directory: &Path) -> Result<*mut GitChanges, Error> {
                 || flags.is_index_renamed()
                 || flags.is_index_typechange()
             {
-                let (path, old_path, status_code) = if let Some(d) = h2i.as_ref() {
+                let (path, old_path, status_str) = if let Some(d) = h2i.as_ref() {
                     let p = d
                         .new_file()
                         .path_bytes()
@@ -871,17 +605,17 @@ pub(crate) fn changes(directory: &Path) -> Result<*mut GitChanges, Error> {
                         .unwrap_or(&raw_path)
                         .to_vec();
                     let st = if flags.is_index_renamed() || d.status() == Delta::Renamed {
-                        STATUS_RENAMED
+                        "renamed"
                     } else if flags.is_index_new() {
-                        STATUS_NEW
+                        "new"
                     } else if flags.is_index_deleted() {
-                        STATUS_DELETED
+                        "deleted"
                     } else if flags.is_index_typechange() {
-                        STATUS_TYPECHANGE
+                        "typechange"
                     } else {
-                        STATUS_MODIFIED
+                        "modified"
                     };
-                    let op = if st == STATUS_RENAMED {
+                    let op = if st == "renamed" {
                         d.old_file().path_bytes().map(|b| b.to_vec())
                     } else {
                         None
@@ -889,15 +623,15 @@ pub(crate) fn changes(directory: &Path) -> Result<*mut GitChanges, Error> {
                     (p, op, st)
                 } else {
                     let st = if flags.is_index_new() {
-                        STATUS_NEW
+                        "new"
                     } else if flags.is_index_deleted() {
-                        STATUS_DELETED
+                        "deleted"
                     } else if flags.is_index_renamed() {
-                        STATUS_RENAMED
+                        "renamed"
                     } else if flags.is_index_typechange() {
-                        STATUS_TYPECHANGE
+                        "typechange"
                     } else {
-                        STATUS_MODIFIED
+                        "modified"
                     };
                     (raw_path.clone(), None, st)
                 };
@@ -906,7 +640,7 @@ pub(crate) fn changes(directory: &Path) -> Result<*mut GitChanges, Error> {
                 staged.push(FileEntry {
                     path,
                     old_path,
-                    status: status_code,
+                    status: status_str,
                     binary,
                     submodule,
                 });
@@ -917,7 +651,7 @@ pub(crate) fn changes(directory: &Path) -> Result<*mut GitChanges, Error> {
                 || flags.is_wt_renamed()
                 || flags.is_wt_typechange()
             {
-                let (path, old_path, status_code) = if let Some(d) = i2w.as_ref() {
+                let (path, old_path, status_str) = if let Some(d) = i2w.as_ref() {
                     let p = d
                         .new_file()
                         .path_bytes()
@@ -925,15 +659,15 @@ pub(crate) fn changes(directory: &Path) -> Result<*mut GitChanges, Error> {
                         .unwrap_or(&raw_path)
                         .to_vec();
                     let st = if flags.is_wt_renamed() || d.status() == Delta::Renamed {
-                        STATUS_RENAMED
+                        "renamed"
                     } else if flags.is_wt_deleted() {
-                        STATUS_DELETED
+                        "deleted"
                     } else if flags.is_wt_typechange() {
-                        STATUS_TYPECHANGE
+                        "typechange"
                     } else {
-                        STATUS_MODIFIED
+                        "modified"
                     };
-                    let op = if st == STATUS_RENAMED {
+                    let op = if st == "renamed" {
                         d.old_file().path_bytes().map(|b| b.to_vec())
                     } else {
                         None
@@ -941,13 +675,13 @@ pub(crate) fn changes(directory: &Path) -> Result<*mut GitChanges, Error> {
                     (p, op, st)
                 } else {
                     let st = if flags.is_wt_deleted() {
-                        STATUS_DELETED
+                        "deleted"
                     } else if flags.is_wt_renamed() {
-                        STATUS_RENAMED
+                        "renamed"
                     } else if flags.is_wt_typechange() {
-                        STATUS_TYPECHANGE
+                        "typechange"
                     } else {
-                        STATUS_MODIFIED
+                        "modified"
                     };
                     (raw_path.clone(), None, st)
                 };
@@ -958,7 +692,7 @@ pub(crate) fn changes(directory: &Path) -> Result<*mut GitChanges, Error> {
                 unstaged.push(FileEntry {
                     path,
                     old_path,
-                    status: status_code,
+                    status: status_str,
                     binary,
                     submodule,
                 });
@@ -969,7 +703,7 @@ pub(crate) fn changes(directory: &Path) -> Result<*mut GitChanges, Error> {
                 untracked.push(FileEntry {
                     path: raw_path,
                     old_path: None,
-                    status: STATUS_NEW,
+                    status: "new",
                     binary: false,
                     submodule,
                 });
@@ -981,88 +715,39 @@ pub(crate) fn changes(directory: &Path) -> Result<*mut GitChanges, Error> {
         staged.sort_by(|a, b| a.path.cmp(&b.path));
     }
 
-    let mut arena = ByteArena::new();
-    let raw_untracked = pack_file_entries(untracked, &mut arena);
-    let raw_unstaged = pack_file_entries(unstaged, &mut arena);
-    let raw_staged = pack_file_entries(staged, &mut arena);
-    let arena = arena.freeze();
-    let base = arena.as_ptr();
-
-    let owned_untracked = materialize_file_entries(base, raw_untracked);
-    let owned_unstaged = materialize_file_entries(base, raw_unstaged);
-    let owned_staged = materialize_file_entries(base, raw_staged);
-
-    let owned = Box::new(OwnedChanges {
-        c: GitChanges {
-            untracked: owned_untracked.as_ptr(),
-            untracked_len: owned_untracked.len,
-            unstaged: owned_unstaged.as_ptr(),
-            unstaged_len: owned_unstaged.len,
-            staged: owned_staged.as_ptr(),
-            staged_len: owned_staged.len,
-        },
-        _arena: arena,
-        _untracked: owned_untracked,
-        _unstaged: owned_unstaged,
-        _staged: owned_staged,
-    });
-    Ok(Box::into_raw(owned).cast::<GitChanges>())
+    let mut mw = MpackWriter::new();
+    mw.write_map_len(3);
+    mw.write_str("untracked");
+    write_file_entries(&mut mw, &untracked);
+    mw.write_str("unstaged");
+    write_file_entries(&mut mw, &unstaged);
+    mw.write_str("staged");
+    write_file_entries(&mut mw, &staged);
+    Ok(mw.into_bytes())
 }
 
-struct RawStashEntry {
-    index: usize,
-    oid: Span,
-    short_oid: Span,
-    message: Span,
-}
-
-pub(crate) fn stashes(directory: &Path) -> Result<*mut GitStashes, Error> {
+pub(crate) fn stashes(directory: &Path) -> Result<Vec<u8>, Error> {
     let mut repo = Repository::discover(directory)?;
-    let mut raw_list = Vec::new();
+    let mut raw = Vec::new();
     let _ = repo.stash_foreach(|index, message, oid| {
-        raw_list.push((index, message.to_string(), *oid));
+        raw.push((index, message.to_string(), *oid));
         true
     });
 
-    let mut arena = ByteArena::new();
-    let mut raw_entries = Vec::with_capacity(raw_list.len());
-    for (index, message, oid) in raw_list {
-        raw_entries.push(RawStashEntry {
-            index,
-            oid: arena.push_oid(oid),
-            short_oid: push_short_oid(&mut arena, &repo, oid),
-            message: arena.push_str(&message),
-        });
+    let mut mw = MpackWriter::new();
+    mw.write_array_len(raw.len());
+    for (index, message, oid) in raw {
+        mw.write_map_len(4);
+        mw.write_str("index");
+        mw.write_usize(index);
+        mw.write_str("oid");
+        mw.write_oid(oid);
+        mw.write_str("short_oid");
+        mw.write_bytes(&short_oid(&repo, oid));
+        mw.write_str("message");
+        mw.write_str(&message);
     }
-
-    let arena = arena.freeze();
-    let base = arena.as_ptr();
-    let mut entries = Vec::with_capacity(raw_entries.len());
-    for entry in raw_entries {
-        entries.push(GitStashEntry {
-            index: entry.index,
-            oid: resolve_span(base, entry.oid),
-            short_oid: resolve_span(base, entry.short_oid),
-            message: resolve_span(base, entry.message),
-        });
-    }
-    let owned_entries = OwnedSlice::from_vec(entries);
-
-    let owned = Box::new(OwnedStashes {
-        c: GitStashes {
-            entries: owned_entries.as_ptr(),
-            len: owned_entries.len,
-        },
-        _arena: arena,
-        _entries: owned_entries,
-    });
-    Ok(Box::into_raw(owned).cast::<GitStashes>())
-}
-
-struct RawCommitEntry {
-    oid: Span,
-    short_oid: Span,
-    subject: Span,
+    Ok(mw.into_bytes())
 }
 
 pub(crate) fn revwalk(
@@ -1070,7 +755,7 @@ pub(crate) fn revwalk(
     include_ref: Option<&str>,
     exclude_ref: Option<&str>,
     limit: usize,
-) -> Result<*mut GitRevwalk, Error> {
+) -> Result<Vec<u8>, Error> {
     let repo = Repository::discover(directory)?;
     let max_items = if limit == 0 {
         DEFAULT_MAX_REVWALK
@@ -1091,65 +776,47 @@ pub(crate) fn revwalk(
         walk.hide(hide_oid)?;
     }
 
-    let mut arena = ByteArena::new();
-    let mut raw_entries = Vec::new();
+    let mut commits = Vec::new();
     for item in walk.take(max_items) {
         let Ok(oid) = item else {
             break;
         };
-        let oid_span = arena.push_oid(oid);
-        let short_span = push_short_oid(&mut arena, &repo, oid);
-        let subj_span = repo
+        let short = short_oid(&repo, oid);
+        let subject = repo
             .find_commit(oid)
-            .map(|c| push_commit_summary(&mut arena, &c))
-            .unwrap_or(Span::EMPTY);
-        raw_entries.push(RawCommitEntry {
-            oid: oid_span,
-            short_oid: short_span,
-            subject: subj_span,
-        });
+            .map(|c| commit_summary_bytes(&c))
+            .unwrap_or_default();
+        commits.push((oid, short, subject));
     }
 
-    let arena = arena.freeze();
-    let base = arena.as_ptr();
-    let mut entries = Vec::with_capacity(raw_entries.len());
-    for entry in raw_entries {
-        entries.push(GitCommitEntry {
-            oid: resolve_span(base, entry.oid),
-            short_oid: resolve_span(base, entry.short_oid),
-            subject: resolve_span(base, entry.subject),
-        });
+    let mut mw = MpackWriter::new();
+    mw.write_array_len(commits.len());
+    for (oid, short, subject) in commits {
+        mw.write_map_len(3);
+        mw.write_str("oid");
+        mw.write_oid(oid);
+        mw.write_str("short_oid");
+        mw.write_bytes(&short);
+        mw.write_str("subject");
+        mw.write_bytes(&subject);
     }
-    let owned_entries = OwnedSlice::from_vec(entries);
-
-    let owned = Box::new(OwnedRevwalk {
-        c: GitRevwalk {
-            entries: owned_entries.as_ptr(),
-            len: owned_entries.len,
-        },
-        _arena: arena,
-        _entries: owned_entries,
-    });
-    Ok(Box::into_raw(owned).cast::<GitRevwalk>())
+    Ok(mw.into_bytes())
 }
 
-struct RawDiffLine {
-    content: Span,
-    old_lineno: u32,
-    new_lineno: u32,
-    origin: u8,
-    has_old_lineno: u8,
-    has_new_lineno: u8,
+struct DiffLineItem {
+    origin: char,
+    old_lineno: Option<u32>,
+    new_lineno: Option<u32>,
+    content: Vec<u8>,
 }
 
-struct RawDiffHunk {
-    header: Span,
+struct DiffHunkItem {
+    header: Vec<u8>,
     old_start: u32,
     old_lines: u32,
     new_start: u32,
     new_lines: u32,
-    lines_offset: usize,
-    lines_len: usize,
+    lines: Vec<DiffLineItem>,
 }
 
 pub(crate) fn diff_file(
@@ -1158,7 +825,7 @@ pub(crate) fn diff_file(
     old_path: Option<&[u8]>,
     staged: bool,
     max_bytes: usize,
-) -> Result<*mut GitDiffFile, Error> {
+) -> Result<Vec<u8>, Error> {
     let repo = Repository::discover(directory)?;
     let byte_limit = if max_bytes == 0 {
         DEFAULT_MAX_DIFF_BYTES
@@ -1205,33 +872,29 @@ pub(crate) fn diff_file(
         target_idx = Some(0);
     }
 
-    let mut arena = ByteArena::new();
-
     let Some(idx) = target_idx else {
-        let path_span = arena.push_bytes(file_path);
-        let old_path_span = arena.push_opt_bytes(old_path.filter(|p| !p.is_empty()));
-        let submodule = u8::from(submodules.contains(file_path));
-        let arena = arena.freeze();
-        let base = arena.as_ptr();
-        let owned = Box::new(OwnedDiffFile {
-            c: GitDiffFile {
-                path: resolve_span(base, path_span),
-                old_path: resolve_span(base, old_path_span),
-                status: STATUS_MODIFIED,
-                binary: 0,
-                submodule,
-                truncated: 0,
-                total_lines: 0,
-                hunks: std::ptr::null(),
-                hunks_len: 0,
-                lines: std::ptr::null(),
-                lines_len: 0,
-            },
-            _arena: arena,
-            _hunks: OwnedSlice::from_vec(Vec::new()),
-            _lines: OwnedSlice::from_vec(Vec::new()),
-        });
-        return Ok(Box::into_raw(owned).cast::<GitDiffFile>());
+        let opt_old = old_path.filter(|p| !p.is_empty());
+        let mut mw = MpackWriter::new();
+        mw.write_map_len(7 + usize::from(opt_old.is_some()));
+        mw.write_str("path");
+        mw.write_bytes(file_path);
+        if let Some(op) = opt_old {
+            mw.write_str("old_path");
+            mw.write_bytes(op);
+        }
+        mw.write_str("status");
+        mw.write_str("modified");
+        mw.write_str("binary");
+        mw.write_bool(false);
+        mw.write_str("submodule");
+        mw.write_bool(submodules.contains(file_path));
+        mw.write_str("truncated");
+        mw.write_bool(false);
+        mw.write_str("total_lines");
+        mw.write_usize(0);
+        mw.write_str("hunks");
+        mw.write_array_len(0);
+        return Ok(mw.into_bytes());
     };
 
     let delta = diff
@@ -1247,21 +910,17 @@ pub(crate) fn diff_file(
     } else {
         old_path.filter(|p| !p.is_empty())
     };
-    let status_code = delta_status_code(delta.status());
+    let status_str = delta_status_name(delta.status());
     let submodule = delta_is_submodule(Some(&delta), res_path, &submodules);
     let binary = !submodule
         && (delta.flags().is_binary()
             || is_binary_index_or_head(&repo, Some(&delta))
             || (!staged && is_binary_workdir_file(&repo, res_path)));
 
-    let path_span = arena.push_bytes(res_path);
-    let old_path_span = arena.push_opt_bytes(res_old_path);
-
     let mut truncated = false;
     let mut total_lines = 0usize;
     let mut accumulated_bytes = 0usize;
-    let mut raw_hunks = Vec::new();
-    let mut raw_lines = Vec::new();
+    let mut hunks = Vec::new();
 
     if !binary
         && !submodule
@@ -1282,10 +941,8 @@ pub(crate) fn diff_file(
             }
             accumulated_bytes += header.len();
 
-            let header_span = arena.push_bytes(header);
-            let lines_offset = raw_lines.len();
+            let mut lines = Vec::new();
             let mut hit_limit = false;
-
             for l_idx in 0..num_lines {
                 let Ok(line) = patch.line_in_hunk(h_idx, l_idx) else {
                     continue;
@@ -1301,34 +958,21 @@ pub(crate) fn diff_file(
                     break;
                 }
                 accumulated_bytes += content.len() + 1;
-                let ch = line.origin();
-                let origin = if ch.is_ascii() { ch as u8 } else { b' ' };
-                let (old_lineno, has_old_lineno) = match line.old_lineno() {
-                    Some(n) => (n, 1),
-                    None => (0, 0),
-                };
-                let (new_lineno, has_new_lineno) = match line.new_lineno() {
-                    Some(n) => (n, 1),
-                    None => (0, 0),
-                };
-                raw_lines.push(RawDiffLine {
-                    content: arena.push_bytes(content),
-                    old_lineno,
-                    new_lineno,
-                    origin,
-                    has_old_lineno,
-                    has_new_lineno,
+                lines.push(DiffLineItem {
+                    origin: line.origin(),
+                    old_lineno: line.old_lineno(),
+                    new_lineno: line.new_lineno(),
+                    content: content.to_vec(),
                 });
             }
 
-            raw_hunks.push(RawDiffHunk {
-                header: header_span,
+            hunks.push(DiffHunkItem {
+                header: header.to_vec(),
                 old_start: hunk.old_start(),
                 old_lines: hunk.old_lines(),
                 new_start: hunk.new_start(),
                 new_lines: hunk.new_lines(),
-                lines_offset,
-                lines_len: raw_lines.len() - lines_offset,
+                lines,
             });
             if hit_limit {
                 break 'outer;
@@ -1336,101 +980,60 @@ pub(crate) fn diff_file(
         }
     }
 
-    let arena = arena.freeze();
-    let base = arena.as_ptr();
-
-    let mut hunks = Vec::with_capacity(raw_hunks.len());
-    for h in raw_hunks {
-        hunks.push(GitDiffHunk {
-            header: resolve_span(base, h.header),
-            old_start: h.old_start,
-            old_lines: h.old_lines,
-            new_start: h.new_start,
-            new_lines: h.new_lines,
-            lines_offset: h.lines_offset,
-            lines_len: h.lines_len,
-        });
+    let mut mw = MpackWriter::new();
+    mw.write_map_len(7 + usize::from(res_old_path.is_some()));
+    mw.write_str("path");
+    mw.write_bytes(res_path);
+    if let Some(op) = res_old_path {
+        mw.write_str("old_path");
+        mw.write_bytes(op);
     }
-    let owned_hunks = OwnedSlice::from_vec(hunks);
+    mw.write_str("status");
+    mw.write_str(status_str);
+    mw.write_str("binary");
+    mw.write_bool(binary);
+    mw.write_str("submodule");
+    mw.write_bool(submodule);
+    mw.write_str("truncated");
+    mw.write_bool(truncated);
+    mw.write_str("total_lines");
+    mw.write_usize(total_lines);
+    mw.write_str("hunks");
+    mw.write_array_len(hunks.len());
 
-    let mut lines = Vec::with_capacity(raw_lines.len());
-    for l in raw_lines {
-        lines.push(GitDiffLine {
-            content: resolve_span(base, l.content),
-            old_lineno: l.old_lineno,
-            new_lineno: l.new_lineno,
-            origin: l.origin,
-            has_old_lineno: l.has_old_lineno,
-            has_new_lineno: l.has_new_lineno,
-        });
+    let mut obuf = [0u8; 4];
+    for hunk in hunks {
+        mw.write_map_len(6);
+        mw.write_str("header");
+        mw.write_bytes(&hunk.header);
+        mw.write_str("old_start");
+        mw.write_u32(hunk.old_start);
+        mw.write_str("old_lines");
+        mw.write_u32(hunk.old_lines);
+        mw.write_str("new_start");
+        mw.write_u32(hunk.new_start);
+        mw.write_str("new_lines");
+        mw.write_u32(hunk.new_lines);
+        mw.write_str("lines");
+        mw.write_array_len(hunk.lines.len());
+        for line in hunk.lines {
+            mw.write_map_len(
+                2 + usize::from(line.old_lineno.is_some()) + usize::from(line.new_lineno.is_some()),
+            );
+            mw.write_str("origin");
+            mw.write_str(line.origin.encode_utf8(&mut obuf));
+            if let Some(n) = line.old_lineno {
+                mw.write_str("old_lineno");
+                mw.write_u32(n);
+            }
+            if let Some(n) = line.new_lineno {
+                mw.write_str("new_lineno");
+                mw.write_u32(n);
+            }
+            mw.write_str("content");
+            mw.write_bytes(&line.content);
+        }
     }
-    let owned_lines = OwnedSlice::from_vec(lines);
 
-    let owned = Box::new(OwnedDiffFile {
-        c: GitDiffFile {
-            path: resolve_span(base, path_span),
-            old_path: resolve_span(base, old_path_span),
-            status: status_code,
-            binary: u8::from(binary),
-            submodule: u8::from(submodule),
-            truncated: u8::from(truncated),
-            total_lines,
-            hunks: owned_hunks.as_ptr(),
-            hunks_len: owned_hunks.len,
-            lines: owned_lines.as_ptr(),
-            lines_len: owned_lines.len,
-        },
-        _arena: arena,
-        _hunks: owned_hunks,
-        _lines: owned_lines,
-    });
-    Ok(Box::into_raw(owned).cast::<GitDiffFile>())
-}
-
-/// # Safety
-/// `ptr` must be null or a pointer returned by `discover()` that has not yet been freed.
-pub(crate) unsafe fn free_discover(ptr: *mut GitDiscover) {
-    if !ptr.is_null() {
-        unsafe { drop(Box::from_raw(ptr.cast::<OwnedDiscover>())) };
-    }
-}
-
-/// # Safety
-/// `ptr` must be null or a pointer returned by `head()` that has not yet been freed.
-pub(crate) unsafe fn free_head(ptr: *mut GitHead) {
-    if !ptr.is_null() {
-        unsafe { drop(Box::from_raw(ptr.cast::<OwnedHead>())) };
-    }
-}
-
-/// # Safety
-/// `ptr` must be null or a pointer returned by `changes()` that has not yet been freed.
-pub(crate) unsafe fn free_changes(ptr: *mut GitChanges) {
-    if !ptr.is_null() {
-        unsafe { drop(Box::from_raw(ptr.cast::<OwnedChanges>())) };
-    }
-}
-
-/// # Safety
-/// `ptr` must be null or a pointer returned by `stashes()` that has not yet been freed.
-pub(crate) unsafe fn free_stashes(ptr: *mut GitStashes) {
-    if !ptr.is_null() {
-        unsafe { drop(Box::from_raw(ptr.cast::<OwnedStashes>())) };
-    }
-}
-
-/// # Safety
-/// `ptr` must be null or a pointer returned by `revwalk()` that has not yet been freed.
-pub(crate) unsafe fn free_revwalk(ptr: *mut GitRevwalk) {
-    if !ptr.is_null() {
-        unsafe { drop(Box::from_raw(ptr.cast::<OwnedRevwalk>())) };
-    }
-}
-
-/// # Safety
-/// `ptr` must be null or a pointer returned by `diff_file()` that has not yet been freed.
-pub(crate) unsafe fn free_diff_file(ptr: *mut GitDiffFile) {
-    if !ptr.is_null() {
-        unsafe { drop(Box::from_raw(ptr.cast::<OwnedDiffFile>())) };
-    }
+    Ok(mw.into_bytes())
 }

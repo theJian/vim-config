@@ -125,9 +125,10 @@ STRUCTURED QUERIES API			    *better-start-nvim-ffi-queries*
 `ffi.git` exposes generic, reusable structured queries implemented in
 `lua/ffi/git_ops.lua` and loaded lazily on first call. Every function executes
 on a libuv worker thread, returns an 8-byte `uintptr_t` pointer to a
-Rust-allocated `#[repr(C)]` struct, reads its fields directly on Neovim's main
-thread, and immediately releases the allocation with `ffi_git_free_*`. Absent
-optional fields decode to `nil`.
+Rust-allocated `FfiBuf` containing MessagePack bytes, decodes it on Neovim's
+main thread with built-in C `vim.mpack.decode`, and immediately releases the
+buffer with `ffi_git_free`. Absent optional keys are omitted so Lua receives
+plain `nil`.
 
 discover({dir}, {callback})		   *better-start-nvim-ffi.git.discover()*
     Resolves the repository containing `dir` (supporting parent search, linked
@@ -169,10 +170,11 @@ resolves the library and checks the Git branch and status symbols;
 `lua/ffi/git.lua` manages caller-owned request buffers for `branch()` and
 `status()` and lazily forwards structured queries to `lua/ffi/git_ops.lua`.
 Structured query workers transfer raw `uintptr_t` pointer bytes (never Lua
-numbers, avoiding 53-bit IEEE-754 truncation) and free every allocation on the
-main thread before scheduling the Lua callback. The loader retains the library
-handle for the module's lifetime; workers load their own handles. Rebuild the
-library after changing native code or its Lua calling contract.
+numbers, avoiding 53-bit IEEE-754 truncation), decode MessagePack with
+`vim.mpack.decode`, and release every `FfiBuf` via `ffi_git_free` before
+scheduling the Lua callback. The loader retains the library handle for the
+module's lifetime; workers load their own handles. Rebuild the library after
+changing native code or its Lua calling contract.
 
 ==============================================================================
 C ABI						   *better-start-nvim-ffi-abi*
@@ -214,168 +216,77 @@ remain valid and non-overlapping throughout the call. A successful call writes
 both the NUL-terminated branch text and all counts. Null pointers are rejected;
 failed calls leave outputs unchanged. Discard both outputs on failure.
 
-Structured queries return a Rust-allocated `#[repr(C)]` struct pointer backed
-by a contiguous byte arena, or NULL on failure. When `out_status` is non-NULL,
-it receives `0` on success, `-1` on lookup/argument failure, or `-3` on a
-caught Rust panic. Every non-NULL return pointer must be released exactly once
-with its matching `ffi_git_free_*` destructor; passing NULL to any destructor
-is a safe no-op. Borrowed strings use `FfiGitStr`:
+Structured queries share one `FfiBuf` return type containing MessagePack
+bytes, or return NULL on failure. When `out_status` is non-NULL, it receives
+`0` on success, `-1` on lookup/argument failure, or `-3` on a caught Rust
+panic. Every non-NULL return pointer must be released exactly once with
+`ffi_git_free`; passing NULL is a safe no-op.
 
 >c
     typedef struct {
         const uint8_t *ptr;
         size_t len;
-    } FfiGitStr;
+    } FfiBuf;
+    void ffi_git_free(FfiBuf *buf);
 <
 
-`ptr == NULL` represents an absent optional string; a present empty string
-uses a non-NULL sentinel address with `len == 0`.
+Absent optional map fields are omitted from the encoded MessagePack maps so
+`vim.mpack.decode` yields Lua `nil` rather than `vim.NIL`.
+
+ffi_git_free()					  *better-start-nvim-ffi_git_free()*
+>c
+    void ffi_git_free(FfiBuf *buf);
+<
+Releases an `FfiBuf` returned by any structured query export. NULL is a no-op.
 
 ffi_git_discover()		     *better-start-nvim-ffi_git_discover()*
 >c
-    typedef struct {
-        FfiGitStr root;
-        FfiGitStr git_dir;
-        uint8_t bare;
-    } FfiGitDiscover;
-    FfiGitDiscover *ffi_git_discover(const char *path, int32_t *out_status);
-    void ffi_git_free_discover(FfiGitDiscover *ptr);
+    FfiBuf *ffi_git_discover(const char *path, int32_t *out_status);
 <
-Discovers the repository containing `path`. Status codes and ownership follow
-the rules above.
+Discovers the repository containing `path` and encodes `{ root, git_dir, bare }`.
+Status codes and ownership follow the rules above.
 
 ffi_git_head()				 *better-start-nvim-ffi_git_head()*
 >c
-    typedef struct {
-        uint8_t present;
-        FfiGitStr name;
-        FfiGitStr oid;
-        size_t ahead;
-        size_t behind;
-    } FfiGitRefInfo;
-    typedef struct {
-        FfiGitStr root;
-        FfiGitStr git_dir;
-        uint8_t bare;
-        uint8_t head_kind;
-        FfiGitStr head_name;
-        FfiGitStr head_oid;
-        FfiGitStr head_short_oid;
-        FfiGitStr head_subject;
-        FfiGitRefInfo upstream;
-        FfiGitRefInfo push;
-    } FfiGitHead;
-    FfiGitHead *ffi_git_head(const char *path, int32_t *out_status);
-    void ffi_git_free_head(FfiGitHead *ptr);
+    FfiBuf *ffi_git_head(const char *path, int32_t *out_status);
 <
-Returns HEAD, repository path metadata, upstream, and distinct push target.
-`head_kind` encodes `0` (branch), `1` (detached), or `2` (unborn). Supports
-bare repos, unborn branches, and detached HEAD.
+Encodes `{ root, git_dir, bare, head, [upstream], [push] }`. Supports bare
+repos, unborn branches, and detached HEAD.
 
 ffi_git_changes()		      *better-start-nvim-ffi_git_changes()*
 >c
-    typedef struct {
-        FfiGitStr path;
-        FfiGitStr old_path;
-        uint8_t status;
-        uint8_t binary;
-        uint8_t submodule;
-    } FfiGitFileEntry;
-    typedef struct {
-        const FfiGitFileEntry *untracked;
-        size_t untracked_len;
-        const FfiGitFileEntry *unstaged;
-        size_t unstaged_len;
-        const FfiGitFileEntry *staged;
-        size_t staged_len;
-    } FfiGitChanges;
-    FfiGitChanges *ffi_git_changes(const char *path, int32_t *out_status);
-    void ffi_git_free_changes(FfiGitChanges *ptr);
+    FfiBuf *ffi_git_changes(const char *path, int32_t *out_status);
 <
-Returns categorized `untracked`, `unstaged`, and `staged` file entries.
-`status` encodes `0` (modified), `1` (new), `2` (deleted), `3` (renamed),
-`4` (copied), `5` (typechange), or `6` (conflict). Bare repositories return
-empty slices.
+Encodes `{ untracked, unstaged, staged }` arrays of file entry maps
+(`{ path, [old_path], status, binary, submodule }`). Bare repositories return
+empty arrays.
 
 ffi_git_stashes()		      *better-start-nvim-ffi_git_stashes()*
 >c
-    typedef struct {
-        size_t index;
-        FfiGitStr oid;
-        FfiGitStr short_oid;
-        FfiGitStr message;
-    } FfiGitStashEntry;
-    typedef struct {
-        const FfiGitStashEntry *entries;
-        size_t len;
-    } FfiGitStashes;
-    FfiGitStashes *ffi_git_stashes(const char *path, int32_t *out_status);
-    void ffi_git_free_stashes(FfiGitStashes *ptr);
+    FfiBuf *ffi_git_stashes(const char *path, int32_t *out_status);
 <
-Returns stash entries.
+Encodes an array of `{ index, oid, short_oid, message }` stash maps.
 
 ffi_git_revwalk()		      *better-start-nvim-ffi_git_revwalk()*
 >c
-    typedef struct {
-        FfiGitStr oid;
-        FfiGitStr short_oid;
-        FfiGitStr subject;
-    } FfiGitCommitEntry;
-    typedef struct {
-        const FfiGitCommitEntry *entries;
-        size_t len;
-    } FfiGitRevwalk;
-    FfiGitRevwalk *ffi_git_revwalk(const char *path, const char *include_ref,
-                                   const char *exclude_ref, size_t limit,
-                                   int32_t *out_status);
-    void ffi_git_free_revwalk(FfiGitRevwalk *ptr);
+    FfiBuf *ffi_git_revwalk(const char *path, const char *include_ref,
+                            const char *exclude_ref, size_t limit,
+                            int32_t *out_status);
 <
 Walks commits reachable from `include_ref` (defaults to `"HEAD"` when NULL or
 empty), optionally excluding `exclude_ref`, up to `limit` (default 500 when
-0).
+0), and encodes an array of `{ oid, short_oid, subject }` maps.
 
 ffi_git_diff_file()		    *better-start-nvim-ffi_git_diff_file()*
 >c
-    typedef struct {
-        FfiGitStr content;
-        uint32_t old_lineno;
-        uint32_t new_lineno;
-        uint8_t origin;
-        uint8_t has_old_lineno;
-        uint8_t has_new_lineno;
-    } FfiGitDiffLine;
-    typedef struct {
-        FfiGitStr header;
-        uint32_t old_start;
-        uint32_t old_lines;
-        uint32_t new_start;
-        uint32_t new_lines;
-        size_t lines_offset;
-        size_t lines_len;
-    } FfiGitDiffHunk;
-    typedef struct {
-        FfiGitStr path;
-        FfiGitStr old_path;
-        uint8_t status;
-        uint8_t binary;
-        uint8_t submodule;
-        uint8_t truncated;
-        size_t total_lines;
-        const FfiGitDiffHunk *hunks;
-        size_t hunks_len;
-        const FfiGitDiffLine *lines;
-        size_t lines_len;
-    } FfiGitDiffFile;
-    FfiGitDiffFile *ffi_git_diff_file(const char *path, const char *file_path,
-                                      const char *old_path, int32_t staged,
-                                      size_t max_bytes, int32_t *out_status);
-    void ffi_git_free_diff_file(FfiGitDiffFile *ptr);
+    FfiBuf *ffi_git_diff_file(const char *path, const char *file_path,
+                              const char *old_path, int32_t staged,
+                              size_t max_bytes, int32_t *out_status);
 <
-Returns a structured single-file diff using literal path matching
+Encodes a structured single-file diff map using literal path matching
 (`disable_pathspec_match(true)`). `staged != 0` diffs `HEAD -> index`;
 `staged == 0` diffs `index -> workdir`. `old_path` may be NULL or empty.
-`max_bytes == 0` selects the default 256 KiB bound. Each hunk references a
-slice of the flat `lines` array via `lines_offset` and `lines_len`.
+`max_bytes == 0` selects the default 256 KiB bound.
 
 ==============================================================================
 STATUSLINE INTEGRATION			    *better-start-nvim-ffi-statusline*

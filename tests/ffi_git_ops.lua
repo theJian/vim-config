@@ -180,6 +180,13 @@ local ok, err = xpcall(function()
 	assert(#full_diff.hunks == 1 and #full_diff.hunks[1].lines == 500)
 	assert(full_diff.hunks[1].lines[500].new_lineno == 500)
 
+	-- Long string (> 255 bytes) exercises MessagePack str16 encoding.
+	local long_line = string.rep('z', 300)
+	write_bytes(repo .. '/long-line.txt', long_line .. '\n')
+	git(repo, 'add', 'long-line.txt')
+	local long_diff, long_err = await_call(git_ffi.diff_file, repo, { path = 'long-line.txt', staged = true })
+	assert(not long_err and long_diff.hunks[1].lines[1].content == long_line)
+
 	-- Deleted line has nil new_lineno.
 	local del_diff, del_err = await_call(git_ffi.diff_file, repo, { path = 'delete-me.txt', staged = false })
 	assert(not del_err and del_diff.status == 'deleted' and #del_diff.hunks == 1)
@@ -296,15 +303,10 @@ local ok, err = xpcall(function()
 	assert(not pcall(git_ffi.revwalk, repo, { include = 'a\0b' }, function() end))
 	assert(not pcall(git_ffi.diff_file, repo, { path = 'a\0b' }, function() end))
 
-	-- Destructors safely ignore null pointers.
+	-- Destructor safely ignores null pointers.
 	local ffi = require 'ffi'
 	local lib = ffi.load(require('ffi.loader').path)
-	lib.ffi_git_free_discover(nil)
-	lib.ffi_git_free_head(nil)
-	lib.ffi_git_free_changes(nil)
-	lib.ffi_git_free_stashes(nil)
-	lib.ffi_git_free_revwalk(nil)
-	lib.ffi_git_free_diff_file(nil)
+	lib.ffi_git_free(nil)
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')
