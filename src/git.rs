@@ -1081,12 +1081,6 @@ fn encode_write_err(msg: impl Into<String>) -> Result<Vec<u8>, Error> {
     })
 }
 
-fn decode_paths_mpack(paths_mpack: &[u8]) -> Result<Vec<Vec<u8>>, String> {
-    let raw: Vec<serde_bytes::ByteBuf> =
-        rmp_serde::from_slice(paths_mpack).map_err(|e| format!("invalid path list: {e}"))?;
-    Ok(raw.into_iter().map(|b| b.into_vec()).collect())
-}
-
 fn stage_dir_recursive(
     repo: &Repository,
     index: &mut git2::Index,
@@ -1180,18 +1174,7 @@ fn make_index_entry(path: &[u8], entry: &git2::TreeEntry<'_>) -> git2::IndexEntr
     }
 }
 
-pub(crate) fn stage_paths(directory: &Path, paths_mpack: &[u8]) -> Result<Vec<u8>, Error> {
-    if paths_mpack.is_empty() {
-        return encode(&WriteResult {
-            ok: true,
-            count: 0,
-            error: None,
-        });
-    }
-    let paths = match decode_paths_mpack(paths_mpack) {
-        Ok(p) => p,
-        Err(msg) => return encode_write_err(msg),
-    };
+pub(crate) fn stage_paths(directory: &Path, paths: &[&[u8]]) -> Result<Vec<u8>, Error> {
     if paths.is_empty() {
         return encode(&WriteResult {
             ok: true,
@@ -1212,7 +1195,7 @@ pub(crate) fn stage_paths(directory: &Path, paths_mpack: &[u8]) -> Result<Vec<u8
         Err(err) => return encode_write_err(err.message().to_string()),
     };
     let mut count = 0usize;
-    for raw in &paths {
+    for &raw in paths {
         match stage_single_path(&repo, &mut index, &workdir, &submodules, raw) {
             Ok(n) => count += n,
             Err(err) => return encode_write_err(err.message().to_string()),
@@ -1308,18 +1291,7 @@ pub(crate) fn stage_all(directory: &Path) -> Result<Vec<u8>, Error> {
     })
 }
 
-pub(crate) fn unstage_paths(directory: &Path, paths_mpack: &[u8]) -> Result<Vec<u8>, Error> {
-    if paths_mpack.is_empty() {
-        return encode(&WriteResult {
-            ok: true,
-            count: 0,
-            error: None,
-        });
-    }
-    let paths = match decode_paths_mpack(paths_mpack) {
-        Ok(p) => p,
-        Err(msg) => return encode_write_err(msg),
-    };
+pub(crate) fn unstage_paths(directory: &Path, paths: &[&[u8]]) -> Result<Vec<u8>, Error> {
     if paths.is_empty() {
         return encode(&WriteResult {
             ok: true,
@@ -1343,7 +1315,7 @@ pub(crate) fn unstage_paths(directory: &Path, paths_mpack: &[u8]) -> Result<Vec<
         Err(err) => return encode_write_err(err.message().to_string()),
     };
     let mut count = 0usize;
-    for raw in &paths {
+    for &raw in paths {
         if raw.is_empty() {
             continue;
         }

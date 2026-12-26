@@ -38,15 +38,15 @@ local cdef = [[
 	);
 	int32_t ffi_git_stage_paths(
 		const char *path,
-		const uint8_t *paths_mpack,
-		size_t paths_len,
+		const char *const *paths,
+		size_t count,
 		FfiBuf *out
 	);
 	int32_t ffi_git_stage_all(const char *path, FfiBuf *out);
 	int32_t ffi_git_unstage_paths(
 		const char *path,
-		const uint8_t *paths_mpack,
-		size_t paths_len,
+		const char *const *paths,
+		size_t count,
 		FfiBuf *out
 	);
 	int32_t ffi_git_unstage_all(const char *path, FfiBuf *out);
@@ -116,13 +116,15 @@ local function worker(lib_path, decls, kind, dir, encoded_args)
 		elseif kind == 'revwalk' then
 			rc = lib.ffi_git_revwalk(dir, args.include, args.exclude, args.limit, out)
 		elseif kind == 'stage_paths' then
-			local ptr = args.len > 0 and ffi.cast('const uint8_t *', args.payload) or nil
-			rc = lib.ffi_git_stage_paths(dir, ptr, args.len, out)
+			local n = #args.paths
+			local cpaths = n > 0 and ffi.new('const char *[?]', n, args.paths) or nil
+			rc = lib.ffi_git_stage_paths(dir, cpaths, n, out)
 		elseif kind == 'stage_all' then
 			rc = lib.ffi_git_stage_all(dir, out)
 		elseif kind == 'unstage_paths' then
-			local ptr = args.len > 0 and ffi.cast('const uint8_t *', args.payload) or nil
-			rc = lib.ffi_git_unstage_paths(dir, ptr, args.len, out)
+			local n = #args.paths
+			local cpaths = n > 0 and ffi.new('const char *[?]', n, args.paths) or nil
+			rc = lib.ffi_git_unstage_paths(dir, cpaths, n, out)
 		elseif kind == 'unstage_all' then
 			rc = lib.ffi_git_unstage_all(dir, out)
 		else
@@ -263,24 +265,19 @@ function M.diff_file(dir, req, callback)
 	}, callback)
 end
 
-local function encode_paths(paths)
+local function validate_paths(paths)
 	assert(type(paths) == 'table', 'paths must be a list of strings')
-	if #paths == 0 then
-		return '', 0
-	end
 	local cleaned = {}
 	for i = 1, #paths do
 		local p = paths[i]
 		assert(type(p) == 'string' and not p:find('\0', 1, true), 'path must be a string without NUL bytes')
 		cleaned[i] = p
 	end
-	local payload = vim.mpack.encode(cleaned)
-	return payload, #payload
+	return cleaned
 end
 
 function M.stage_paths(dir, paths, callback)
-	local payload, len = encode_paths(paths)
-	return enqueue('stage_paths', dir, { payload = payload, len = len }, callback)
+	return enqueue('stage_paths', dir, { paths = validate_paths(paths) }, callback)
 end
 
 function M.stage_all(dir, callback)
@@ -288,8 +285,7 @@ function M.stage_all(dir, callback)
 end
 
 function M.unstage_paths(dir, paths, callback)
-	local payload, len = encode_paths(paths)
-	return enqueue('unstage_paths', dir, { payload = payload, len = len }, callback)
+	return enqueue('unstage_paths', dir, { paths = validate_paths(paths) }, callback)
 end
 
 function M.unstage_all(dir, callback)

@@ -324,12 +324,12 @@ the default 256 KiB bound. Includes per-line `eol`, file modes, and
 ffi_git_stage_paths()		      *better-start-nvim-ffi_git_stage_paths()*
 >c
     int32_t ffi_git_stage_paths(const char *path,
-                                const uint8_t *paths_mpack,
-                                size_t paths_len, FfiBuf *out);
+                                const char *const *paths,
+                                size_t count, FfiBuf *out);
 <
-Decodes `paths_mpack` as a MessagePack array of raw byte strings and stages
-them in one index lock and write. Encodes `{ ok, count, [error] }` with
-return code `0` for completed calls (including operational `git2` errors).
+Stages `count` NUL-terminated repository-relative paths in one index lock and
+write (`paths` may be NULL when `count == 0`). Encodes `{ ok, count, [error] }`
+with return code `0` for completed calls (including operational `git2` errors).
 
 ffi_git_stage_all()		        *better-start-nvim-ffi_git_stage_all()*
 >c
@@ -341,11 +341,11 @@ index write. Encodes `{ ok, count, [error] }`.
 ffi_git_unstage_paths()		    *better-start-nvim-ffi_git_unstage_paths()*
 >c
     int32_t ffi_git_unstage_paths(const char *path,
-                                  const uint8_t *paths_mpack,
-                                  size_t paths_len, FfiBuf *out);
+                                  const char *const *paths,
+                                  size_t count, FfiBuf *out);
 <
-Decodes `paths_mpack` and unstages each path in one index write (removing
-from the index on unborn HEAD). Encodes `{ ok, count, [error] }`.
+Unstages `count` NUL-terminated repository-relative paths in one index write
+(removing from the index on unborn HEAD). Encodes `{ ok, count, [error] }`.
 
 ffi_git_unstage_all()		      *better-start-nvim-ffi_git_unstage_all()*
 >c

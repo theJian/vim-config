@@ -390,38 +390,51 @@ pub unsafe extern "C" fn ffi_git_diff_file(
     unsafe { finish_buf(result, out) }
 }
 
-/// Stages a batch of raw repository-relative paths (encoded as a MessagePack
-/// array of byte strings) in one index lock and write. Encodes
-/// `{ ok, count, [error] }` into `out`. Return codes and ownership follow
-/// `ffi_git_discover`.
+unsafe fn collect_c_paths<'a>(paths: *const *const c_char, count: usize) -> Option<Vec<&'a [u8]>> {
+    if count == 0 {
+        return Some(Vec::new());
+    }
+    if paths.is_null() {
+        return None;
+    }
+    let ptrs = unsafe { std::slice::from_raw_parts(paths, count) };
+    let mut out = Vec::with_capacity(count);
+    for &p in ptrs {
+        if p.is_null() {
+            return None;
+        }
+        out.push(unsafe { CStr::from_ptr(p) }.to_bytes());
+    }
+    Some(out)
+}
+
+/// Stages a batch of NUL-terminated repository-relative paths in one index lock
+/// and write. Encodes `{ ok, count, [error] }` into `out`. Return codes and
+/// ownership follow `ffi_git_discover`.
 ///
 /// # Safety
-/// `path` must be a valid NUL-terminated path. `paths_mpack` must point to
-/// `paths_len` readable bytes (may be null only when `paths_len == 0`).
-/// `out` and ownership follow `ffi_git_discover`.
+/// `path` must be a valid NUL-terminated path. `paths` must point to `count`
+/// readable NUL-terminated byte-string pointers (may be null only when
+/// `count == 0`). `out` and ownership follow `ffi_git_discover`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ffi_git_stage_paths(
     path: *const c_char,
-    paths_mpack: *const u8,
-    paths_len: usize,
+    paths: *const *const c_char,
+    count: usize,
     out: *mut FfiBuf,
 ) -> i32 {
     if out.is_null() {
         return LOOKUP_FAILED;
     }
-    if path.is_null() || (paths_mpack.is_null() && paths_len > 0) {
+    if path.is_null() || (paths.is_null() && count > 0) {
         unsafe { out.write(FfiBuf::EMPTY) };
         return LOOKUP_FAILED;
     }
     let result = catch_unwind(|| {
         let path = unsafe { CStr::from_ptr(path) };
         let path = filesystem_path(path).ok()?;
-        let slice = if paths_len == 0 {
-            &[]
-        } else {
-            unsafe { std::slice::from_raw_parts(paths_mpack, paths_len) }
-        };
-        git::stage_paths(path, slice).ok()
+        let list = unsafe { collect_c_paths(paths, count) }?;
+        git::stage_paths(path, &list).ok()
     });
     unsafe { finish_buf(result, out) }
 }
@@ -449,36 +462,31 @@ pub unsafe extern "C" fn ffi_git_stage_all(path: *const c_char, out: *mut FfiBuf
     unsafe { finish_buf(result, out) }
 }
 
-/// Unstages a batch of raw repository-relative paths (encoded as a MessagePack
-/// array of byte strings) in one index lock and write. Handles unborn HEAD by
-/// removing paths from the index. Encodes `{ ok, count, [error] }` into `out`.
+/// Unstages a batch of NUL-terminated repository-relative paths in one index
+/// lock and write. Handles unborn HEAD by removing paths from the index.
+/// Encodes `{ ok, count, [error] }` into `out`.
 ///
 /// # Safety
-/// `path`, `paths_mpack`, `paths_len`, `out`, and ownership follow
-/// `ffi_git_stage_paths`.
+/// `path`, `paths`, `count`, `out`, and ownership follow `ffi_git_stage_paths`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ffi_git_unstage_paths(
     path: *const c_char,
-    paths_mpack: *const u8,
-    paths_len: usize,
+    paths: *const *const c_char,
+    count: usize,
     out: *mut FfiBuf,
 ) -> i32 {
     if out.is_null() {
         return LOOKUP_FAILED;
     }
-    if path.is_null() || (paths_mpack.is_null() && paths_len > 0) {
+    if path.is_null() || (paths.is_null() && count > 0) {
         unsafe { out.write(FfiBuf::EMPTY) };
         return LOOKUP_FAILED;
     }
     let result = catch_unwind(|| {
         let path = unsafe { CStr::from_ptr(path) };
         let path = filesystem_path(path).ok()?;
-        let slice = if paths_len == 0 {
-            &[]
-        } else {
-            unsafe { std::slice::from_raw_parts(paths_mpack, paths_len) }
-        };
-        git::unstage_paths(path, slice).ok()
+        let list = unsafe { collect_c_paths(paths, count) }?;
+        git::unstage_paths(path, &list).ok()
     });
     unsafe { finish_buf(result, out) }
 }
