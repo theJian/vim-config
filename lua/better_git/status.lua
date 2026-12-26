@@ -10,6 +10,7 @@ local keymaps = require 'better_git.keymaps'
 local panel = require 'lib.panel'
 local path_lib = require 'lib.path'
 local process = require 'better_git.process'
+local stage = require 'better_git.stage'
 local win_lib = require 'lib.win'
 
 ---@type table<string, table>
@@ -20,6 +21,7 @@ local auto_fold_threshold = 10
 local max_diff_bytes = 256 * 1024
 local max_batch_diffs = 20
 local write_debounce_ms = 150
+local max_watched_dirs = 32
 
 local refresh_initialized = false
 ---@type table<string, uv.uv_timer_t>
@@ -166,6 +168,201 @@ local function diff_key_for(sec_id, path)
 	return sec_id .. ':' .. path
 end
 
+local function cancel_refresh_timer(root)
+	local timer = write_timers[root]
+	if not timer then
+		return
+	end
+	write_timers[root] = nil
+	pcall(function()
+		timer:stop()
+	end)
+	pcall(function()
+		if not timer:is_closing() then
+			timer:close()
+		end
+	end)
+end
+
+local function schedule_refresh(root)
+	cancel_refresh_timer(root)
+	local timer = assert(vim.uv.new_timer())
+	write_timers[root] = timer
+	timer:start(
+		write_debounce_ms,
+		0,
+		vim.schedule_wrap(function()
+			local active = write_timers[root] == timer
+			if active then
+				write_timers[root] = nil
+			end
+			pcall(function()
+				timer:stop()
+			end)
+			pcall(function()
+				if not timer:is_closing() then
+					timer:close()
+				end
+			end)
+			if active and repos[root] and api.nvim_buf_is_valid(repos[root].buf) then
+				M.refresh(root)
+			end
+		end)
+	)
+end
+
+local function close_watcher(entry)
+	if not entry or not entry.handle then
+		return
+	end
+	pcall(function()
+		entry.handle:stop()
+	end)
+	pcall(function()
+		if not entry.handle:is_closing() then
+			entry.handle:close()
+		end
+	end)
+	entry.handle = nil
+end
+
+local function stop_watchers(st)
+	if st.watchers then
+		for dir, entry in pairs(st.watchers) do
+			close_watcher(entry)
+			st.watchers[dir] = nil
+		end
+	end
+	cancel_refresh_timer(st.root)
+end
+
+local function stat_sig(full_path)
+	local st = vim.uv.fs_lstat(full_path)
+	if not st then
+		return 'missing'
+	end
+	local mtime = st.mtime or {}
+	return ('%d:%d:%d:%d'):format(mtime.sec or 0, mtime.nsec or 0, st.size or 0, st.ino or 0)
+end
+
+local function sync_watchers(st)
+	local watchers = st.watchers
+	if not watchers then
+		watchers = {}
+		st.watchers = watchers
+	end
+	local desired = {}
+	local dir_count = 0
+
+	local function add_watch(dir, base)
+		if not dir or dir == '' or not base or base == '' then
+			return
+		end
+		local norm = normalize_dir(dir)
+		if not desired[norm] then
+			if dir_count >= max_watched_dirs then
+				return
+			end
+			desired[norm] = {}
+			dir_count = dir_count + 1
+		end
+		desired[norm][base] = true
+	end
+
+	-- Watch git metadata for atomic index.lock -> index renames and HEAD moves.
+	if st.data and st.data.git_dir and st.data.git_dir ~= '' then
+		add_watch(st.data.git_dir, 'index')
+		add_watch(st.data.git_dir, 'HEAD')
+	end
+
+	-- Watch parent directories of currently expanded files for external edits.
+	if st.data and not st.data.bare then
+		for dkey in pairs(st.expanded_diffs or {}) do
+			local sep = dkey:find(':', 1, true)
+			if sep then
+				local rel = dkey:sub(sep + 1)
+				if rel ~= '' then
+					local full = st.root .. '/' .. rel
+					add_watch(vim.fs.dirname(full), vim.fs.basename(full))
+				end
+			end
+		end
+	end
+
+	for dir, entry in pairs(watchers) do
+		if not desired[dir] then
+			close_watcher(entry)
+			watchers[dir] = nil
+		else
+			local next_names = desired[dir]
+			entry.names = next_names
+			entry.sigs = entry.sigs or {}
+			for name in pairs(next_names) do
+				if entry.sigs[name] == nil then
+					entry.sigs[name] = stat_sig(dir .. '/' .. name)
+				end
+			end
+			for name in pairs(entry.sigs) do
+				if not next_names[name] then
+					entry.sigs[name] = nil
+				end
+			end
+		end
+	end
+
+	for dir, names in pairs(desired) do
+		if not watchers[dir] then
+			local handle = vim.uv.new_fs_event()
+			if handle then
+				local sigs = {}
+				for name in pairs(names) do
+					sigs[name] = stat_sig(dir .. '/' .. name)
+				end
+				local entry = { handle = handle, names = names, sigs = sigs }
+				watchers[dir] = entry
+				local started = pcall(handle.start, handle, dir, {}, function(err, filename)
+					if err or not watchers[dir] then
+						return
+					end
+					local base = filename and vim.fs.basename(filename) or nil
+					vim.schedule(function()
+						if repos[st.root] ~= st or not api.nvim_buf_is_valid(st.buf) or watchers[dir] ~= entry then
+							return
+						end
+						-- Ignore replayed macOS FSEvents notifications when no watched
+						-- file's stat actually changed since the last observed snapshot.
+						local changed = false
+						if base then
+							if entry.names[base] then
+								local sig = stat_sig(dir .. '/' .. base)
+								if sig ~= entry.sigs[base] then
+									entry.sigs[base] = sig
+									changed = true
+								end
+							end
+						else
+							for name in pairs(entry.names) do
+								local sig = stat_sig(dir .. '/' .. name)
+								if sig ~= entry.sigs[name] then
+									entry.sigs[name] = sig
+									changed = true
+								end
+							end
+						end
+						if changed then
+							schedule_refresh(st.root)
+						end
+					end)
+				end)
+				if not started then
+					close_watcher(entry)
+					watchers[dir] = nil
+				end
+			end
+		end
+	end
+end
+
 local function ensure_refresh_autocmds()
 	if refresh_initialized then
 		return
@@ -190,27 +387,7 @@ local function ensure_refresh_autocmds()
 			end
 			for root, st in pairs(repos) do
 				if api.nvim_buf_is_valid(st.buf) and is_inside_repo(root, ev.file) then
-					local timer = write_timers[root]
-					if timer then
-						timer:stop()
-						timer:close()
-					end
-					timer = assert(vim.uv.new_timer())
-					write_timers[root] = timer
-					timer:start(
-						write_debounce_ms,
-						0,
-						vim.schedule_wrap(function()
-							if write_timers[root] == timer then
-								write_timers[root] = nil
-							end
-							timer:stop()
-							timer:close()
-							if repos[root] and api.nvim_buf_is_valid(repos[root].buf) then
-								M.refresh(root)
-							end
-						end)
-					)
+					schedule_refresh(root)
 				end
 			end
 		end,
@@ -231,27 +408,76 @@ local function ensure_refresh_autocmds()
 	})
 end
 
-local function render_inline_diff(lines, hls, nodes, diff, dkey, item, sec_id, is_staged)
-	if diff.submodule then
+local function render_inline_diff(lines, hls, nodes, diff, dkey, item, sec_id, is_staged, is_untracked)
+	local function add_meta(text, hl, reason)
 		local lno = #lines + 1
-		local text = '    (submodule)'
 		lines[lno] = text
-		hls[#hls + 1] = { lno - 1, 0, #text, 'BetterGitMuted' }
+		hls[#hls + 1] = { lno - 1, 0, #text, hl }
+		nodes[#nodes + 1] = {
+			id = 'meta:' .. dkey,
+			kind = 'diff_meta',
+			level = 3,
+			start_line = lno,
+			end_line = lno,
+			foldable = false,
+			section_id = sec_id,
+			staged = is_staged,
+			untracked = is_untracked,
+			path = item.path,
+			old_path = item.old_path,
+			status = item.status,
+			diff_key = dkey,
+			whole_file_only = true,
+			whole_file_reason = reason,
+			yank = item.path,
+		}
+	end
+
+	if diff.submodule then
+		add_meta('    (submodule)', 'BetterGitMuted', 'Submodule changes can only be acted on as a whole')
+		return
+	end
+	if diff.is_dir then
+		add_meta('    (directory)', 'BetterGitMuted', 'Untracked directories can only be acted on as a whole')
+		return
+	end
+	if diff.is_symlink then
+		add_meta('    (symlink)', 'BetterGitMuted', 'Symlink changes can only be acted on as a whole')
 		return
 	end
 	if diff.binary then
-		local lno = #lines + 1
-		local text = '    (binary file changed)'
-		lines[lno] = text
-		hls[#hls + 1] = { lno - 1, 0, #text, 'BetterGitFileBinary' }
+		add_meta(
+			is_untracked and '    (binary file)' or '    (binary file changed)',
+			'BetterGitFileBinary',
+			'Binary files can only be acted on as a whole'
+		)
+		return
+	end
+	if diff.mode_only then
+		add_meta(
+			('    (mode changed %06o -> %06o)'):format(diff.old_mode or 0, diff.new_mode or 0),
+			'BetterGitMuted',
+			'Mode-only changes can only be acted on as a whole'
+		)
 		return
 	end
 	local hunks = diff.hunks or {}
 	if #hunks == 0 then
-		local lno = #lines + 1
-		local text = item.status == 'conflict' and '    (conflicted file; resolve in worktree)' or '    (no textual diff)'
-		lines[lno] = text
-		hls[#hls + 1] = { lno - 1, 0, #text, 'BetterGitMuted' }
+		local text, reason
+		if item.status == 'conflict' then
+			text = '    (conflicted file; resolve in worktree)'
+			reason = 'Conflicted files can only be acted on as a whole'
+		elseif is_untracked then
+			text = '    (empty file)'
+			reason = 'Empty files can only be acted on as a whole'
+		elseif item.status == 'renamed' then
+			text = '    (renamed without textual changes)'
+			reason = 'Pure renames can only be acted on as a whole'
+		else
+			text = '    (no textual diff)'
+			reason = 'This item can only be acted on as a whole'
+		end
+		add_meta(text, 'BetterGitMuted', reason)
 		return
 	end
 
@@ -289,6 +515,11 @@ local function render_inline_diff(lines, hls, nodes, diff, dkey, item, sec_id, i
 				foldable = false,
 				section_id = sec_id,
 				staged = is_staged,
+				untracked = is_untracked,
+				diff_key = dkey,
+				hunk_index = h_idx,
+				line_index = l_idx,
+				origin = origin,
 				path = item.path,
 				old_path = item.old_path,
 				status = item.status,
@@ -307,6 +538,9 @@ local function render_inline_diff(lines, hls, nodes, diff, dkey, item, sec_id, i
 			foldable = hend > hline,
 			section_id = sec_id,
 			staged = is_staged,
+			untracked = is_untracked,
+			diff_key = dkey,
+			hunk_index = h_idx,
 			path = item.path,
 			old_path = item.old_path,
 			status = item.status,
@@ -331,8 +565,8 @@ local function render_file(st, lines, hls, nodes, sec_id, is_staged, is_untracke
 		hls[#hls + 1] = { line_no - 1, 2, 2 + #badge, badge_hl }
 		hls[#hls + 1] = { line_no - 1, path_col, #text, 'BetterGitFilePath' }
 		local dkey = diff_key_for(sec_id, item.path)
-		if not is_untracked and not item.submodule and st.expanded_diffs[dkey] and st.diff_cache[dkey] then
-			render_inline_diff(lines, hls, nodes, st.diff_cache[dkey], dkey, item, sec_id, is_staged)
+		if not item.submodule and st.expanded_diffs[dkey] and st.diff_cache[dkey] then
+			render_inline_diff(lines, hls, nodes, st.diff_cache[dkey], dkey, item, sec_id, is_staged, is_untracked)
 		end
 		local end_line = #lines
 		nodes[#nodes + 1] = {
@@ -590,6 +824,8 @@ local function fetch_diff(st, sec_id, item, cb)
 		path = item.path,
 		old_path = item.old_path,
 		staged = sec_id == 'staged',
+		untracked = sec_id == 'untracked',
+		context_lines = 3,
 		max_bytes = max_diff_bytes,
 	}
 	git_ffi.diff_file(st.root, req, function(diff, err)
@@ -628,7 +864,7 @@ local function toggle_tab(st)
 		end
 		return
 	end
-	if node.kind == 'file' and not node.untracked and not node.submodule then
+	if node.kind == 'file' and not node.submodule then
 		local dkey = diff_key_for(node.section_id, node.path)
 		if st.expanded_diffs[dkey] and st.diff_cache[dkey] then
 			if vim.fn.foldclosed(node.start_line) == node.start_line then
@@ -636,11 +872,13 @@ local function toggle_tab(st)
 			else
 				-- Remove inline diff lines while retaining diff_cache for instant re-expand.
 				st.expanded_diffs[dkey] = nil
+				sync_watchers(st)
 				rerender(st, false)
 			end
 			return
 		end
 		st.expanded_diffs[dkey] = true
+		sync_watchers(st)
 		if st.diff_cache[dkey] then
 			rerender(st, false)
 			return
@@ -667,6 +905,7 @@ local function apply_visibility(st, level)
 	end
 	if level == 2 then
 		st.expanded_diffs = {}
+		sync_watchers(st)
 	end
 	local snap = panel.snapshot_state(buf)
 	local doc = build_doc(st)
@@ -896,6 +1135,7 @@ function M.refresh(root, opts)
 	if not st or not api.nvim_buf_is_valid(st.buf) then
 		return
 	end
+	cancel_refresh_timer(key)
 	st.generation = (st.generation or 0) + 1
 	local gen = st.generation
 	local snap = panel.snapshot_state(st.buf)
@@ -926,7 +1166,11 @@ function M.refresh(root, opts)
 		local new_expanded = {}
 		local new_cache = {}
 		if not status_data.bare then
-			for _, spec in ipairs { { 'unstaged', status_data.unstaged or {} }, { 'staged', status_data.staged or {} } } do
+			for _, spec in ipairs {
+				{ 'untracked', status_data.untracked or {} },
+				{ 'unstaged', status_data.unstaged or {} },
+				{ 'staged', status_data.staged or {} },
+			} do
 				local sec_id, list = spec[1], spec[2]
 				for _, item in ipairs(list) do
 					local dkey = diff_key_for(sec_id, item.path)
@@ -945,12 +1189,18 @@ function M.refresh(root, opts)
 			if repos[key] ~= st or st.generation ~= gen or not api.nvim_buf_is_valid(st.buf) then
 				return
 			end
+			local render_snap = not first_render and snap or nil
+			if render_snap and st.pending_cursor_fallback then
+				render_snap.cursor_fallback_ids = st.pending_cursor_fallback
+				st.pending_cursor_fallback = nil
+			end
 			local doc, defaults = build_doc(st)
 			panel.render(st.buf, doc, {
-				snap = not first_render and snap or nil,
+				snap = render_snap,
 				default_folded = defaults,
 				apply_defaults = first_render,
 			})
+			sync_watchers(st)
 			if opts.on_done then
 				opts.on_done(true, nil)
 			end
@@ -1056,6 +1306,49 @@ local function install_keymaps(st)
 			group = 'Actions',
 		},
 		{
+			lhs = 's',
+			mode = { 'n', 'x' },
+			rhs = function()
+				stage.stage(st)
+			end,
+			desc = 'Stage',
+			group = 'Actions',
+		},
+		{
+			lhs = 'u',
+			mode = { 'n', 'x' },
+			rhs = function()
+				stage.unstage(st)
+			end,
+			desc = 'Unstage',
+			group = 'Actions',
+		},
+		{
+			lhs = 'x',
+			mode = { 'n', 'x' },
+			rhs = function()
+				stage.discard(st)
+			end,
+			desc = 'Discard',
+			group = 'Actions',
+		},
+		{
+			lhs = 'S',
+			rhs = function()
+				stage.stage_all(st)
+			end,
+			desc = 'Stage all',
+			group = 'Actions',
+		},
+		{
+			lhs = 'U',
+			rhs = function()
+				stage.unstage_all(st)
+			end,
+			desc = 'Unstage all',
+			group = 'Actions',
+		},
+		{
 			lhs = 'gr',
 			rhs = function()
 				M.refresh(st.root)
@@ -1119,13 +1412,19 @@ local function open_for_root(root, opts)
 			expanded_diffs = {},
 			diff_cache = {},
 			vis_level = 2,
+			pending_cursor_fallback = nil,
+			watchers = {},
 		}
+		st.set_cursor_fallback = function(ids)
+			st.pending_cursor_fallback = ids
+		end
 		repos[root] = st
 		install_keymaps(st)
 		api.nvim_create_autocmd('BufWipeout', {
 			buffer = buf,
 			once = true,
 			callback = function()
+				stop_watchers(st)
 				if repos[root] == st then
 					repos[root] = nil
 				end

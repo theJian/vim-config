@@ -85,7 +85,7 @@ Common keys in every Better Git buffer ~
 Native keys deliberately re-purposed ~
 
 Safe because Better Git buffers are read-only:
-`$ ? o O q`
+`$ ? o O q s u S U x`
 
 No other native key may be re-purposed without updating this contract.
 
@@ -154,15 +154,62 @@ rows. Paths containing spaces, Unicode, or newlines are escaped for
 single-line display while preserving exact raw paths in node metadata for
 visiting, yanking, and native diff lookup.
 
-Press `<Tab>` on a tracked file to lazily load and expand its structured diff
-inline with foldable hunk headers. Binary files show a summary line; very large
-diffs are bounded at 256 KiB in Rust and marked truncated.
+Press `<Tab>` on any file row (tracked or untracked, excluding submodules) to
+lazily load and expand its structured diff inline with foldable hunk headers.
+Untracked text files expand as a synthetic `+` hunk so individual lines can be
+staged; binary files, symlinks, directories, and mode-only changes show a
+summary line and act as a whole. Very large diffs are bounded at 256 KiB in
+Rust and marked truncated.
+
+Staging, unstaging, and discarding ~
+
+- `s`		Stage (Normal and Visual): file, section heading, hunk, or
+		selected changed lines (including lines of an expanded
+		untracked text file). Visual selections spanning multiple
+		file rows in `Untracked files` and/or `Unstaged changes` stage
+		in one batched `git add` call.
+- `u`		Unstage (Normal and Visual): same granularities in `Staged
+		changes`. On an unborn repository (no commits yet), removes
+		paths from the index without error.
+- `S`		Stage all unstaged tracked changes, conflicts, and untracked
+		files (no confirmation unless conflict markers remain).
+- `U`		Unstage all staged changes (no confirmation; clears the index
+		on an unborn repository).
+- `x`		Discard (Normal and Visual): always confirms via a single-line
+		`vim.ui.select` prompt with `Cancel` first naming the lost
+		path, file count, or changed-line count. In `Untracked files`
+		deletes files/directories; in `Unstaged changes` reverts
+		worktree changes (`git checkout --` / `git checkout -m --` or
+		`git apply --reverse`); in `Staged changes` removes changes
+		from both index and worktree (preserving non-overlapping
+		unstaged edits via `git apply --reverse --cached` and
+		`--reverse`).
+
+Safety rules:
+- Visual-mode actions exit visual mode automatically.
+- Incompatible visual mixes (e.g. `Staged changes` with `Unstaged changes` or
+  `Untracked files`) are refused with a short message.
+- Hunk and line actions run `git apply` directly on the rendered patch. If
+  `git apply` fails (including failed `--check` pre-checks on staged
+  discards), Better Git shows a concise error (full output in `$`) and
+  automatically refreshes Status so you see the live diff and can retry.
+- Modified Neovim buffers matching target paths prompt with `Cancel` and
+  `Save and continue` before mutating.
+- Conflicted files without markers (`<<<<<<<`, `=======`, `>>>>>>>`) resolve
+  immediately on `s`; remaining markers trigger a confirmation prompt.
+- After discarding, affected loaded buffers reload via `checktime`.
+- After an action removes an item, the cursor moves to the next surviving item
+  in that section (or the section's first surviving item if the acted-on item
+  was last).
 
 Status refreshes on `gr`, after mutating Better Git operations
 (`User BetterGitChanged`), on `FocusGained`, and on debounced `BufWritePost`
-(150 ms) for files inside the repository. Writes outside the repository are
-ignored. Cursor position (same section, file, hunk, or diff line, or nearest
-neighbour) and fold states survive refreshes.
+(150 ms) for files inside the repository. While open, Status also watches
+currently expanded files and repository metadata (`index`, `HEAD`) via
+`uv.fs_event` (debounced at 150 ms) so external edits refresh automatically
+without waiting for `FocusGained`. Writes outside the repository are ignored.
+Cursor position (same section, file, hunk, or diff line, or nearest neighbour)
+and fold states survive refreshes.
 
 ==============================================================================
 PROCESS LOG			       *better-start-nvim-better-git-process*
@@ -171,7 +218,7 @@ Buffer name: `bettergit://<repo>/Process`, filetype `bettergitprocess`.
 
 Press `$` in any Better Git buffer to open the per-repository Process log.
 Every mutating operation Better Git runs (both async `git` CLI argv commands
-and native `git2` writes) is listed newest-first with status/exit code,
+and local filesystem actions) is listed newest-first with status/exit code,
 duration, and foldable output. Succeeded entries start folded; failed entries
 start expanded.
 
@@ -193,6 +240,8 @@ Run from the repository root after `cargo build --release`:
     nvim --headless -u NONE -i NONE -l tests/ffi_git_ops.lua
     nvim --headless -u NONE -i NONE -l tests/better_git_core.lua
     nvim --headless -u NONE -i NONE -l tests/better_git_process.lua
+    nvim --headless -u NONE -i NONE -l tests/better_git_patch.lua
+    nvim --headless -u NONE -i NONE -l tests/better_git_staging.lua
     nvim --headless -u NONE -i NONE -l tests/better_git.lua
     nvim --headless -u NONE -i NONE -l tests/better_statusline.lua
     nvim --headless -u NONE -i NONE -c 'helptags doc' -c 'qa'
