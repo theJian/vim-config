@@ -21,6 +21,7 @@ local auto_fold_threshold = 10
 local max_diff_bytes = 256 * 1024
 local max_batch_diffs = 20
 local write_debounce_ms = 150
+local max_watched_dirs = 32
 
 local refresh_initialized = false
 ---@type table<string, uv.uv_timer_t>
@@ -167,6 +168,148 @@ local function diff_key_for(sec_id, path)
 	return sec_id .. ':' .. path
 end
 
+local function schedule_refresh(root)
+	local timer = write_timers[root]
+	if timer then
+		timer:stop()
+		timer:close()
+	end
+	timer = assert(vim.uv.new_timer())
+	write_timers[root] = timer
+	timer:start(
+		write_debounce_ms,
+		0,
+		vim.schedule_wrap(function()
+			if write_timers[root] == timer then
+				write_timers[root] = nil
+			end
+			timer:stop()
+			timer:close()
+			if repos[root] and api.nvim_buf_is_valid(repos[root].buf) then
+				M.refresh(root)
+			end
+		end)
+	)
+end
+
+local function close_watcher(entry)
+	if not entry or not entry.handle then
+		return
+	end
+	pcall(function()
+		entry.handle:stop()
+	end)
+	pcall(function()
+		if not entry.handle:is_closing() then
+			entry.handle:close()
+		end
+	end)
+	entry.handle = nil
+end
+
+local function stop_watchers(st)
+	if st.watchers then
+		for dir, entry in pairs(st.watchers) do
+			close_watcher(entry)
+			st.watchers[dir] = nil
+		end
+	end
+	local timer = write_timers[st.root]
+	if timer then
+		write_timers[st.root] = nil
+		pcall(function()
+			timer:stop()
+		end)
+		pcall(function()
+			if not timer:is_closing() then
+				timer:close()
+			end
+		end)
+	end
+end
+
+local function sync_watchers(st)
+	local watchers = st.watchers
+	if not watchers then
+		watchers = {}
+		st.watchers = watchers
+	end
+	local desired = {}
+	local dir_count = 0
+
+	local function add_watch(dir, base)
+		if not dir or dir == '' or not base or base == '' then
+			return
+		end
+		local norm = normalize_dir(dir)
+		if not desired[norm] then
+			if dir_count >= max_watched_dirs then
+				return
+			end
+			desired[norm] = {}
+			dir_count = dir_count + 1
+		end
+		desired[norm][base] = true
+	end
+
+	-- Watch git metadata for atomic index.lock -> index renames and HEAD moves.
+	if st.data and st.data.git_dir and st.data.git_dir ~= '' then
+		add_watch(st.data.git_dir, 'index')
+		add_watch(st.data.git_dir, 'HEAD')
+	end
+
+	-- Watch parent directories of currently expanded files for external edits.
+	if st.data and not st.data.bare then
+		for dkey in pairs(st.expanded_diffs or {}) do
+			local sep = dkey:find(':', 1, true)
+			if sep then
+				local rel = dkey:sub(sep + 1)
+				if rel ~= '' then
+					local full = st.root .. '/' .. rel
+					add_watch(vim.fs.dirname(full), vim.fs.basename(full))
+				end
+			end
+		end
+	end
+
+	for dir, entry in pairs(watchers) do
+		if not desired[dir] then
+			close_watcher(entry)
+			watchers[dir] = nil
+		else
+			entry.names = desired[dir]
+		end
+	end
+
+	for dir, names in pairs(desired) do
+		if not watchers[dir] then
+			local handle = vim.uv.new_fs_event()
+			if handle then
+				local entry = { handle = handle, names = names }
+				watchers[dir] = entry
+				local started = pcall(handle.start, handle, dir, {}, function(err, filename)
+					if err or not watchers[dir] then
+						return
+					end
+					local base = filename and vim.fs.basename(filename) or nil
+					local cur = watchers[dir]
+					if not base or (cur and cur.names[base]) then
+						vim.schedule(function()
+							if repos[st.root] == st and api.nvim_buf_is_valid(st.buf) then
+								schedule_refresh(st.root)
+							end
+						end)
+					end
+				end)
+				if not started then
+					close_watcher(entry)
+					watchers[dir] = nil
+				end
+			end
+		end
+	end
+end
+
 local function ensure_refresh_autocmds()
 	if refresh_initialized then
 		return
@@ -191,27 +334,7 @@ local function ensure_refresh_autocmds()
 			end
 			for root, st in pairs(repos) do
 				if api.nvim_buf_is_valid(st.buf) and is_inside_repo(root, ev.file) then
-					local timer = write_timers[root]
-					if timer then
-						timer:stop()
-						timer:close()
-					end
-					timer = assert(vim.uv.new_timer())
-					write_timers[root] = timer
-					timer:start(
-						write_debounce_ms,
-						0,
-						vim.schedule_wrap(function()
-							if write_timers[root] == timer then
-								write_timers[root] = nil
-							end
-							timer:stop()
-							timer:close()
-							if repos[root] and api.nvim_buf_is_valid(repos[root].buf) then
-								M.refresh(root)
-							end
-						end)
-					)
+					schedule_refresh(root)
 				end
 			end
 		end,
@@ -696,11 +819,13 @@ local function toggle_tab(st)
 			else
 				-- Remove inline diff lines while retaining diff_cache for instant re-expand.
 				st.expanded_diffs[dkey] = nil
+				sync_watchers(st)
 				rerender(st, false)
 			end
 			return
 		end
 		st.expanded_diffs[dkey] = true
+		sync_watchers(st)
 		if st.diff_cache[dkey] then
 			rerender(st, false)
 			return
@@ -727,6 +852,7 @@ local function apply_visibility(st, level)
 	end
 	if level == 2 then
 		st.expanded_diffs = {}
+		sync_watchers(st)
 	end
 	local snap = panel.snapshot_state(buf)
 	local doc = build_doc(st)
@@ -1020,6 +1146,7 @@ function M.refresh(root, opts)
 				default_folded = defaults,
 				apply_defaults = first_render,
 			})
+			sync_watchers(st)
 			if opts.on_done then
 				opts.on_done(true, nil)
 			end
@@ -1232,6 +1359,7 @@ local function open_for_root(root, opts)
 			diff_cache = {},
 			vis_level = 2,
 			pending_cursor_fallback = nil,
+			watchers = {},
 		}
 		st.set_cursor_fallback = function(ids)
 			st.pending_cursor_fallback = ids
@@ -1242,6 +1370,7 @@ local function open_for_root(root, opts)
 			buffer = buf,
 			once = true,
 			callback = function()
+				stop_watchers(st)
 				if repos[root] == st then
 					repos[root] = nil
 				end

@@ -690,6 +690,46 @@ local ok, err = xpcall(function()
 	wait_until('discard reloaded buffer', function()
 		return api.nvim_buf_get_lines(file_buf, 1, 2, false)[1] == 'line 2'
 	end)
+
+	-- 9. Live fs_event watching refreshes expanded files and .git/index externally.
+	local watch_repo = temp .. '/watch'
+	vim.fn.mkdir(watch_repo, 'p')
+	git(watch_repo, 'init', '-b', 'main')
+	write_bytes(watch_repo .. '/w.txt', 'w1\nw2\nw3\n')
+	git(watch_repo, 'add', 'w.txt')
+	git(watch_repo, 'commit', '-m', 'watch base')
+	write_bytes(watch_repo .. '/w.txt', 'w1\nw2 FIRST\nw3\n')
+
+	local wbuf, wst = open_status(watch_repo)
+	expand_file(wbuf, wst, 'unstaged', 'w.txt')
+
+	-- External write without FocusGained/BufWritePost refreshes diff automatically.
+	write_bytes(watch_repo .. '/w.txt', 'w1\nw2 LIVE_REFRESH\nw3\n')
+	wait_until('external edit auto-refreshed', function()
+		local text = table.concat(api.nvim_buf_get_lines(wbuf, 0, -1, false), '\n')
+		return text:find('+w2 LIVE_REFRESH', 1, true) ~= nil
+	end)
+
+	-- Immediate partial stage right after external write still triggers stale-diff refusal.
+	write_bytes(watch_repo .. '/w.txt', 'w1\nw2 RACE_EDIT\nw3\n')
+	clear_notifications()
+	api.nvim_win_set_cursor(0, { assert(find_hunk_line(wbuf, 'unstaged', 'w.txt', 1)), 0 })
+	press_normal 's'
+	wait_until('stale diff still refused during debounce window', function()
+		return has_notification 'please retry'
+	end)
+
+	-- External git add (updating .git/index) auto-refreshes Status without FocusGained.
+	git(watch_repo, 'add', 'w.txt')
+	wait_until('external git add auto-refreshed', function()
+		return find_section_file_line(wbuf, 'staged', 'w.txt') ~= nil
+			and find_section_file_line(wbuf, 'unstaged', 'w.txt') == nil
+	end)
+
+	-- Wiping Status buffer closes all fs_event watchers cleanly.
+	assert(next(wst.watchers) ~= nil, 'expected active watchers while Status is open')
+	api.nvim_buf_delete(wbuf, { force = true })
+	assert(next(wst.watchers) == nil, 'BufWipeout must close all watchers')
 end, debug.traceback)
 
 vim.notify = orig_notify
