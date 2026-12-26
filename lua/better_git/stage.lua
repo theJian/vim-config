@@ -264,7 +264,7 @@ local function fingerprints_match(rendered, current, mode)
 end
 
 local function check_fresh_diff(st, path, cached_diff, mode, on_fresh)
-	git_ffi.file_fingerprint_v1(st.root, path, function(fp, err)
+	git_ffi.file_fingerprint(st.root, path, function(fp, err)
 		if err or not fp or not fingerprints_match(cached_diff.fingerprint, fp, mode) then
 			notify('File changed since diff was rendered; refreshing — please retry', vim.log.levels.WARN)
 			refresh_status(st)
@@ -963,7 +963,7 @@ local function discard_staged_items(st, items, on_done)
 			return
 		end
 		local it = mixed[idx]
-		git_ffi.diff_file_v1(
+		git_ffi.diff_file(
 			st.root,
 			{ path = it.path, old_path = it.old_path, staged = true, context_lines = 3, max_bytes = 0 },
 			function(diff, err)
@@ -997,7 +997,7 @@ local function discard_staged_items(st, items, on_done)
 			return
 		end
 		local paths = unique_paths(new_items, false)
-		git_ffi.unstage_paths_v1(st.root, paths, function(res, err)
+		git_ffi.unstage_paths(st.root, paths, function(res, err)
 			record_and_report(st, 'git2 unstage ' .. file_label(new_items), res, err, 'Discard staged', function(ok)
 				if not ok then
 					finish(false)
@@ -1034,7 +1034,7 @@ local function discard_staged_items(st, items, on_done)
 				finish(false)
 				return
 			end
-			git_ffi.unstage_paths_v1(st.root, new_paths, function(ures, uerr)
+			git_ffi.unstage_paths(st.root, new_paths, function(ures, uerr)
 				record_and_report(st, 'git2 unstage rename target(s)', ures, uerr, 'Discard rename', function(ok)
 					if not ok then
 						finish(false)
@@ -1080,7 +1080,7 @@ local function execute_files(st, action, target)
 					st.set_cursor_fallback(build_cursor_fallback(st, target))
 				end
 				local label = 'git2 stage ' .. file_label(items)
-				git_ffi.stage_paths_v1(st.root, all_paths, function(res, err)
+				git_ffi.stage_paths(st.root, all_paths, function(res, err)
 					record_and_report(st, label, res, err, 'Stage')
 				end)
 			end)
@@ -1092,7 +1092,7 @@ local function execute_files(st, action, target)
 				st.set_cursor_fallback(build_cursor_fallback(st, target))
 			end
 			local label = 'git2 unstage ' .. file_label(items)
-			git_ffi.unstage_paths_v1(st.root, all_paths, function(res, err)
+			git_ffi.unstage_paths(st.root, all_paths, function(res, err)
 				record_and_report(st, label, res, err, 'Unstage')
 			end)
 			return
@@ -1176,7 +1176,7 @@ function M.stage_all(st)
 			if st.set_cursor_fallback then
 				st.set_cursor_fallback { 'sec:staged', 'sec:unstaged', 'sec:untracked' }
 			end
-			git_ffi.stage_all_v1(st.root, function(res, err)
+			git_ffi.stage_all(st.root, function(res, err)
 				record_and_report(st, 'git2 stage all', res, err, 'Stage all')
 			end)
 		end)
@@ -1194,7 +1194,7 @@ function M.unstage_all(st)
 		if st.set_cursor_fallback then
 			st.set_cursor_fallback { 'sec:unstaged', 'sec:untracked', 'sec:staged' }
 		end
-		git_ffi.unstage_all_v1(st.root, function(res, err)
+		git_ffi.unstage_all(st.root, function(res, err)
 			record_and_report(st, 'git2 unstage all', res, err, 'Unstage all')
 		end)
 	end)
