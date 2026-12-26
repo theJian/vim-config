@@ -1,7 +1,8 @@
 -- Staging, unstaging, and discarding action engine for Better Git.
--- Uses batched native `git2` index writes for whole-file/section/all staging
--- and unstaging, and async `git` CLI argv lists (never shell strings) where
--- Git patch filters, CRLF handling, or worktree restoration must match Git.
+-- Runs all mutating Git staging, unstaging, and discarding via async `git` CLI
+-- argv lists (never shell strings) so directories, deleted descendants,
+-- `.gitattributes` filters, CRLF handling, and worktree restoration match Git
+-- faithfully, while structured reads use `ffi.git`.
 local M = {}
 
 local api = vim.api
@@ -591,27 +592,68 @@ local function resolve_target(st, action, l1, l2, is_visual)
 		nil
 end
 
-local function record_and_report(st, label, res, err, action_name, on_done)
-	if err then
-		process.record_native(st.root, label, { ok = false, error = err })
-		notify(process.format_error(action_name, { error = err }), vim.log.levels.ERROR)
+local function encode_pathspecs(paths)
+	return table.concat(paths, '\0') .. '\0'
+end
+
+local function run_cli_action(st, argv, opts, action_name, on_done)
+	process.run_cli(st.root, argv, opts, function(res)
+		if not res.ok then
+			notify(process.format_error(action_name, res), vim.log.levels.ERROR)
+		end
 		if on_done then
-			on_done(false)
+			on_done(res.ok, res)
+		end
+	end)
+end
+
+local function stage_paths_cli(st, paths, label, action_name, opts, on_done)
+	if #paths == 0 then
+		if on_done then
+			on_done(true)
 		end
 		return
 	end
-	local ok = res and res.ok == true
-	process.record_native(st.root, label, {
-		ok = ok,
-		output = ok and ('updated %d entry(ies)'):format(res.count or 0) or nil,
-		error = (not ok) and (res and res.error or 'native write failed') or nil,
-	})
-	if not ok then
-		notify(process.format_error(action_name, { error = res and res.error or 'native write failed' }), vim.log.levels.ERROR)
+	-- A single `git --literal-pathspecs add -A --pathspec-from-file=- --pathspec-file-nul`
+	-- handles huge path lists, directories (including deleted descendants),
+	-- `-`-prefixed and glob-metacharacter paths, `.gitignore`, `.gitattributes`
+	-- filters, and CRLF faithfully in one process.
+	run_cli_action(
+		st,
+		{ 'git', '--literal-pathspecs', 'add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul' },
+		{
+			stdin = encode_pathspecs(paths),
+			text = false,
+			label = label,
+			notify = opts and opts.notify,
+		},
+		action_name,
+		on_done
+	)
+end
+
+local function unstage_paths_cli(st, paths, label, action_name, opts, on_done)
+	if #paths == 0 then
+		if on_done then
+			on_done(true)
+		end
+		return
 	end
-	if on_done then
-		on_done(ok)
-	end
+	-- A single `git --literal-pathspecs reset -q --pathspec-from-file=- --pathspec-file-nul`
+	-- handles huge path lists, renames, directories, and both committed and
+	-- unborn branches in one process.
+	run_cli_action(
+		st,
+		{ 'git', '--literal-pathspecs', 'reset', '-q', '--pathspec-from-file=-', '--pathspec-file-nul' },
+		{
+			stdin = encode_pathspecs(paths),
+			text = false,
+			label = label,
+			notify = opts and opts.notify,
+		},
+		action_name,
+		on_done
+	)
 end
 
 local function apply_patch_cli(st, argv, patch_bytes, label, action_name, opts, on_done)
@@ -962,19 +1004,17 @@ local function discard_staged_items(st, items, on_done)
 			return
 		end
 		local paths = unique_paths(new_items, false)
-		git_ffi.unstage_paths(st.root, paths, function(res, err)
-			record_and_report(st, 'git2 unstage ' .. file_label(new_items), res, err, 'Discard staged', function(ok)
-				if not ok then
+		unstage_paths_cli(st, paths, 'git reset ' .. file_label(new_items), 'Discard staged', { notify = false }, function(ok)
+			if not ok then
+				finish(false)
+				return
+			end
+			delete_untracked_items(st, new_items, function(ok_del)
+				if not ok_del then
 					finish(false)
 					return
 				end
-				delete_untracked_items(st, new_items, function(ok_del)
-					if not ok_del then
-						finish(false)
-						return
-					end
-					step_mixed(1)
-				end)
+				step_mixed(1)
 			end)
 		end)
 	end
@@ -993,20 +1033,21 @@ local function discard_staged_items(st, items, on_done)
 		-- Use git checkout HEAD -- to restore renamed source files with exact
 		-- Git filters and modes before removing the destination paths.
 		local argv = build_args_with_paths({ 'git', 'checkout', 'HEAD' }, old_paths)
-		process.run_cli(st.root, argv, {}, function(res)
+		process.run_cli(st.root, argv, { notify = false }, function(res)
 			if not res.ok then
 				notify(process.format_error('Discard rename', res), vim.log.levels.ERROR)
 				finish(false)
 				return
 			end
-			git_ffi.unstage_paths(st.root, new_paths, function(ures, uerr)
-				record_and_report(st, 'git2 unstage rename target(s)', ures, uerr, 'Discard rename', function(ok)
-					if not ok then
+			unstage_paths_cli(st, new_paths, 'git reset rename target(s)', 'Discard rename', { notify = false }, function(ok)
+				if not ok then
+					finish(false)
+					return
+				end
+				delete_untracked_items(st, renamed_items, function(ok_del)
+					if not ok_del then
 						finish(false)
 						return
-					end
-					for i = 1, #new_paths do
-						vim.fn.delete(st.root .. '/' .. new_paths[i], 'rf')
 					end
 					step_new()
 				end)
@@ -1044,10 +1085,7 @@ local function execute_files(st, action, target)
 				if st.set_cursor_fallback then
 					st.set_cursor_fallback(build_cursor_fallback(st, target))
 				end
-				local label = 'git2 stage ' .. file_label(items)
-				git_ffi.stage_paths(st.root, all_paths, function(res, err)
-					record_and_report(st, label, res, err, 'Stage')
-				end)
+				stage_paths_cli(st, all_paths, 'git add ' .. file_label(items), 'Stage', {})
 			end)
 			return
 		end
@@ -1056,10 +1094,7 @@ local function execute_files(st, action, target)
 			if st.set_cursor_fallback then
 				st.set_cursor_fallback(build_cursor_fallback(st, target))
 			end
-			local label = 'git2 unstage ' .. file_label(items)
-			git_ffi.unstage_paths(st.root, all_paths, function(res, err)
-				record_and_report(st, label, res, err, 'Unstage')
-			end)
+			unstage_paths_cli(st, all_paths, 'git reset ' .. file_label(items), 'Unstage', {})
 			return
 		end
 
@@ -1141,9 +1176,8 @@ function M.stage_all(st)
 			if st.set_cursor_fallback then
 				st.set_cursor_fallback { 'sec:staged', 'sec:unstaged', 'sec:untracked' }
 			end
-			git_ffi.stage_all(st.root, function(res, err)
-				record_and_report(st, 'git2 stage all', res, err, 'Stage all')
-			end)
+			-- Use `git add -A` so directories, deletions, `.gitignore`, and filters match Git.
+			run_cli_action(st, { 'git', 'add', '-A' }, { label = 'git add -A' }, 'Stage all')
 		end)
 	end)
 end
@@ -1159,9 +1193,8 @@ function M.unstage_all(st)
 		if st.set_cursor_fallback then
 			st.set_cursor_fallback { 'sec:unstaged', 'sec:untracked', 'sec:staged' }
 		end
-		git_ffi.unstage_all(st.root, function(res, err)
-			record_and_report(st, 'git2 unstage all', res, err, 'Unstage all')
-		end)
+		-- Use `git reset -q` to unstage everything on both committed and unborn branches.
+		run_cli_action(st, { 'git', 'reset', '-q' }, { label = 'git reset -q' }, 'Unstage all')
 	end)
 end
 

@@ -167,7 +167,7 @@ Staging, unstaging, and discarding ~
 		selected changed lines (including lines of an expanded
 		untracked text file). Visual selections spanning multiple
 		file rows in `Untracked files` and/or `Unstaged changes` stage
-		in one batched native `git2` call.
+		in one batched `git add` call.
 - `u`		Unstage (Normal and Visual): same granularities in `Staged
 		changes`. On an unborn repository (no commits yet), removes
 		paths from the index without error.
@@ -218,7 +218,7 @@ Buffer name: `bettergit://<repo>/Process`, filetype `bettergitprocess`.
 
 Press `$` in any Better Git buffer to open the per-repository Process log.
 Every mutating operation Better Git runs (both async `git` CLI argv commands
-and native `git2` writes) is listed newest-first with status/exit code,
+and local filesystem actions) is listed newest-first with status/exit code,
 duration, and foldable output. Succeeded entries start folded; failed entries
 start expanded.
 

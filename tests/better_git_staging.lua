@@ -580,19 +580,21 @@ local ok, err = xpcall(function()
 		return vim.fn.filereadable(wf .. '/ren_a.txt') == 1 and vim.fn.filereadable(wf .. '/ren_b.txt') == 0
 	end)
 
-	-- 7. CRLF, no-trailing-newline, line 1, last line, `-`-prefixed path, >200 native batch.
+	-- 7. CRLF, no-trailing-newline, line 1, last line, `-`-prefixed and glob paths, >200 CLI batch.
 	local edge = temp .. '/edge'
 	vim.fn.mkdir(edge, 'p')
 	git(edge, 'init', '-b', 'main')
 	write_bytes(edge .. '/crlf.txt', 'c1\r\nc2\r\nc3\r\n')
 	write_bytes(edge .. '/noeol.txt', 'l1\nl2')
 	write_bytes(edge .. '/-dash.txt', 'd1\nd2\n')
-	git(edge, 'add', '--', 'crlf.txt', 'noeol.txt', '-dash.txt')
+	write_bytes(edge .. '/a[1].txt', 'glob\n')
+	git(edge, 'add', '--', 'crlf.txt', 'noeol.txt', '-dash.txt', 'a[1].txt')
 	git(edge, 'commit', '-m', 'edge base')
 
 	write_bytes(edge .. '/crlf.txt', 'c1\r\nc2 EDIT\r\nc3\r\n')
 	write_bytes(edge .. '/noeol.txt', 'l1\nl2 EDIT')
 	write_bytes(edge .. '/-dash.txt', 'd1\nd2 EDIT\n')
+	write_bytes(edge .. '/a[1].txt', 'glob EDIT\n')
 
 	local ebuf, est = open_status(edge)
 	expand_file(ebuf, est, 'unstaged', 'crlf.txt')
@@ -615,7 +617,21 @@ local ok, err = xpcall(function()
 		return git_show_index(edge, '-dash.txt') == 'd1\nd2 EDIT\n'
 	end)
 
-	-- >200 files staged in ONE native batch entry in $.
+	-- Glob metacharacter filename stages and unstages literally via --literal-pathspecs.
+	api.nvim_win_set_cursor(0, { assert(find_section_file_line(ebuf, 'unstaged', 'a[1].txt')), 0 })
+	press_normal 's'
+	wait_until('glob path staged', function()
+		return git_show_index(edge, 'a[1].txt') == 'glob EDIT\n'
+			and find_section_file_line(ebuf, 'staged', 'a[1].txt') ~= nil
+	end)
+	api.nvim_win_set_cursor(0, { assert(find_section_file_line(ebuf, 'staged', 'a[1].txt')), 0 })
+	press_normal 'u'
+	wait_until('glob path unstaged', function()
+		return git_show_index(edge, 'a[1].txt') == 'glob\n'
+			and find_section_file_line(ebuf, 'unstaged', 'a[1].txt') ~= nil
+	end)
+
+	-- >200 files staged via section heading (pathspec-from-file), U (git reset -q), and S (git add -A).
 	local huge = temp .. '/huge'
 	vim.fn.mkdir(huge, 'p')
 	git(huge, 'init', '-b', 'main')
@@ -624,12 +640,27 @@ local ok, err = xpcall(function()
 	end
 	local hbuf, hst = open_status(huge)
 	local entries_before = #process.entries(realpath(huge))
-	press_normal 'S'
-	wait_until('210 files staged', function()
+	api.nvim_win_set_cursor(0, { assert(find_section_heading_line(hbuf, 'untracked')), 0 })
+	press_normal 's'
+	wait_until('210 files staged via section heading', function()
 		return #(hst.data.staged or {}) == 210 and #(hst.data.untracked or {}) == 0
 	end)
-	assert(#process.entries(realpath(huge)) == entries_before + 1, 'huge batch must produce exactly 1 process log entry')
-	assert(process.entries(realpath(huge))[1].kind == 'native', 'huge batch must use native git2 write')
+	assert(#process.entries(realpath(huge)) == entries_before + 1, 'huge section batch must produce 1 process entry')
+	assert(process.entries(realpath(huge))[1].kind == 'cli', 'huge section batch must use git CLI')
+
+	press_normal 'U'
+	wait_until('210 files unstaged via U', function()
+		return #(hst.data.staged or {}) == 0 and #(hst.data.untracked or {}) == 210
+	end)
+	assert(process.entries(realpath(huge))[1].kind == 'cli', 'U must use git CLI')
+
+	local entries_before_s = #process.entries(realpath(huge))
+	press_normal 'S'
+	wait_until('210 files staged via S', function()
+		return #(hst.data.staged or {}) == 210 and #(hst.data.untracked or {}) == 0
+	end)
+	assert(#process.entries(realpath(huge)) == entries_before_s + 1, 'S must produce 1 process entry')
+	assert(process.entries(realpath(huge))[1].kind == 'cli', 'S must use git CLI')
 
 	-- 8. Safety: stale-diff refusal, unsaved buffer prompt (Cancel vs Save), post-discard checktime.
 	local safe = temp .. '/safe'
