@@ -5,6 +5,7 @@
 -- built-in C `vim.mpack.decode` and frees immediately via `ffi_git_free`.
 local M = {}
 
+local buffer = require 'string.buffer'
 local pending = {}
 
 local cdef = [[
@@ -92,14 +93,16 @@ local function ensure_library()
 	return library_path, load_error
 end
 
--- libuv workers execute in isolated Lua states, so pass at most 8 primitives.
--- Transfer the `{ ptr, len }` `FfiBuf` descriptor as raw bytes rather than Lua
--- numbers so all 64 address bits are preserved without IEEE-754 rounding.
-local function worker(lib_path, decls, kind, dir, arg1, arg2, flag, limit)
+-- libuv workers execute in isolated Lua states, so pass structured options as a
+-- single LuaJIT `string.buffer` byte string instead of packing fields into
+-- numeric slots. Transfer the `{ ptr, len }` `FfiBuf` descriptor as raw bytes
+-- rather than Lua numbers so all 64 address bits survive without IEEE-754 rounding.
+local function worker(lib_path, decls, kind, dir, encoded_args)
 	local ok, payload, diagnostic = pcall(function()
 		local ffi = require 'ffi'
 		ffi.cdef(decls)
 		local lib = ffi.load(lib_path)
+		local args = encoded_args ~= '' and require('string.buffer').decode(encoded_args) or {}
 		local out = ffi.new 'FfiBuf[1]'
 		local rc
 		if kind == 'discover' then
@@ -111,29 +114,26 @@ local function worker(lib_path, decls, kind, dir, arg1, arg2, flag, limit)
 		elseif kind == 'stashes' then
 			rc = lib.ffi_git_stashes(dir, out)
 		elseif kind == 'revwalk' then
-			rc = lib.ffi_git_revwalk(dir, arg1 ~= '' and arg1 or nil, arg2 ~= '' and arg2 or nil, limit, out)
+			rc = lib.ffi_git_revwalk(dir, args.include, args.exclude, args.limit, out)
 		elseif kind == 'stage_paths' then
-			local ptr = limit > 0 and ffi.cast('const uint8_t *', arg1) or nil
-			rc = lib.ffi_git_stage_paths(dir, ptr, limit, out)
+			local ptr = args.len > 0 and ffi.cast('const uint8_t *', args.payload) or nil
+			rc = lib.ffi_git_stage_paths(dir, ptr, args.len, out)
 		elseif kind == 'stage_all' then
 			rc = lib.ffi_git_stage_all(dir, out)
 		elseif kind == 'unstage_paths' then
-			local ptr = limit > 0 and ffi.cast('const uint8_t *', arg1) or nil
-			rc = lib.ffi_git_unstage_paths(dir, ptr, limit, out)
+			local ptr = args.len > 0 and ffi.cast('const uint8_t *', args.payload) or nil
+			rc = lib.ffi_git_unstage_paths(dir, ptr, args.len, out)
 		elseif kind == 'unstage_all' then
 			rc = lib.ffi_git_unstage_all(dir, out)
 		else
-			local staged = flag % 2
-			local untracked = math.floor(flag / 2) % 2
-			local context_lines = math.floor(flag / 4)
 			rc = lib.ffi_git_diff_file(
 				dir,
-				arg1,
-				arg2 ~= '' and arg2 or nil,
-				staged,
-				untracked,
-				context_lines,
-				limit,
+				args.path,
+				args.old_path,
+				args.staged and 1 or 0,
+				args.untracked and 1 or 0,
+				args.context_lines,
+				args.max_bytes,
 				out
 			)
 		end
@@ -148,7 +148,7 @@ local function worker(lib_path, decls, kind, dir, arg1, arg2, flag, limit)
 	return payload, diagnostic
 end
 
-local function enqueue(kind, dir, arg1, arg2, flag, limit, callback)
+local function enqueue(kind, dir, args, callback)
 	assert(type(dir) == 'string' and not dir:find('\0', 1, true), 'dir must be a string without NUL bytes')
 	assert(type(callback) == 'function', 'callback must be a function')
 	local lib_path, err = ensure_library()
@@ -199,7 +199,8 @@ local function enqueue(kind, dir, arg1, arg2, flag, limit, callback)
 		return false, tostring(create_err)
 	end
 	pending[work] = true
-	local ok, queued, queue_err = pcall(work.queue, work, lib_path, cdef, kind, dir, arg1, arg2, flag, limit)
+	local encoded = args and buffer.encode(args) or ''
+	local ok, queued, queue_err = pcall(work.queue, work, lib_path, cdef, kind, dir, encoded)
 	if not ok or not queued then
 		pending[work] = nil
 		return false, tostring(ok and queue_err or queued)
@@ -208,19 +209,19 @@ local function enqueue(kind, dir, arg1, arg2, flag, limit, callback)
 end
 
 function M.discover(dir, callback)
-	return enqueue('discover', dir, '', '', 0, 0, callback)
+	return enqueue('discover', dir, nil, callback)
 end
 
 function M.head(dir, callback)
-	return enqueue('head', dir, '', '', 0, 0, callback)
+	return enqueue('head', dir, nil, callback)
 end
 
 function M.changes(dir, callback)
-	return enqueue('changes', dir, '', '', 0, 0, callback)
+	return enqueue('changes', dir, nil, callback)
 end
 
 function M.stashes(dir, callback)
-	return enqueue('stashes', dir, '', '', 0, 0, callback)
+	return enqueue('stashes', dir, nil, callback)
 end
 
 function M.revwalk(dir, opts, callback)
@@ -234,7 +235,11 @@ function M.revwalk(dir, opts, callback)
 	assert(type(include_ref) == 'string' and not include_ref:find('\0', 1, true), 'opts.include must not contain NUL bytes')
 	assert(type(exclude_ref) == 'string' and not exclude_ref:find('\0', 1, true), 'opts.exclude must not contain NUL bytes')
 	local limit = tonumber(opts.limit) or 0
-	return enqueue('revwalk', dir, include_ref, exclude_ref, 0, limit, callback)
+	return enqueue('revwalk', dir, {
+		include = include_ref ~= '' and include_ref or nil,
+		exclude = exclude_ref ~= '' and exclude_ref or nil,
+		limit = limit,
+	}, callback)
 end
 
 function M.diff_file(dir, req, callback)
@@ -242,16 +247,20 @@ function M.diff_file(dir, req, callback)
 	assert(type(req.path) == 'string' and not req.path:find('\0', 1, true), 'req.path must be a string without NUL bytes')
 	local old_path = req.old_path or ''
 	assert(type(old_path) == 'string' and not old_path:find('\0', 1, true), 'req.old_path must not contain NUL bytes')
-	local staged = req.staged and 1 or 0
-	local untracked = req.untracked and 1 or 0
 	local context_lines = req.context_lines
 	if context_lines == nil then
 		context_lines = 3
 	end
 	assert(type(context_lines) == 'number' and context_lines >= 0, 'req.context_lines must be a non-negative integer')
-	local flag = staged + (untracked * 2) + (math.floor(context_lines) * 4)
 	local max_bytes = tonumber(req.max_bytes) or 0
-	return enqueue('diff_file', dir, req.path, old_path, flag, max_bytes, callback)
+	return enqueue('diff_file', dir, {
+		path = req.path,
+		old_path = old_path ~= '' and old_path or nil,
+		staged = req.staged == true,
+		untracked = req.untracked == true,
+		context_lines = math.floor(context_lines),
+		max_bytes = max_bytes,
+	}, callback)
 end
 
 local function encode_paths(paths)
@@ -271,20 +280,20 @@ end
 
 function M.stage_paths(dir, paths, callback)
 	local payload, len = encode_paths(paths)
-	return enqueue('stage_paths', dir, payload, '', 0, len, callback)
+	return enqueue('stage_paths', dir, { payload = payload, len = len }, callback)
 end
 
 function M.stage_all(dir, callback)
-	return enqueue('stage_all', dir, '', '', 0, 0, callback)
+	return enqueue('stage_all', dir, nil, callback)
 end
 
 function M.unstage_paths(dir, paths, callback)
 	local payload, len = encode_paths(paths)
-	return enqueue('unstage_paths', dir, payload, '', 0, len, callback)
+	return enqueue('unstage_paths', dir, { payload = payload, len = len }, callback)
 end
 
 function M.unstage_all(dir, callback)
-	return enqueue('unstage_all', dir, '', '', 0, 0, callback)
+	return enqueue('unstage_all', dir, nil, callback)
 end
 
 return M
