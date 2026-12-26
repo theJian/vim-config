@@ -203,7 +203,11 @@ Safety rules:
 
 Status refreshes on `gr`, after mutating Better Git operations
 (`User BetterGitChanged`), on `FocusGained`, and on debounced `BufWritePost`
-(150 ms) for files inside the repository. Writes outside the repository are
+(150 ms) for files inside the repository. While open, Status also watches
+currently expanded files and repository metadata (`index`, `HEAD`) via
+`uv.fs_event` (debounced at 150 ms) so external edits refresh automatically
+without waiting for `FocusGained`; the pre-action fingerprint check remains as
+a guard against the async race window. Writes outside the repository are
 ignored. Cursor position (same section, file, hunk, or diff line, or nearest
 neighbour) and fold states survive refreshes.
 
