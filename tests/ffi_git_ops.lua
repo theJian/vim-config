@@ -298,7 +298,7 @@ local ok, err = xpcall(function()
 		'concurrent head calls timed out'
 	)
 
-	-- 10. diff_file_v1 and file_fingerprint_v1 (CRLF, no-EOF-newline, context, mode-only, untracked).
+	-- 10. Enriched diff_file and file_fingerprint (CRLF, no-EOF-newline, context, mode-only, untracked).
 	local v1_repo = temp .. '/v1_repo'
 	vim.fn.mkdir(v1_repo .. '/udir', 'p')
 	git(v1_repo, 'init', '-b', 'main')
@@ -311,7 +311,7 @@ local ok, err = xpcall(function()
 
 	-- CRLF modification preserving explicit eol == '\r\n'.
 	write_bytes(v1_repo .. '/crlf.txt', 'a\r\nb MOD\r\nc\r\n')
-	local crlf_d, crlf_e = await_call(git_ffi.diff_file_v1, v1_repo, { path = 'crlf.txt', staged = false })
+	local crlf_d, crlf_e = await_call(git_ffi.diff_file, v1_repo, { path = 'crlf.txt', staged = false })
 	assert(not crlf_e and #crlf_d.hunks == 1)
 	assert(crlf_d.hunks[1].lines[1].content == 'a' and crlf_d.hunks[1].lines[1].eol == '\r\n')
 	assert(crlf_d.hunks[1].lines[2].origin == '-' and crlf_d.hunks[1].lines[2].eol == '\r\n')
@@ -321,34 +321,34 @@ local ok, err = xpcall(function()
 
 	-- No-trailing-newline carries eol == '' and drops synthetic EOF marker lines.
 	write_bytes(v1_repo .. '/noeol.txt', 'first\nsecond MOD')
-	local ne_d, ne_e = await_call(git_ffi.diff_file_v1, v1_repo, { path = 'noeol.txt', staged = false })
+	local ne_d, ne_e = await_call(git_ffi.diff_file, v1_repo, { path = 'noeol.txt', staged = false })
 	assert(not ne_e and #ne_d.hunks == 1 and #ne_d.hunks[1].lines == 3)
 	assert(ne_d.hunks[1].lines[2].origin == '-' and ne_d.hunks[1].lines[2].eol == '')
 	assert(ne_d.hunks[1].lines[3].origin == '+' and ne_d.hunks[1].lines[3].eol == '')
 
 	-- Context sizes 0, 1, 3.
 	write_bytes(v1_repo .. '/ctx.txt', 'l1\nl2\nl3\nl4\nl5 EDIT\nl6\nl7\nl8\nl9\n')
-	local c0, c0e = await_call(git_ffi.diff_file_v1, v1_repo, { path = 'ctx.txt', context_lines = 0 })
-	local c1, c1e = await_call(git_ffi.diff_file_v1, v1_repo, { path = 'ctx.txt', context_lines = 1 })
-	local c3, c3e = await_call(git_ffi.diff_file_v1, v1_repo, { path = 'ctx.txt', context_lines = 3 })
+	local c0, c0e = await_call(git_ffi.diff_file, v1_repo, { path = 'ctx.txt', context_lines = 0 })
+	local c1, c1e = await_call(git_ffi.diff_file, v1_repo, { path = 'ctx.txt', context_lines = 1 })
+	local c3, c3e = await_call(git_ffi.diff_file, v1_repo, { path = 'ctx.txt', context_lines = 3 })
 	assert(not c0e and not c1e and not c3e)
 	assert(#c0.hunks[1].lines == 2, 'context=0 must contain only -/+ lines')
 	assert(#c1.hunks[1].lines == 4, 'context=1 must include 1 line on each side')
 	assert(#c3.hunks[1].lines == 8, 'context=3 must include 3 lines on each side')
 
 	-- Fingerprint detects workdir byte edit, mode change, and index change.
-	local fp0, fp0e = await_call(git_ffi.file_fingerprint_v1, v1_repo, 'ctx.txt')
+	local fp0, fp0e = await_call(git_ffi.file_fingerprint, v1_repo, 'ctx.txt')
 	assert(not fp0e and fp0.workdir_oid == c3.fingerprint.workdir_oid and fp0.index_oid == c3.fingerprint.index_oid)
 	write_bytes(v1_repo .. '/ctx.txt', 'l1\nl2\nl3\nl4\nl5 EDIT2\nl6\nl7\nl8\nl9\n')
-	local fp1, fp1e = await_call(git_ffi.file_fingerprint_v1, v1_repo, 'ctx.txt')
+	local fp1, fp1e = await_call(git_ffi.file_fingerprint, v1_repo, 'ctx.txt')
 	assert(not fp1e and fp1.workdir_oid ~= fp0.workdir_oid and fp1.index_oid == fp0.index_oid)
 	git(v1_repo, 'add', 'ctx.txt')
-	local fp2, fp2e = await_call(git_ffi.file_fingerprint_v1, v1_repo, 'ctx.txt')
+	local fp2, fp2e = await_call(git_ffi.file_fingerprint, v1_repo, 'ctx.txt')
 	assert(not fp2e and fp2.index_oid == fp1.workdir_oid and fp2.index_oid ~= fp1.index_oid)
 
 	-- Mode-only change.
 	vim.uv.fs_chmod(v1_repo .. '/mode.sh', tonumber('755', 8))
-	local md, mde = await_call(git_ffi.diff_file_v1, v1_repo, { path = 'mode.sh', staged = false })
+	local md, mde = await_call(git_ffi.diff_file, v1_repo, { path = 'mode.sh', staged = false })
 	assert(not mde and md.mode_only == true and md.old_mode == tonumber('100644', 8) and md.new_mode == tonumber('100755', 8))
 	assert(#md.hunks == 0)
 
@@ -358,18 +358,18 @@ local ok, err = xpcall(function()
 	vim.uv.fs_symlink('ctx.txt', v1_repo .. '/u_link')
 	write_bytes(v1_repo .. '/udir/inner.txt', 'hi\n')
 
-	local ut, ute = await_call(git_ffi.diff_file_v1, v1_repo, { path = 'u_text.txt', untracked = true })
+	local ut, ute = await_call(git_ffi.diff_file, v1_repo, { path = 'u_text.txt', untracked = true })
 	assert(not ute and ut.untracked == true and ut.status == 'new' and #ut.hunks == 1)
 	assert(ut.hunks[1].old_start == 0 and ut.hunks[1].new_start == 1 and ut.hunks[1].new_lines == 3)
 	assert(ut.hunks[1].lines[1].content == 'one' and ut.hunks[1].lines[1].eol == '\r\n')
 	assert(ut.hunks[1].lines[2].content == 'two' and ut.hunks[1].lines[2].eol == '\n')
 	assert(ut.hunks[1].lines[3].content == 'three' and ut.hunks[1].lines[3].eol == '')
 
-	local ub, ube = await_call(git_ffi.diff_file_v1, v1_repo, { path = 'u_bin.dat', untracked = true })
+	local ub, ube = await_call(git_ffi.diff_file, v1_repo, { path = 'u_bin.dat', untracked = true })
 	assert(not ube and ub.binary == true and #ub.hunks == 0)
-	local ul, ule = await_call(git_ffi.diff_file_v1, v1_repo, { path = 'u_link', untracked = true })
+	local ul, ule = await_call(git_ffi.diff_file, v1_repo, { path = 'u_link', untracked = true })
 	assert(not ule and ul.is_symlink == true and #ul.hunks == 0)
-	local ud, ude = await_call(git_ffi.diff_file_v1, v1_repo, { path = 'udir', untracked = true })
+	local ud, ude = await_call(git_ffi.diff_file, v1_repo, { path = 'udir', untracked = true })
 	assert(not ude and ud.is_dir == true and #ud.hunks == 0)
 
 	-- 11. Batched native git2 index staging and unstaging (unborn, deletions, renames, dash paths, >200 batch).
@@ -378,16 +378,16 @@ local ok, err = xpcall(function()
 	git(unborn_stage, 'init', '-b', 'main')
 	write_bytes(unborn_stage .. '/a.txt', 'hello\n')
 	write_bytes(unborn_stage .. '/-dash.txt', 'dash\n')
-	local sr1, se1 = await_call(git_ffi.stage_paths_v1, unborn_stage, { 'a.txt', '-dash.txt' })
+	local sr1, se1 = await_call(git_ffi.stage_paths, unborn_stage, { 'a.txt', '-dash.txt' })
 	assert(not se1 and sr1.ok and sr1.count == 2)
 	local ch_u1 = await_call(git_ffi.changes, unborn_stage)
 	assert(#ch_u1.staged == 2 and #ch_u1.untracked == 0)
-	local ur1, ue1 = await_call(git_ffi.unstage_paths_v1, unborn_stage, { '-dash.txt' })
+	local ur1, ue1 = await_call(git_ffi.unstage_paths, unborn_stage, { '-dash.txt' })
 	assert(not ue1 and ur1.ok and ur1.count == 1)
 	local ch_u2 = await_call(git_ffi.changes, unborn_stage)
 	assert(#ch_u2.staged == 1 and ch_u2.staged[1].path == 'a.txt')
 	assert(#ch_u2.untracked == 1 and ch_u2.untracked[1].path == '-dash.txt')
-	local ua1, uae1 = await_call(git_ffi.unstage_all_v1, unborn_stage)
+	local ua1, uae1 = await_call(git_ffi.unstage_all, unborn_stage)
 	assert(not uae1 and ua1.ok and ua1.count == 1)
 	local ch_u3 = await_call(git_ffi.changes, unborn_stage)
 	assert(#ch_u3.staged == 0 and #ch_u3.untracked == 2)
@@ -406,7 +406,7 @@ local ok, err = xpcall(function()
 	vim.uv.fs_symlink('keep.txt', unborn_stage .. '/link')
 	write_bytes(unborn_stage .. '/bin.dat', 'x\0y\0z')
 	local sr2, se2 = await_call(
-		git_ffi.stage_paths_v1,
+		git_ffi.stage_paths,
 		unborn_stage,
 		{ 'del.txt', 'old.txt', 'new.txt', 'link', 'bin.dat' }
 	)
@@ -418,19 +418,19 @@ local ok, err = xpcall(function()
 	assert(find_entry(ch_s2.staged, 'bin.dat').binary == true)
 
 	-- Unstage rename restores old.txt and removes new.txt from index.
-	local ur2, ue2 = await_call(git_ffi.unstage_paths_v1, unborn_stage, { 'old.txt', 'new.txt' })
+	local ur2, ue2 = await_call(git_ffi.unstage_paths, unborn_stage, { 'old.txt', 'new.txt' })
 	assert(not ue2 and ur2.ok)
 	local ch_s3 = await_call(git_ffi.changes, unborn_stage)
 	assert(not find_entry(ch_s3.staged, 'new.txt'))
 	assert(not find_entry(ch_s3.staged, 'old.txt'))
 
 	-- Unstage all resets index to HEAD.
-	local ua2, uae2 = await_call(git_ffi.unstage_all_v1, unborn_stage)
+	local ua2, uae2 = await_call(git_ffi.unstage_all, unborn_stage)
 	assert(not uae2 and ua2.ok and ua2.count >= 1)
 	local ch_s4 = await_call(git_ffi.changes, unborn_stage)
 	assert(#ch_s4.staged == 0)
 
-	-- stage_all_v1 stages everything including >200 files.
+	-- stage_all stages everything including >200 files.
 	local batch_dir = temp .. '/batch_dir'
 	vim.fn.mkdir(batch_dir, 'p')
 	git(batch_dir, 'init', '-b', 'main')
@@ -440,16 +440,16 @@ local ok, err = xpcall(function()
 		write_bytes(batch_dir .. '/' .. rel, 'v' .. i .. '\n')
 		many_paths[i] = rel
 	end
-	local sr_many, se_many = await_call(git_ffi.stage_paths_v1, batch_dir, many_paths)
+	local sr_many, se_many = await_call(git_ffi.stage_paths, batch_dir, many_paths)
 	assert(not se_many and sr_many.ok and sr_many.count == 220)
 	local ch_many = await_call(git_ffi.changes, batch_dir)
 	assert(#ch_many.staged == 220 and #ch_many.untracked == 0)
-	local ua_many, uae_many = await_call(git_ffi.unstage_all_v1, batch_dir)
+	local ua_many, uae_many = await_call(git_ffi.unstage_all, batch_dir)
 	assert(not uae_many and ua_many.ok and ua_many.count == 220)
-	local sa_many, sae_many = await_call(git_ffi.stage_all_v1, batch_dir)
+	local sa_many, sae_many = await_call(git_ffi.stage_all, batch_dir)
 	assert(not sae_many and sa_many.ok and sa_many.count == 220)
 
-	-- Conflict resolution via stage_paths_v1.
+	-- Conflict resolution via stage_paths.
 	write_bytes(unborn_stage .. '/conflict.txt', 'base\n')
 	git(unborn_stage, 'add', 'conflict.txt')
 	git(unborn_stage, 'commit', '-m', 'conflict base')
@@ -462,7 +462,7 @@ local ok, err = xpcall(function()
 	local cm = vim.system({ 'git', '-C', unborn_stage, 'merge', 'other' }, { text = true }):wait()
 	assert(cm.code ~= 0)
 	write_bytes(unborn_stage .. '/conflict.txt', 'resolved\n')
-	local sc, sce = await_call(git_ffi.stage_paths_v1, unborn_stage, { 'conflict.txt' })
+	local sc, sce = await_call(git_ffi.stage_paths, unborn_stage, { 'conflict.txt' })
 	assert(not sce and sc.ok and sc.count == 1)
 	local ch_c = await_call(git_ffi.changes, unborn_stage)
 	assert(not find_entry(ch_c.unstaged, 'conflict.txt'))

@@ -179,8 +179,11 @@ function M.revwalk(dir, opts, callback)
 end
 
 ---Fetch a structured single-file diff asynchronously using literal path matching.
+---Includes per-line `eol`, file modes, `is_symlink`/`is_dir`/`mode_only`,
+---untracked synthetic diffs (`untracked = true`), configurable `context_lines`
+---(default 3; 0 is preserved), and a staleness `fingerprint`.
 ---@param dir string Directory path.
----@param req { path: string, old_path?: string, staged?: boolean, max_bytes?: integer }
+---@param req { path: string, old_path?: string, staged?: boolean, untracked?: boolean, context_lines?: integer, max_bytes?: integer }
 ---@param callback fun(diff?: table, error?: string)
 ---@return boolean queued
 ---@return string? error
@@ -194,19 +197,8 @@ end
 ---@param callback fun(fp?: { workdir_oid?: string, index_oid?: string, workdir_mode: integer, index_mode: integer }, error?: string)
 ---@return boolean queued
 ---@return string? error
-function M.file_fingerprint_v1(dir, file_path, callback)
-	return require('ffi.git_ops').file_fingerprint_v1(dir, file_path, callback)
-end
-
----Fetch an enriched structured single-file diff asynchronously (raw `eol`,
----modes, untracked synthetic diffs, configurable `context_lines`, fingerprint).
----@param dir string Directory path.
----@param req { path: string, old_path?: string, staged?: boolean, untracked?: boolean, context_lines?: integer, max_bytes?: integer }
----@param callback fun(diff?: table, error?: string)
----@return boolean queued
----@return string? error
-function M.diff_file_v1(dir, req, callback)
-	return require('ffi.git_ops').diff_file_v1(dir, req, callback)
+function M.file_fingerprint(dir, file_path, callback)
+	return require('ffi.git_ops').file_fingerprint(dir, file_path, callback)
 end
 
 ---Stage a batch of repository-relative paths in one native index write.
@@ -215,8 +207,8 @@ end
 ---@param callback fun(res?: { ok: boolean, count: integer, error?: string }, error?: string)
 ---@return boolean queued
 ---@return string? error
-function M.stage_paths_v1(dir, paths, callback)
-	return require('ffi.git_ops').stage_paths_v1(dir, paths, callback)
+function M.stage_paths(dir, paths, callback)
+	return require('ffi.git_ops').stage_paths(dir, paths, callback)
 end
 
 ---Stage all unstaged tracked changes, conflicts, and untracked files natively.
@@ -224,8 +216,8 @@ end
 ---@param callback fun(res?: { ok: boolean, count: integer, error?: string }, error?: string)
 ---@return boolean queued
 ---@return string? error
-function M.stage_all_v1(dir, callback)
-	return require('ffi.git_ops').stage_all_v1(dir, callback)
+function M.stage_all(dir, callback)
+	return require('ffi.git_ops').stage_all(dir, callback)
 end
 
 ---Unstage a batch of repository-relative paths in one native index write.
@@ -234,8 +226,8 @@ end
 ---@param callback fun(res?: { ok: boolean, count: integer, error?: string }, error?: string)
 ---@return boolean queued
 ---@return string? error
-function M.unstage_paths_v1(dir, paths, callback)
-	return require('ffi.git_ops').unstage_paths_v1(dir, paths, callback)
+function M.unstage_paths(dir, paths, callback)
+	return require('ffi.git_ops').unstage_paths(dir, paths, callback)
 end
 
 ---Unstage all staged changes in one native index write (clears on unborn HEAD).
@@ -243,8 +235,8 @@ end
 ---@param callback fun(res?: { ok: boolean, count: integer, error?: string }, error?: string)
 ---@return boolean queued
 ---@return string? error
-function M.unstage_all_v1(dir, callback)
-	return require('ffi.git_ops').unstage_all_v1(dir, callback)
+function M.unstage_all(dir, callback)
+	return require('ffi.git_ops').unstage_all(dir, callback)
 end
 
 return M

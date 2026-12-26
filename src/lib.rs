@@ -336,46 +336,6 @@ pub unsafe extern "C" fn ffi_git_revwalk(
     unsafe { finish_buf(result, out) }
 }
 
-/// Queries a structured single-file diff as MessagePack into `out` using
-/// literal path matching (`disable_pathspec_match(true)`). `staged != 0` diffs
-/// `HEAD -> index`; `staged == 0` diffs `index -> workdir`. `old_path` may be
-/// null or empty. `max_bytes == 0` uses the default limit (256 KiB). Return
-/// codes and ownership follow `ffi_git_discover`.
-///
-/// # Safety
-/// `path` and `file_path` must be valid NUL-terminated byte strings.
-/// `old_path`, if non-null, must be a valid NUL-terminated byte string.
-/// `out` and ownership follow `ffi_git_discover`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ffi_git_diff_file(
-    path: *const c_char,
-    file_path: *const c_char,
-    old_path: *const c_char,
-    staged: i32,
-    max_bytes: usize,
-    out: *mut FfiBuf,
-) -> i32 {
-    if out.is_null() {
-        return LOOKUP_FAILED;
-    }
-    if path.is_null() || file_path.is_null() {
-        unsafe { out.write(FfiBuf::EMPTY) };
-        return LOOKUP_FAILED;
-    }
-    let result = catch_unwind(|| {
-        let path = unsafe { CStr::from_ptr(path) };
-        let path = filesystem_path(path).ok()?;
-        let file_path = unsafe { CStr::from_ptr(file_path) }.to_bytes();
-        let old_path = if old_path.is_null() {
-            None
-        } else {
-            Some(unsafe { CStr::from_ptr(old_path) }.to_bytes())
-        };
-        git::diff_file(path, file_path, old_path, staged != 0, max_bytes).ok()
-    });
-    unsafe { finish_buf(result, out) }
-}
-
 /// Computes the current workdir and index content/mode fingerprint for
 /// `file_path` as MessagePack into `out`. Used for stale-diff checks before
 /// partial staging, unstaging, or discarding. Return codes and ownership follow
@@ -385,7 +345,7 @@ pub unsafe extern "C" fn ffi_git_diff_file(
 /// `path` and `file_path` must be valid NUL-terminated byte strings.
 /// `out` and ownership follow `ffi_git_discover`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ffi_git_file_fingerprint_v1(
+pub unsafe extern "C" fn ffi_git_file_fingerprint(
     path: *const c_char,
     file_path: *const c_char,
     out: *mut FfiBuf,
@@ -401,16 +361,18 @@ pub unsafe extern "C" fn ffi_git_file_fingerprint_v1(
         let path = unsafe { CStr::from_ptr(path) };
         let path = filesystem_path(path).ok()?;
         let file_path = unsafe { CStr::from_ptr(file_path) }.to_bytes();
-        git::file_fingerprint_v1(path, file_path).ok()
+        git::file_fingerprint(path, file_path).ok()
     });
     unsafe { finish_buf(result, out) }
 }
 
-/// Queries an enriched structured single-file diff as MessagePack into `out`.
-/// Adds per-line explicit `eol`, file modes, `is_symlink`/`is_dir`/`mode_only`
-/// flags, untracked-file synthetic diffs (`untracked != 0 && staged == 0`),
-/// configurable `context_lines`, and a staleness `fingerprint`. Return codes
-/// and ownership follow `ffi_git_discover`.
+/// Queries a structured single-file diff as MessagePack into `out` using
+/// literal path matching (`disable_pathspec_match(true)`). `staged != 0` diffs
+/// `HEAD -> index`; `staged == 0` diffs `index -> workdir` (or builds a
+/// synthetic `+` hunk when `untracked != 0`). `old_path` may be null or empty.
+/// `max_bytes == 0` uses the default limit (256 KiB). Includes per-line `eol`,
+/// file modes, `is_symlink`/`is_dir`/`mode_only`/`untracked`, and a staleness
+/// `fingerprint`. Return codes and ownership follow `ffi_git_discover`.
 ///
 /// # Safety
 /// `path` and `file_path` must be valid NUL-terminated byte strings.
@@ -418,7 +380,7 @@ pub unsafe extern "C" fn ffi_git_file_fingerprint_v1(
 /// `out` and ownership follow `ffi_git_discover`.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn ffi_git_diff_file_v1(
+pub unsafe extern "C" fn ffi_git_diff_file(
     path: *const c_char,
     file_path: *const c_char,
     old_path: *const c_char,
@@ -444,7 +406,7 @@ pub unsafe extern "C" fn ffi_git_diff_file_v1(
         } else {
             Some(unsafe { CStr::from_ptr(old_path) }.to_bytes())
         };
-        git::diff_file_v1(
+        git::diff_file(
             path,
             file_path,
             old_path,
@@ -468,7 +430,7 @@ pub unsafe extern "C" fn ffi_git_diff_file_v1(
 /// `paths_len` readable bytes (may be null only when `paths_len == 0`).
 /// `out` and ownership follow `ffi_git_discover`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ffi_git_stage_paths_v1(
+pub unsafe extern "C" fn ffi_git_stage_paths(
     path: *const c_char,
     paths_mpack: *const u8,
     paths_len: usize,
@@ -489,7 +451,7 @@ pub unsafe extern "C" fn ffi_git_stage_paths_v1(
         } else {
             unsafe { std::slice::from_raw_parts(paths_mpack, paths_len) }
         };
-        git::stage_paths_v1(path, slice).ok()
+        git::stage_paths(path, slice).ok()
     });
     unsafe { finish_buf(result, out) }
 }
@@ -501,7 +463,7 @@ pub unsafe extern "C" fn ffi_git_stage_paths_v1(
 /// # Safety
 /// `path`, `out`, and ownership follow `ffi_git_discover`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ffi_git_stage_all_v1(path: *const c_char, out: *mut FfiBuf) -> i32 {
+pub unsafe extern "C" fn ffi_git_stage_all(path: *const c_char, out: *mut FfiBuf) -> i32 {
     if out.is_null() {
         return LOOKUP_FAILED;
     }
@@ -512,7 +474,7 @@ pub unsafe extern "C" fn ffi_git_stage_all_v1(path: *const c_char, out: *mut Ffi
     let result = catch_unwind(|| {
         let path = unsafe { CStr::from_ptr(path) };
         let path = filesystem_path(path).ok()?;
-        git::stage_all_v1(path).ok()
+        git::stage_all(path).ok()
     });
     unsafe { finish_buf(result, out) }
 }
@@ -523,9 +485,9 @@ pub unsafe extern "C" fn ffi_git_stage_all_v1(path: *const c_char, out: *mut Ffi
 ///
 /// # Safety
 /// `path`, `paths_mpack`, `paths_len`, `out`, and ownership follow
-/// `ffi_git_stage_paths_v1`.
+/// `ffi_git_stage_paths`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ffi_git_unstage_paths_v1(
+pub unsafe extern "C" fn ffi_git_unstage_paths(
     path: *const c_char,
     paths_mpack: *const u8,
     paths_len: usize,
@@ -546,7 +508,7 @@ pub unsafe extern "C" fn ffi_git_unstage_paths_v1(
         } else {
             unsafe { std::slice::from_raw_parts(paths_mpack, paths_len) }
         };
-        git::unstage_paths_v1(path, slice).ok()
+        git::unstage_paths(path, slice).ok()
     });
     unsafe { finish_buf(result, out) }
 }
@@ -557,7 +519,7 @@ pub unsafe extern "C" fn ffi_git_unstage_paths_v1(
 /// # Safety
 /// `path`, `out`, and ownership follow `ffi_git_discover`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ffi_git_unstage_all_v1(path: *const c_char, out: *mut FfiBuf) -> i32 {
+pub unsafe extern "C" fn ffi_git_unstage_all(path: *const c_char, out: *mut FfiBuf) -> i32 {
     if out.is_null() {
         return LOOKUP_FAILED;
     }
@@ -568,7 +530,7 @@ pub unsafe extern "C" fn ffi_git_unstage_all_v1(path: *const c_char, out: *mut F
     let result = catch_unwind(|| {
         let path = unsafe { CStr::from_ptr(path) };
         let path = filesystem_path(path).ok()?;
-        git::unstage_all_v1(path).ok()
+        git::unstage_all(path).ok()
     });
     unsafe { finish_buf(result, out) }
 }

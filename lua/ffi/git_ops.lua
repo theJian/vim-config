@@ -30,38 +30,30 @@ local cdef = [[
 		const char *file_path,
 		const char *old_path,
 		int32_t staged,
-		size_t max_bytes,
-		FfiBuf *out
-	);
-	int32_t ffi_git_file_fingerprint_v1(
-		const char *path,
-		const char *file_path,
-		FfiBuf *out
-	);
-	int32_t ffi_git_diff_file_v1(
-		const char *path,
-		const char *file_path,
-		const char *old_path,
-		int32_t staged,
 		int32_t untracked,
 		uint32_t context_lines,
 		size_t max_bytes,
 		FfiBuf *out
 	);
-	int32_t ffi_git_stage_paths_v1(
+	int32_t ffi_git_file_fingerprint(
+		const char *path,
+		const char *file_path,
+		FfiBuf *out
+	);
+	int32_t ffi_git_stage_paths(
 		const char *path,
 		const uint8_t *paths_mpack,
 		size_t paths_len,
 		FfiBuf *out
 	);
-	int32_t ffi_git_stage_all_v1(const char *path, FfiBuf *out);
-	int32_t ffi_git_unstage_paths_v1(
+	int32_t ffi_git_stage_all(const char *path, FfiBuf *out);
+	int32_t ffi_git_unstage_paths(
 		const char *path,
 		const uint8_t *paths_mpack,
 		size_t paths_len,
 		FfiBuf *out
 	);
-	int32_t ffi_git_unstage_all_v1(const char *path, FfiBuf *out);
+	int32_t ffi_git_unstage_all(const char *path, FfiBuf *out);
 ]]
 
 local required_symbols = {
@@ -72,12 +64,11 @@ local required_symbols = {
 	'ffi_git_stashes',
 	'ffi_git_revwalk',
 	'ffi_git_diff_file',
-	'ffi_git_file_fingerprint_v1',
-	'ffi_git_diff_file_v1',
-	'ffi_git_stage_paths_v1',
-	'ffi_git_stage_all_v1',
-	'ffi_git_unstage_paths_v1',
-	'ffi_git_unstage_all_v1',
+	'ffi_git_file_fingerprint',
+	'ffi_git_stage_paths',
+	'ffi_git_stage_all',
+	'ffi_git_unstage_paths',
+	'ffi_git_unstage_all',
 }
 
 local library_path, load_error, native_lib
@@ -127,13 +118,23 @@ local function worker(lib_path, decls, kind, dir, arg1, arg2, flag, limit)
 			rc = lib.ffi_git_stashes(dir, out)
 		elseif kind == 'revwalk' then
 			rc = lib.ffi_git_revwalk(dir, arg1 ~= '' and arg1 or nil, arg2 ~= '' and arg2 or nil, limit, out)
-		elseif kind == 'file_fingerprint_v1' then
-			rc = lib.ffi_git_file_fingerprint_v1(dir, arg1, out)
-		elseif kind == 'diff_file_v1' then
+		elseif kind == 'file_fingerprint' then
+			rc = lib.ffi_git_file_fingerprint(dir, arg1, out)
+		elseif kind == 'stage_paths' then
+			local ptr = limit > 0 and ffi.cast('const uint8_t *', arg1) or nil
+			rc = lib.ffi_git_stage_paths(dir, ptr, limit, out)
+		elseif kind == 'stage_all' then
+			rc = lib.ffi_git_stage_all(dir, out)
+		elseif kind == 'unstage_paths' then
+			local ptr = limit > 0 and ffi.cast('const uint8_t *', arg1) or nil
+			rc = lib.ffi_git_unstage_paths(dir, ptr, limit, out)
+		elseif kind == 'unstage_all' then
+			rc = lib.ffi_git_unstage_all(dir, out)
+		else
 			local staged = flag % 2
 			local untracked = math.floor(flag / 2) % 2
 			local context_lines = math.floor(flag / 4)
-			rc = lib.ffi_git_diff_file_v1(
+			rc = lib.ffi_git_diff_file(
 				dir,
 				arg1,
 				arg2 ~= '' and arg2 or nil,
@@ -143,18 +144,6 @@ local function worker(lib_path, decls, kind, dir, arg1, arg2, flag, limit)
 				limit,
 				out
 			)
-		elseif kind == 'stage_paths_v1' then
-			local ptr = limit > 0 and ffi.cast('const uint8_t *', arg1) or nil
-			rc = lib.ffi_git_stage_paths_v1(dir, ptr, limit, out)
-		elseif kind == 'stage_all_v1' then
-			rc = lib.ffi_git_stage_all_v1(dir, out)
-		elseif kind == 'unstage_paths_v1' then
-			local ptr = limit > 0 and ffi.cast('const uint8_t *', arg1) or nil
-			rc = lib.ffi_git_unstage_paths_v1(dir, ptr, limit, out)
-		elseif kind == 'unstage_all_v1' then
-			rc = lib.ffi_git_unstage_all_v1(dir, out)
-		else
-			rc = lib.ffi_git_diff_file(dir, arg1, arg2 ~= '' and arg2 or nil, flag, limit, out)
 		end
 		if rc ~= 0 then
 			return '', 'Git lookup failed (native status ' .. tonumber(rc) .. ')'
@@ -262,24 +251,6 @@ function M.diff_file(dir, req, callback)
 	local old_path = req.old_path or ''
 	assert(type(old_path) == 'string' and not old_path:find('\0', 1, true), 'req.old_path must not contain NUL bytes')
 	local staged = req.staged and 1 or 0
-	local max_bytes = tonumber(req.max_bytes) or 0
-	return enqueue('diff_file', dir, req.path, old_path, staged, max_bytes, callback)
-end
-
-function M.file_fingerprint_v1(dir, file_path, callback)
-	assert(
-		type(file_path) == 'string' and not file_path:find('\0', 1, true),
-		'file_path must be a string without NUL bytes'
-	)
-	return enqueue('file_fingerprint_v1', dir, file_path, '', 0, 0, callback)
-end
-
-function M.diff_file_v1(dir, req, callback)
-	assert(type(req) == 'table', 'req must be a table')
-	assert(type(req.path) == 'string' and not req.path:find('\0', 1, true), 'req.path must be a string without NUL bytes')
-	local old_path = req.old_path or ''
-	assert(type(old_path) == 'string' and not old_path:find('\0', 1, true), 'req.old_path must not contain NUL bytes')
-	local staged = req.staged and 1 or 0
 	local untracked = req.untracked and 1 or 0
 	local context_lines = req.context_lines
 	if context_lines == nil then
@@ -288,7 +259,15 @@ function M.diff_file_v1(dir, req, callback)
 	assert(type(context_lines) == 'number' and context_lines >= 0, 'req.context_lines must be a non-negative integer')
 	local flag = staged + (untracked * 2) + (math.floor(context_lines) * 4)
 	local max_bytes = tonumber(req.max_bytes) or 0
-	return enqueue('diff_file_v1', dir, req.path, old_path, flag, max_bytes, callback)
+	return enqueue('diff_file', dir, req.path, old_path, flag, max_bytes, callback)
+end
+
+function M.file_fingerprint(dir, file_path, callback)
+	assert(
+		type(file_path) == 'string' and not file_path:find('\0', 1, true),
+		'file_path must be a string without NUL bytes'
+	)
+	return enqueue('file_fingerprint', dir, file_path, '', 0, 0, callback)
 end
 
 local function encode_paths(paths)
@@ -306,22 +285,22 @@ local function encode_paths(paths)
 	return payload, #payload
 end
 
-function M.stage_paths_v1(dir, paths, callback)
+function M.stage_paths(dir, paths, callback)
 	local payload, len = encode_paths(paths)
-	return enqueue('stage_paths_v1', dir, payload, '', 0, len, callback)
+	return enqueue('stage_paths', dir, payload, '', 0, len, callback)
 end
 
-function M.stage_all_v1(dir, callback)
-	return enqueue('stage_all_v1', dir, '', '', 0, 0, callback)
+function M.stage_all(dir, callback)
+	return enqueue('stage_all', dir, '', '', 0, 0, callback)
 end
 
-function M.unstage_paths_v1(dir, paths, callback)
+function M.unstage_paths(dir, paths, callback)
 	local payload, len = encode_paths(paths)
-	return enqueue('unstage_paths_v1', dir, payload, '', 0, len, callback)
+	return enqueue('unstage_paths', dir, payload, '', 0, len, callback)
 end
 
-function M.unstage_all_v1(dir, callback)
-	return enqueue('unstage_all_v1', dir, '', '', 0, 0, callback)
+function M.unstage_all(dir, callback)
+	return enqueue('unstage_all', dir, '', '', 0, 0, callback)
 end
 
 return M

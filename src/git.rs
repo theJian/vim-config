@@ -172,6 +172,16 @@ struct CommitEntry {
 }
 
 #[derive(Serialize)]
+struct FileFingerprint {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workdir_oid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    index_oid: Option<String>,
+    workdir_mode: u32,
+    index_mode: u32,
+}
+
+#[derive(Serialize)]
 struct DiffLineItem {
     origin: char,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -180,6 +190,7 @@ struct DiffLineItem {
     new_lineno: Option<u32>,
     #[serde(with = "serde_bytes")]
     content: Vec<u8>,
+    eol: &'static str,
 }
 
 #[derive(Serialize)]
@@ -202,9 +213,16 @@ struct DiffFileInfo {
     status: &'static str,
     binary: bool,
     submodule: bool,
+    is_symlink: bool,
+    is_dir: bool,
+    mode_only: bool,
+    untracked: bool,
+    old_mode: u32,
+    new_mode: u32,
     truncated: bool,
     total_lines: usize,
     hunks: Vec<DiffHunkItem>,
+    fingerprint: FileFingerprint,
 }
 
 fn canonical_path_string(path: &Path) -> String {
@@ -728,221 +746,6 @@ pub(crate) fn revwalk(
     encode(&commits)
 }
 
-pub(crate) fn diff_file(
-    directory: &Path,
-    file_path: &[u8],
-    old_path: Option<&[u8]>,
-    staged: bool,
-    max_bytes: usize,
-) -> Result<Vec<u8>, Error> {
-    let repo = Repository::discover(directory)?;
-    let byte_limit = if max_bytes == 0 {
-        DEFAULT_MAX_DIFF_BYTES
-    } else {
-        max_bytes
-    };
-
-    let mut opts = DiffOptions::new();
-    opts.disable_pathspec_match(true)
-        .include_typechange(true)
-        .include_typechange_trees(true)
-        .ignore_submodules(false)
-        .context_lines(3);
-    opts.pathspec(bytes_to_path(file_path));
-    if let Some(op) = old_path
-        && !op.is_empty()
-    {
-        opts.pathspec(bytes_to_path(op));
-    }
-
-    let mut diff = if staged {
-        let head_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
-        repo.diff_tree_to_index(head_tree.as_ref(), None, Some(&mut opts))?
-    } else {
-        repo.diff_index_to_workdir(None, Some(&mut opts))?
-    };
-
-    let mut find_opts = DiffFindOptions::new();
-    find_opts.renames(true).renames_from_rewrites(true);
-    let _ = diff.find_similar(Some(&mut find_opts));
-
-    let submodules = collect_submodule_paths(&repo);
-
-    let mut target_idx = None;
-    for (idx, delta) in diff.deltas().enumerate() {
-        let np = delta.new_file().path_bytes();
-        let op = delta.old_file().path_bytes();
-        if np == Some(file_path) || op == Some(file_path) {
-            target_idx = Some(idx);
-            break;
-        }
-    }
-    if target_idx.is_none() && diff.deltas().len() > 0 {
-        target_idx = Some(0);
-    }
-
-    let Some(idx) = target_idx else {
-        return encode(&DiffFileInfo {
-            path: file_path.to_vec(),
-            old_path: old_path.filter(|p| !p.is_empty()).map(|p| p.to_vec()),
-            status: "modified",
-            binary: false,
-            submodule: submodules.contains(file_path),
-            truncated: false,
-            total_lines: 0,
-            hunks: Vec::new(),
-        });
-    };
-
-    let delta = diff
-        .get_delta(idx)
-        .ok_or_else(|| Error::from_str("missing diff delta"))?;
-    let res_path = delta
-        .new_file()
-        .path_bytes()
-        .or_else(|| delta.old_file().path_bytes())
-        .unwrap_or(file_path);
-    let res_old_path = if delta.status() == Delta::Renamed {
-        delta.old_file().path_bytes()
-    } else {
-        old_path.filter(|p| !p.is_empty())
-    };
-    let status = delta_status_name(delta.status());
-    let submodule = delta_is_submodule(Some(&delta), res_path, &submodules);
-    let binary = !submodule
-        && (delta.flags().is_binary()
-            || is_binary_index_or_head(&repo, Some(&delta))
-            || (!staged && is_binary_workdir_file(&repo, res_path)));
-
-    let mut truncated = false;
-    let mut total_lines = 0usize;
-    let mut accumulated_bytes = 0usize;
-    let mut hunks = Vec::new();
-
-    if !binary
-        && !submodule
-        && let Ok(Some(patch)) = Patch::from_diff(&diff, idx)
-    {
-        let num_hunks = patch.num_hunks();
-        'outer: for h_idx in 0..num_hunks {
-            let Ok((hunk, num_lines)) = patch.hunk(h_idx) else {
-                continue;
-            };
-            let mut header = hunk.header();
-            while header.last() == Some(&b'\n') || header.last() == Some(&b'\r') {
-                header = &header[..header.len() - 1];
-            }
-            if accumulated_bytes + header.len() > byte_limit && total_lines > 0 {
-                truncated = true;
-                break;
-            }
-            accumulated_bytes += header.len();
-
-            let mut lines = Vec::new();
-            let mut hit_limit = false;
-            for l_idx in 0..num_lines {
-                let Ok(line) = patch.line_in_hunk(h_idx, l_idx) else {
-                    continue;
-                };
-                let mut content = line.content();
-                while content.last() == Some(&b'\n') || content.last() == Some(&b'\r') {
-                    content = &content[..content.len() - 1];
-                }
-                total_lines += 1;
-                if accumulated_bytes + content.len() > byte_limit {
-                    truncated = true;
-                    hit_limit = true;
-                    break;
-                }
-                accumulated_bytes += content.len() + 1;
-                lines.push(DiffLineItem {
-                    origin: line.origin(),
-                    old_lineno: line.old_lineno(),
-                    new_lineno: line.new_lineno(),
-                    content: content.to_vec(),
-                });
-            }
-
-            hunks.push(DiffHunkItem {
-                header: header.to_vec(),
-                old_start: hunk.old_start(),
-                old_lines: hunk.old_lines(),
-                new_start: hunk.new_start(),
-                new_lines: hunk.new_lines(),
-                lines,
-            });
-            if hit_limit {
-                break 'outer;
-            }
-        }
-    }
-
-    encode(&DiffFileInfo {
-        path: res_path.to_vec(),
-        old_path: res_old_path.map(|p| p.to_vec()),
-        status,
-        binary,
-        submodule,
-        truncated,
-        total_lines,
-        hunks,
-    })
-}
-
-#[derive(Serialize)]
-struct FileFingerprint {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    workdir_oid: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    index_oid: Option<String>,
-    workdir_mode: u32,
-    index_mode: u32,
-}
-
-#[derive(Serialize)]
-struct DiffLineItemV1 {
-    origin: char,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    old_lineno: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    new_lineno: Option<u32>,
-    #[serde(with = "serde_bytes")]
-    content: Vec<u8>,
-    eol: &'static str,
-}
-
-#[derive(Serialize)]
-struct DiffHunkItemV1 {
-    #[serde(with = "serde_bytes")]
-    header: Vec<u8>,
-    old_start: u32,
-    old_lines: u32,
-    new_start: u32,
-    new_lines: u32,
-    lines: Vec<DiffLineItemV1>,
-}
-
-#[derive(Serialize)]
-struct DiffFileInfoV1 {
-    #[serde(with = "serde_bytes")]
-    path: Vec<u8>,
-    #[serde(skip_serializing_if = "Option::is_none", with = "serde_bytes")]
-    old_path: Option<Vec<u8>>,
-    status: &'static str,
-    binary: bool,
-    submodule: bool,
-    is_symlink: bool,
-    is_dir: bool,
-    mode_only: bool,
-    untracked: bool,
-    old_mode: u32,
-    new_mode: u32,
-    truncated: bool,
-    total_lines: usize,
-    hunks: Vec<DiffHunkItemV1>,
-    fingerprint: FileFingerprint,
-}
-
 fn file_mode_value(mode: FileMode) -> u32 {
     match mode {
         FileMode::Blob => 0o100644,
@@ -1045,13 +848,13 @@ fn compute_file_fingerprint(
     }
 }
 
-pub(crate) fn file_fingerprint_v1(directory: &Path, file_path: &[u8]) -> Result<Vec<u8>, Error> {
+pub(crate) fn file_fingerprint(directory: &Path, file_path: &[u8]) -> Result<Vec<u8>, Error> {
     let repo = Repository::discover(directory)?;
     let submodules = collect_submodule_paths(&repo);
     encode(&compute_file_fingerprint(&repo, file_path, &submodules))
 }
 
-fn diff_untracked_file_v1(
+fn diff_untracked_file(
     repo: &Repository,
     file_path: &[u8],
     byte_limit: usize,
@@ -1111,7 +914,7 @@ fn diff_untracked_file_v1(
                             break;
                         }
                         accumulated_bytes += content.len() + eol.len() + 1;
-                        lines.push(DiffLineItemV1 {
+                        lines.push(DiffLineItem {
                             origin: '+',
                             old_lineno: None,
                             new_lineno: Some(lineno),
@@ -1121,7 +924,7 @@ fn diff_untracked_file_v1(
                     }
                     if !lines.is_empty() {
                         let count = lines.len() as u32;
-                        hunks.push(DiffHunkItemV1 {
+                        hunks.push(DiffHunkItem {
                             header: format!("@@ -0,0 +1,{count} @@").into_bytes(),
                             old_start: 0,
                             old_lines: 0,
@@ -1135,7 +938,7 @@ fn diff_untracked_file_v1(
         }
     }
 
-    encode(&DiffFileInfoV1 {
+    encode(&DiffFileInfo {
         path: file_path.to_vec(),
         old_path: None,
         status: "new",
@@ -1154,7 +957,7 @@ fn diff_untracked_file_v1(
     })
 }
 
-pub(crate) fn diff_file_v1(
+pub(crate) fn diff_file(
     directory: &Path,
     file_path: &[u8],
     old_path: Option<&[u8]>,
@@ -1173,7 +976,7 @@ pub(crate) fn diff_file_v1(
     let fingerprint = compute_file_fingerprint(&repo, file_path, &submodules);
 
     if untracked && !staged {
-        return diff_untracked_file_v1(&repo, file_path, byte_limit, &submodules, fingerprint);
+        return diff_untracked_file(&repo, file_path, byte_limit, &submodules, fingerprint);
     }
 
     let mut opts = DiffOptions::new();
@@ -1214,7 +1017,7 @@ pub(crate) fn diff_file_v1(
     }
 
     let Some(idx) = target_idx else {
-        return encode(&DiffFileInfoV1 {
+        return encode(&DiffFileInfo {
             path: file_path.to_vec(),
             old_path: old_path.filter(|p| !p.is_empty()).map(|p| p.to_vec()),
             status: "modified",
@@ -1301,7 +1104,7 @@ pub(crate) fn diff_file_v1(
                     break;
                 }
                 accumulated_bytes += content.len() + eol.len() + 1;
-                lines.push(DiffLineItemV1 {
+                lines.push(DiffLineItem {
                     origin,
                     old_lineno: line.old_lineno(),
                     new_lineno: line.new_lineno(),
@@ -1310,7 +1113,7 @@ pub(crate) fn diff_file_v1(
                 });
             }
 
-            hunks.push(DiffHunkItemV1 {
+            hunks.push(DiffHunkItem {
                 header: header.to_vec(),
                 old_start: hunk.old_start(),
                 old_lines: hunk.old_lines(),
@@ -1332,7 +1135,7 @@ pub(crate) fn diff_file_v1(
         && new_mode != 0
         && old_mode != new_mode;
 
-    encode(&DiffFileInfoV1 {
+    encode(&DiffFileInfo {
         path: res_path.to_vec(),
         old_path: res_old_path.map(|p| p.to_vec()),
         status,
@@ -1466,7 +1269,7 @@ fn make_index_entry(path: &[u8], entry: &git2::TreeEntry<'_>) -> git2::IndexEntr
     }
 }
 
-pub(crate) fn stage_paths_v1(directory: &Path, paths_mpack: &[u8]) -> Result<Vec<u8>, Error> {
+pub(crate) fn stage_paths(directory: &Path, paths_mpack: &[u8]) -> Result<Vec<u8>, Error> {
     if paths_mpack.is_empty() {
         return encode(&WriteResult {
             ok: true,
@@ -1514,7 +1317,7 @@ pub(crate) fn stage_paths_v1(directory: &Path, paths_mpack: &[u8]) -> Result<Vec
     })
 }
 
-pub(crate) fn stage_all_v1(directory: &Path) -> Result<Vec<u8>, Error> {
+pub(crate) fn stage_all(directory: &Path) -> Result<Vec<u8>, Error> {
     let repo = match Repository::discover(directory) {
         Ok(r) => r,
         Err(err) => return encode_write_err(err.message().to_string()),
@@ -1594,7 +1397,7 @@ pub(crate) fn stage_all_v1(directory: &Path) -> Result<Vec<u8>, Error> {
     })
 }
 
-pub(crate) fn unstage_paths_v1(directory: &Path, paths_mpack: &[u8]) -> Result<Vec<u8>, Error> {
+pub(crate) fn unstage_paths(directory: &Path, paths_mpack: &[u8]) -> Result<Vec<u8>, Error> {
     if paths_mpack.is_empty() {
         return encode(&WriteResult {
             ok: true,
@@ -1661,7 +1464,7 @@ pub(crate) fn unstage_paths_v1(directory: &Path, paths_mpack: &[u8]) -> Result<V
     })
 }
 
-pub(crate) fn unstage_all_v1(directory: &Path) -> Result<Vec<u8>, Error> {
+pub(crate) fn unstage_all(directory: &Path) -> Result<Vec<u8>, Error> {
     let repo = match Repository::discover(directory) {
         Ok(r) => r,
         Err(err) => return encode_write_err(err.message().to_string()),
