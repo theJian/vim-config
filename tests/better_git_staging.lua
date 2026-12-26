@@ -643,15 +643,42 @@ local ok, err = xpcall(function()
 	local sbuf, sst = open_status(safe)
 	expand_file(sbuf, sst, 'unstaged', 's.txt')
 
-	-- Modify file on disk behind Status's back -> hunk stage must refuse & refresh.
+	-- Modify file on disk behind Status's back -> stale hunk discard fails safely & auto-refreshes.
 	write_bytes(safe .. '/s.txt', 'line 1\nline 2 STALE\nline 3\n')
 	clear_notifications()
 	api.nvim_win_set_cursor(0, { assert(find_hunk_line(sbuf, 'unstaged', 's.txt', 1)), 0 })
-	press_normal 's'
-	wait_until('stale diff refused', function()
-		return has_notification 'please retry'
+	with_select(function()
+		return 2
+	end, function()
+		press_normal 'x'
 	end)
-	assert(git_show_index(safe, 's.txt') == 'line 1\nline 2\nline 3\n')
+	wait_until('stale discard failed and refreshed', function()
+		local text = table.concat(api.nvim_buf_get_lines(sbuf, 0, -1, false), '\n')
+		return has_notification 'press $ for details' and text:find('+line 2 STALE', 1, true) ~= nil
+	end)
+	assert(read_bytes(safe .. '/s.txt') == 'line 1\nline 2 STALE\nline 3\n')
+
+	-- External index update behind Status's back -> stale hunk stage fails safely & auto-refreshes.
+	write_bytes(safe .. '/s.txt', 'line 1\nline 2 IDX_CHANGE\nline 3\n')
+	git(safe, 'add', 's.txt')
+	clear_notifications()
+	api.nvim_win_set_cursor(0, { assert(find_hunk_line(sbuf, 'unstaged', 's.txt', 1)), 0 })
+	press_normal 's'
+	wait_until('stale stage failed and refreshed', function()
+		return has_notification 'press $ for details'
+			and find_section_file_line(sbuf, 'staged', 's.txt') ~= nil
+			and find_section_file_line(sbuf, 'unstaged', 's.txt') == nil
+	end)
+	assert(git_show_index(safe, 's.txt') == 'line 1\nline 2 IDX_CHANGE\nline 3\n')
+
+	-- Reset s.txt to unstaged for the unsaved buffer prompt test.
+	git(safe, 'reset', '-q', 'HEAD', '--', 's.txt')
+	write_bytes(safe .. '/s.txt', 'line 1\nline 2 EDIT\nline 3\n')
+	status.refresh(safe)
+	wait_until('s.txt back in unstaged', function()
+		return find_section_file_line(sbuf, 'unstaged', 's.txt') ~= nil
+			and find_section_file_line(sbuf, 'staged', 's.txt') == nil
+	end)
 
 	-- Unsaved Neovim buffer prompt: Cancel aborts; Save and continue saves and stages.
 	local file_buf = vim.fn.bufadd(safe .. '/s.txt')
@@ -710,14 +737,20 @@ local ok, err = xpcall(function()
 		return text:find('+w2 LIVE_REFRESH', 1, true) ~= nil
 	end)
 
-	-- Immediate partial stage right after external write still triggers stale-diff refusal.
+	-- Immediate partial discard right after external write fails safely via git apply & refreshes.
 	write_bytes(watch_repo .. '/w.txt', 'w1\nw2 RACE_EDIT\nw3\n')
 	clear_notifications()
 	api.nvim_win_set_cursor(0, { assert(find_hunk_line(wbuf, 'unstaged', 'w.txt', 1)), 0 })
-	press_normal 's'
-	wait_until('stale diff still refused during debounce window', function()
-		return has_notification 'please retry'
+	with_select(function()
+		return 2
+	end, function()
+		press_normal 'x'
 	end)
+	wait_until('stale discard failed safely and refreshed during debounce window', function()
+		local text = table.concat(api.nvim_buf_get_lines(wbuf, 0, -1, false), '\n')
+		return has_notification 'press $ for details' and text:find('+w2 RACE_EDIT', 1, true) ~= nil
+	end)
+	assert(read_bytes(watch_repo .. '/w.txt') == 'w1\nw2 RACE_EDIT\nw3\n')
 
 	-- External git add (updating .git/index) auto-refreshes Status without FocusGained.
 	git(watch_repo, 'add', 'w.txt')

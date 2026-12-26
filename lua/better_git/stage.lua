@@ -248,32 +248,6 @@ local function check_conflict_markers(root, items, on_ready)
 	prompt_select(prompt, 'Stage anyway', on_ready)
 end
 
-local function fingerprints_match(rendered, current, mode)
-	if not rendered or not current then
-		return false
-	end
-	if mode == 'untracked' then
-		return rendered.workdir_oid == current.workdir_oid and rendered.workdir_mode == current.workdir_mode
-	elseif mode == 'staged_unstage' then
-		return rendered.index_oid == current.index_oid and rendered.index_mode == current.index_mode
-	end
-	return rendered.workdir_oid == current.workdir_oid
-		and rendered.workdir_mode == current.workdir_mode
-		and rendered.index_oid == current.index_oid
-		and rendered.index_mode == current.index_mode
-end
-
-local function check_fresh_diff(st, path, cached_diff, mode, on_fresh)
-	git_ffi.file_fingerprint(st.root, path, function(fp, err)
-		if err or not fp or not fingerprints_match(cached_diff.fingerprint, fp, mode) then
-			notify('File changed since diff was rendered; refreshing — please retry', vim.log.levels.WARN)
-			refresh_status(st)
-			return
-		end
-		on_fresh()
-	end)
-end
-
 local function build_cursor_fallback(st, target)
 	local ids = {}
 	if target.kind == 'partial' then
@@ -651,6 +625,7 @@ local function apply_patch_cli(st, argv, patch_bytes, label, action_name, opts, 
 	}, function(res)
 		if not res.ok then
 			notify(process.format_error(action_name, res), vim.log.levels.ERROR)
+			refresh_status(st)
 		end
 		if on_done then
 			on_done(res.ok, res)
@@ -669,6 +644,7 @@ local function apply_discard_staged_mixed(st, path, patch_bytes, label, on_done)
 		function(chk_idx)
 			if not chk_idx.ok then
 				notify(process.format_error('Discard staged', chk_idx), vim.log.levels.ERROR)
+				refresh_status(st)
 				on_done(false)
 				return
 			end
@@ -679,6 +655,7 @@ local function apply_discard_staged_mixed(st, path, patch_bytes, label, on_done)
 				function(chk_wt)
 					if not chk_wt.ok then
 						notify(process.format_error('Discard staged', chk_wt), vim.log.levels.ERROR)
+						refresh_status(st)
 						on_done(false)
 						return
 					end
@@ -744,69 +721,57 @@ local function execute_partial(st, action, target)
 		notify(perr or 'No changed lines selected', vim.log.levels.INFO)
 		return
 	end
-	local fp_mode = target.untracked and 'untracked'
-		or (direction == 'unstage' and 'staged_unstage' or (direction == 'discard_staged' and 'discard_staged' or 'unstaged'))
-
 	local function proceed()
-		check_fresh_diff(st, target.path, diff, fp_mode, function()
-			if st.set_cursor_fallback then
-				st.set_cursor_fallback(build_cursor_fallback(st, target))
-			end
-			local label = ('git apply (%s) %s'):format(direction, target.path)
-			if direction == 'stage' then
-				apply_patch_cli(
-					st,
-					{ 'git', 'apply', '--cached', '--unidiff-zero', '-' },
-					patch_bytes,
-					label,
-					'Stage',
-					{}
-				)
-			elseif direction == 'unstage' then
-				apply_patch_cli(
-					st,
-					{ 'git', 'apply', '--cached', '--reverse', '--unidiff-zero', '-' },
-					patch_bytes,
-					label,
-					'Unstage',
-					{}
-				)
-			elseif direction == 'discard_unstaged' then
-				apply_patch_cli(
-					st,
-					{ 'git', 'apply', '--reverse', '--unidiff-zero', '-' },
-					patch_bytes,
-					label,
-					'Discard',
-					{},
-					function(ok)
-						if ok then
-							reload_buffers(st.root, { target.path })
-						end
-					end
-				)
-			else
-				local has_unstaged = is_in_section(st, 'unstaged', target.path)
-				local done = function(ok)
+		if st.set_cursor_fallback then
+			st.set_cursor_fallback(build_cursor_fallback(st, target))
+		end
+		local label = ('git apply (%s) %s'):format(direction, target.path)
+		if direction == 'stage' then
+			apply_patch_cli(st, { 'git', 'apply', '--cached', '--unidiff-zero', '-' }, patch_bytes, label, 'Stage', {})
+		elseif direction == 'unstage' then
+			apply_patch_cli(
+				st,
+				{ 'git', 'apply', '--cached', '--reverse', '--unidiff-zero', '-' },
+				patch_bytes,
+				label,
+				'Unstage',
+				{}
+			)
+		elseif direction == 'discard_unstaged' then
+			apply_patch_cli(
+				st,
+				{ 'git', 'apply', '--reverse', '--unidiff-zero', '-' },
+				patch_bytes,
+				label,
+				'Discard',
+				{},
+				function(ok)
 					if ok then
 						reload_buffers(st.root, { target.path })
 					end
 				end
-				if has_unstaged then
-					apply_discard_staged_mixed(st, target.path, patch_bytes, label, done)
-				else
-					apply_patch_cli(
-						st,
-						{ 'git', 'apply', '--reverse', '--index', '--unidiff-zero', '-' },
-						patch_bytes,
-						label,
-						'Discard staged',
-						{},
-						done
-					)
+			)
+		else
+			local has_unstaged = is_in_section(st, 'unstaged', target.path)
+			local done = function(ok)
+				if ok then
+					reload_buffers(st.root, { target.path })
 				end
 			end
-		end)
+			if has_unstaged then
+				apply_discard_staged_mixed(st, target.path, patch_bytes, label, done)
+			else
+				apply_patch_cli(
+					st,
+					{ 'git', 'apply', '--reverse', '--index', '--unidiff-zero', '-' },
+					patch_bytes,
+					label,
+					'Discard staged',
+					{},
+					done
+				)
+			end
+		end
 	end
 
 	check_unsaved_buffers(st.root, { target.path }, function()
