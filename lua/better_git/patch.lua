@@ -236,18 +236,44 @@ function M.build(diff, opts)
 	end
 
 	local hunks = diff.hunks or {}
-	if #hunks == 0 then
-		return nil, 'No textual hunks available'
-	end
-
 	local full_file = is_full_file_selection(diff, opts)
 	local is_new = diff.status == 'new' or diff.untracked == true
 	local is_deleted = diff.status == 'deleted'
 
 	local new_path = diff.path
 	local old_path = (diff.old_path and diff.old_path ~= '') and diff.old_path or new_path
+	local is_rename = diff.status == 'renamed' and old_path ~= new_path
+
+	if #hunks == 0 then
+		if is_rename and full_file then
+			local a_ref = header_path('a', old_path)
+			local b_ref = header_path('b', new_path)
+			local out = {
+				('diff --git %s %s\n'):format(a_ref, b_ref),
+			}
+			if
+				diff.old_mode
+				and diff.new_mode
+				and diff.old_mode ~= 0
+				and diff.new_mode ~= 0
+				and diff.old_mode ~= diff.new_mode
+			then
+				out[#out + 1] = ('old mode %s\n'):format(format_mode(diff.old_mode))
+				out[#out + 1] = ('new mode %s\n'):format(format_mode(diff.new_mode))
+			end
+			out[#out + 1] = ('rename from %s\n'):format(quote_path(old_path))
+			out[#out + 1] = ('rename to %s\n'):format(quote_path(new_path))
+			return table.concat(out), nil
+		end
+		return nil, 'No textual hunks available'
+	end
+
+	-- `git apply --reverse` takes a forward-oriented patch and inverts it itself
+	-- (reversing `new file mode` into deletion and `deleted file mode` into
+	-- recreation), so full-file reverse patches keep their forward file headers.
 	local emit_new_header = is_new and (full_file or direction == 'stage')
 	local emit_del_header = is_deleted and (full_file or reverse)
+	local emit_rename_header = is_rename and (full_file or direction == 'stage')
 
 	local cum_delta = 0
 	local hunk_chunks = {}
@@ -340,9 +366,28 @@ function M.build(diff, opts)
 	end
 
 	local out = {}
-	local a_ref = header_path('a', old_path)
+	-- For partial reverse operations on a modified rename, target `new_path` on
+	-- both sides so `git apply --reverse` edits the renamed file in place
+	-- instead of undoing the rename itself.
+	local a_path = (is_rename and not emit_rename_header) and new_path or old_path
+	local a_ref = header_path('a', a_path)
 	local b_ref = header_path('b', new_path)
 	out[#out + 1] = ('diff --git %s %s\n'):format(a_ref, b_ref)
+
+	if emit_rename_header then
+		if
+			diff.old_mode
+			and diff.new_mode
+			and diff.old_mode ~= 0
+			and diff.new_mode ~= 0
+			and diff.old_mode ~= diff.new_mode
+		then
+			out[#out + 1] = ('old mode %s\n'):format(format_mode(diff.old_mode))
+			out[#out + 1] = ('new mode %s\n'):format(format_mode(diff.new_mode))
+		end
+		out[#out + 1] = ('rename from %s\n'):format(quote_path(old_path))
+		out[#out + 1] = ('rename to %s\n'):format(quote_path(new_path))
+	end
 
 	if emit_new_header then
 		out[#out + 1] = ('new file mode %s\n'):format(format_mode(diff.new_mode))

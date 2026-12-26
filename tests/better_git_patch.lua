@@ -292,6 +292,154 @@ local ok, err = xpcall(function()
 	assert(git_show_index(stg, 'both.txt'):find('^1\n2\n'))
 	local wt_both = read_bytes(stg .. '/both.txt')
 	assert(wt_both:find('^1\n2\n') and wt_both:find('10 UNSTAGED\n', 1, true))
+
+	-- 8. Pure renames and rename-with-modifications.
+	local ren_repo = temp .. '/ren_repo'
+	vim.fn.mkdir(ren_repo, 'p')
+	git(ren_repo, 'init', '-b', 'main')
+	local ren_base = {}
+	for i = 1, 16 do
+		ren_base[i] = ('row %02d'):format(i)
+	end
+	local ren_base_text = table.concat(ren_base, '\n') .. '\n'
+	write_bytes(ren_repo .. '/old.txt', ren_base_text)
+	git(ren_repo, 'add', 'old.txt')
+	git(ren_repo, 'commit', '-m', 'base')
+
+	-- Pure rename (0 hunks): hunk selection fails; whole_file emits rename headers.
+	git(ren_repo, 'mv', 'old.txt', 'new.txt')
+	local pure_ren = fetch_diff(ren_repo, { path = 'new.txt', old_path = 'old.txt', staged = true })
+	assert(pure_ren.status == 'renamed' and pure_ren.old_path == 'old.txt' and #pure_ren.hunks == 0)
+	local pr_nil, pr_err = patch.build(pure_ren, { direction = 'unstage', hunk_index = 1 })
+	assert(pr_nil == nil and pr_err == 'No textual hunks available')
+
+	local pr_full, pr_fe = patch.build(pure_ren, { direction = 'unstage', whole_file = true })
+	assert(not pr_fe and pr_full:find('rename from old.txt\nrename to new.txt\n', 1, true))
+	apply_patch(ren_repo, pr_full, { '--cached', '--reverse' })
+	assert(git_show_index(ren_repo, 'old.txt') == ren_base_text)
+	local show_new_gone = vim.system({ 'git', '-C', ren_repo, 'show', ':new.txt' }, { text = true }):wait()
+	assert(show_new_gone.code ~= 0)
+
+	-- Pure rename + unstaged edit: discard_staged restores old.txt with unstaged edit intact.
+	git(ren_repo, 'reset', '-q', '--hard', 'HEAD')
+	vim.fn.delete(ren_repo .. '/new.txt')
+	git(ren_repo, 'mv', 'old.txt', 'new.txt')
+	local ren_wt = vim.deepcopy(ren_base)
+	ren_wt[1] = 'row 01 UNSTAGED'
+	local ren_wt_text = table.concat(ren_wt, '\n') .. '\n'
+	write_bytes(ren_repo .. '/new.txt', ren_wt_text)
+	local pure_ren_mixed = fetch_diff(ren_repo, { path = 'new.txt', old_path = 'old.txt', staged = true })
+	local pr_disc, pr_de = patch.build(pure_ren_mixed, { direction = 'discard_staged', whole_file = true })
+	assert(not pr_de and pr_disc:find('rename from old.txt\nrename to new.txt\n', 1, true))
+	apply_patch(ren_repo, pr_disc, { '--reverse', '--cached', '--check' })
+	apply_patch(ren_repo, pr_disc, { '--reverse', '--check' })
+	apply_patch(ren_repo, pr_disc, { '--reverse', '--cached' })
+	apply_patch(ren_repo, pr_disc, { '--reverse' })
+	assert(git_show_index(ren_repo, 'old.txt') == ren_base_text)
+	assert(read_bytes(ren_repo .. '/old.txt') == ren_wt_text)
+	assert(vim.fn.filereadable(ren_repo .. '/new.txt') == 0)
+
+	-- Rename with modifications (2 hunks): staged partial unstage, staged partial
+	-- discard_staged, staged full unstage, and forward partial stage of a rename diff.
+	git(ren_repo, 'reset', '-q', '--hard', 'HEAD')
+	local ren_mod = vim.deepcopy(ren_base)
+	ren_mod[1] = 'row 01 MOD'
+	ren_mod[16] = 'row 16 MOD'
+	local ren_mod_text = table.concat(ren_mod, '\n') .. '\n'
+	vim.fn.rename(ren_repo .. '/old.txt', ren_repo .. '/new.txt')
+	write_bytes(ren_repo .. '/new.txt', ren_mod_text)
+	git(ren_repo, 'add', '-A')
+
+	local staged_ren = fetch_diff(ren_repo, { path = 'new.txt', old_path = 'old.txt', staged = true })
+	assert(staged_ren.status == 'renamed' and #staged_ren.hunks == 2)
+
+	-- Partial forward stage of a rename diff (e.g. from diff/stash/commit callers).
+	git(ren_repo, 'reset', '-q', 'HEAD')
+	local p_ren_stage1, rs1_e = patch.build(staged_ren, { direction = 'stage', hunk_index = 1 })
+	assert(not rs1_e and p_ren_stage1:find('rename from old.txt\nrename to new.txt\n', 1, true))
+	apply_patch(ren_repo, p_ren_stage1, { '--cached' })
+	local idx_ren1 = git_show_index(ren_repo, 'new.txt')
+	assert(idx_ren1:find('row 01 MOD\n', 1, true) and idx_ren1:find('row 16\n', 1, true))
+	assert(not idx_ren1:find('row 16 MOD', 1, true))
+
+	-- Stage both hunks, then partial unstage hunk 1 (must keep rename intact).
+	git(ren_repo, 'add', '-A')
+	staged_ren = fetch_diff(ren_repo, { path = 'new.txt', old_path = 'old.txt', staged = true })
+	assert(staged_ren.status == 'renamed' and #staged_ren.hunks == 2)
+	local p_ren_un1, ru1_e = patch.build(staged_ren, { direction = 'unstage', hunk_index = 1 })
+	assert(not ru1_e and not p_ren_un1:find('rename from', 1, true))
+	assert(p_ren_un1:find('diff --git a/new.txt b/new.txt\n', 1, true))
+	apply_patch(ren_repo, p_ren_un1, { '--cached', '--reverse' })
+	local idx_ren_after_un1 = git_show_index(ren_repo, 'new.txt')
+	assert(idx_ren_after_un1:find('^row 01\n') and idx_ren_after_un1:find('row 16 MOD\n', 1, true))
+
+	-- Re-stage both hunks, then partial discard_staged hunk 1 (must keep rename intact).
+	git(ren_repo, 'add', '-A')
+	staged_ren = fetch_diff(ren_repo, { path = 'new.txt', old_path = 'old.txt', staged = true })
+	local p_ren_ds1, rd1_e = patch.build(staged_ren, { direction = 'discard_staged', hunk_index = 1 })
+	assert(not rd1_e and not p_ren_ds1:find('rename from', 1, true))
+	apply_patch(ren_repo, p_ren_ds1, { '--reverse', '--index' })
+	local idx_ren_ds1 = git_show_index(ren_repo, 'new.txt')
+	local wt_ren_ds1 = read_bytes(ren_repo .. '/new.txt')
+	assert(idx_ren_ds1:find('^row 01\n') and idx_ren_ds1:find('row 16 MOD\n', 1, true))
+	assert(wt_ren_ds1:find('^row 01\n') and wt_ren_ds1:find('row 16 MOD\n', 1, true))
+
+	-- Full unstage of modified rename restores old.txt in index and removes new.txt from index.
+	staged_ren = fetch_diff(ren_repo, { path = 'new.txt', old_path = 'old.txt', staged = true })
+	local p_ren_un_all, rua_e = patch.build(staged_ren, { direction = 'unstage', whole_file = true })
+	assert(not rua_e and p_ren_un_all:find('rename from old.txt\nrename to new.txt\n', 1, true))
+	apply_patch(ren_repo, p_ren_un_all, { '--cached', '--reverse' })
+	assert(git_show_index(ren_repo, 'old.txt') == ren_base_text)
+	local show_new_un = vim.system({ 'git', '-C', ren_repo, 'show', ':new.txt' }, { text = true }):wait()
+	assert(show_new_un.code ~= 0)
+
+	-- 9. Reverse/discard new-file and untracked-file cases with real git apply.
+	local new_repo = temp .. '/new_discard'
+	vim.fn.mkdir(new_repo, 'p')
+	git(new_repo, 'init', '-b', 'main')
+	write_bytes(new_repo .. '/seed.txt', 'seed\n')
+	git(new_repo, 'add', 'seed.txt')
+	git(new_repo, 'commit', '-m', 'seed')
+
+	-- Staged new file full unstage: forward `new file mode` + `--cached --reverse`.
+	write_bytes(new_repo .. '/added.txt', 'a1\na2\na3\n')
+	git(new_repo, 'add', 'added.txt')
+	local sn_full = fetch_diff(new_repo, { path = 'added.txt', staged = true })
+	local p_sn_un, snu_e = patch.build(sn_full, { direction = 'unstage', whole_file = true })
+	assert(not snu_e and p_sn_un:find('new file mode', 1, true))
+	apply_patch(new_repo, p_sn_un, { '--cached', '--reverse' })
+	local show_added_un = vim.system({ 'git', '-C', new_repo, 'show', ':added.txt' }, { text = true }):wait()
+	assert(show_added_un.code ~= 0)
+	assert(read_bytes(new_repo .. '/added.txt') == 'a1\na2\na3\n')
+
+	-- Staged new file full discard_staged: forward `new file mode` + `--reverse --index`.
+	git(new_repo, 'add', 'added.txt')
+	sn_full = fetch_diff(new_repo, { path = 'added.txt', staged = true })
+	local p_sn_ds, snd_e = patch.build(sn_full, { direction = 'discard_staged', whole_file = true })
+	assert(not snd_e and p_sn_ds:find('new file mode', 1, true))
+	apply_patch(new_repo, p_sn_ds, { '--reverse', '--index' })
+	local show_added_ds = vim.system({ 'git', '-C', new_repo, 'show', ':added.txt' }, { text = true }):wait()
+	assert(show_added_ds.code ~= 0)
+	assert(vim.fn.filereadable(new_repo .. '/added.txt') == 0)
+
+	-- Untracked file full discard_unstaged: forward `new file mode` + `--reverse` deletes file.
+	write_bytes(new_repo .. '/untr_full.txt', 'u1\nu2\n')
+	local uf = fetch_diff(new_repo, { path = 'untr_full.txt', untracked = true })
+	local p_uf, uf_e = patch.build(uf, { direction = 'discard_unstaged', whole_file = true })
+	assert(not uf_e and p_uf:find('new file mode', 1, true))
+	apply_patch(new_repo, p_uf, { '--reverse' })
+	assert(vim.fn.filereadable(new_repo .. '/untr_full.txt') == 0)
+
+	-- Untracked file partial discard_unstaged: omits `new file mode`, removes only selected line.
+	write_bytes(new_repo .. '/untr_part.txt', 'u1\nu2\nu3\n')
+	local up = fetch_diff(new_repo, { path = 'untr_part.txt', untracked = true })
+	local p_up, up_e = patch.build(up, {
+		direction = 'discard_unstaged',
+		selected_lines = { [1] = { [2] = true } },
+	})
+	assert(not up_e and not p_up:find('new file mode', 1, true))
+	apply_patch(new_repo, p_up, { '--reverse' })
+	assert(read_bytes(new_repo .. '/untr_part.txt') == 'u1\nu3\n')
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')
@@ -299,5 +447,5 @@ if not ok then
 	io.stderr:write(err .. '\n')
 	vim.cmd 'cquit'
 end
-print 'PASS: better_git.patch (context 0/1/3, multi-hunk, CRLF, no-EOF-newline, untracked, deletion, dash paths, discard_staged)'
+print 'PASS: better_git.patch (context 0/1/3, multi-hunk, CRLF, no-EOF-newline, untracked, deletion, dash paths, discard_staged, renames, reverse new/untracked)'
 vim.cmd 'qa!'
