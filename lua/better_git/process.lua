@@ -149,16 +149,47 @@ local function push_entry(repo, entry)
 	return key
 end
 
+---Format a single concise user-facing error line for a failed CLI or native
+---operation while keeping full output inspectable in `$`.
+---@param action string Short operation name (e.g. `'Stage hunk'`)
+---@param res { code?: integer, stderr?: string, stdout?: string, error?: string }
+---@return string
+function M.format_error(action, res)
+	local detail
+	local chunks = { res.stderr, res.error, res.stdout }
+	for i = 1, 3 do
+		local chunk = chunks[i]
+		if chunk and chunk ~= '' then
+			local normalized = chunk:gsub('\r\n', '\n')
+			for _, line in ipairs(vim.split(normalized, '\n', { plain = true })) do
+				local trimmed = vim.trim(line)
+				if trimmed ~= '' then
+					detail = trimmed
+					break
+				end
+			end
+			if detail then
+				break
+			end
+		end
+	end
+	if not detail then
+		detail = 'exit ' .. tostring(res.code or -1)
+	end
+	return ('%s failed: %s (press $ for details)'):format(action, detail)
+end
+
 ---Run a mutating Git CLI command asynchronously using an argv list.
 ---Records the entry newest-first in the repository's Process log and emits
 ---`User BetterGitChanged` upon completion (when `opts.notify ~= false`).
 ---@param repo string Canonical repository root
 ---@param argv string[] Argument vector (e.g. `{ 'git', 'init' }`)
----@param opts? { cwd?: string, label?: string, env?: table<string, string>, notify?: boolean }
+---@param opts? { cwd?: string, label?: string, env?: table<string, string>, notify?: boolean, stdin?: string|string[], text?: boolean }
 ---@param cb? fun(result: { ok: boolean, code: integer, stdout: string, stderr: string, duration_ms: number })
 function M.run_cli(repo, argv, opts, cb)
 	assert(type(argv) == 'table' and #argv > 0, 'argv must be a non-empty list')
 	opts = opts or {}
+	local use_text = opts.text == nil and true or opts.text
 	local key = normalize_repo(repo)
 	next_id = next_id + 1
 	local entry = {
@@ -178,7 +209,8 @@ function M.run_cli(repo, argv, opts, cb)
 	vim.system(argv, {
 		cwd = opts.cwd or key,
 		env = opts.env,
-		text = true,
+		stdin = opts.stdin,
+		text = use_text,
 	}, function(res)
 		local duration_ms = (vim.uv.hrtime() - start_ns) / 1e6
 		vim.schedule(function()
