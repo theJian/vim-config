@@ -189,9 +189,10 @@ Safety rules:
 - Visual-mode actions exit visual mode automatically.
 - Incompatible visual mixes (e.g. `Staged changes` with `Unstaged changes` or
   `Untracked files`) are refused with a short message.
-- Hunk and line actions verify the file's content/mode fingerprint before
-  mutating; if changed since render, the action is refused, Status refreshes,
-  and the user is asked to retry.
+- Hunk and line actions run `git apply` directly on the rendered patch. If
+  `git apply` fails (including failed `--check` pre-checks on staged
+  discards), Better Git shows a concise error (full output in `$`) and
+  automatically refreshes Status so you see the live diff and can retry.
 - Modified Neovim buffers matching target paths prompt with `Cancel` and
   `Save and continue` before mutating.
 - Conflicted files without markers (`<<<<<<<`, `=======`, `>>>>>>>`) resolve
@@ -206,10 +207,9 @@ Status refreshes on `gr`, after mutating Better Git operations
 (150 ms) for files inside the repository. While open, Status also watches
 currently expanded files and repository metadata (`index`, `HEAD`) via
 `uv.fs_event` (debounced at 150 ms) so external edits refresh automatically
-without waiting for `FocusGained`; the pre-action fingerprint check remains as
-a guard against the async race window. Writes outside the repository are
-ignored. Cursor position (same section, file, hunk, or diff line, or nearest
-neighbour) and fold states survive refreshes.
+without waiting for `FocusGained`. Writes outside the repository are ignored.
+Cursor position (same section, file, hunk, or diff line, or nearest neighbour)
+and fold states survive refreshes.
 
 ==============================================================================
 PROCESS LOG			       *better-start-nvim-better-git-process*
