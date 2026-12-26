@@ -124,11 +124,11 @@ STRUCTURED QUERIES API			    *better-start-nvim-ffi-queries*
 
 `ffi.git` exposes generic, reusable structured queries implemented in
 `lua/ffi/git_ops.lua` and loaded lazily on first call. Every function executes
-on a libuv worker thread, returns an 8-byte `uintptr_t` pointer to a
-Rust-allocated `FfiBuf` containing MessagePack bytes, decodes it on Neovim's
-main thread with built-in C `vim.mpack.decode`, and immediately releases the
-buffer with `ffi_git_free`. Absent optional keys are omitted so Lua receives
-plain `nil`.
+on a libuv worker thread, writes a Rust-allocated MessagePack byte slice
+descriptor into a stack `FfiBuf`, transfers those 16 raw descriptor bytes to
+Neovim's main thread, decodes with built-in C `vim.mpack.decode`, and
+immediately releases the slice with `ffi_git_free`. Absent optional keys are
+omitted so Lua receives plain `nil`.
 
 discover({dir}, {callback})		   *better-start-nvim-ffi.git.discover()*
     Resolves the repository containing `dir` (supporting parent search, linked
@@ -169,12 +169,12 @@ BOUNDARY AND INTEGRATION		      *better-start-nvim-ffi-boundary*
 resolves the library and checks the Git branch and status symbols;
 `lua/ffi/git.lua` manages caller-owned request buffers for `branch()` and
 `status()` and lazily forwards structured queries to `lua/ffi/git_ops.lua`.
-Structured query workers transfer raw `uintptr_t` pointer bytes (never Lua
-numbers, avoiding 53-bit IEEE-754 truncation), decode MessagePack with
-`vim.mpack.decode`, and release every `FfiBuf` via `ffi_git_free` before
-scheduling the Lua callback. The loader retains the library handle for the
-module's lifetime; workers load their own handles. Rebuild the library after
-changing native code or its Lua calling contract.
+Structured query workers transfer the 16-byte `FfiBuf` descriptor (`{ ptr, len }`)
+as raw bytes (never Lua numbers, avoiding 53-bit IEEE-754 truncation), decode
+MessagePack with `vim.mpack.decode`, and release every slice via `ffi_git_free`
+before scheduling the Lua callback. The loader retains the library handle for
+the module's lifetime; workers load their own handles. Rebuild the library
+after changing native code or its Lua calling contract.
 
 ==============================================================================
 C ABI						   *better-start-nvim-ffi-abi*
@@ -216,11 +216,12 @@ remain valid and non-overlapping throughout the call. A successful call writes
 both the NUL-terminated branch text and all counts. Null pointers are rejected;
 failed calls leave outputs unchanged. Discard both outputs on failure.
 
-Structured queries share one `FfiBuf` return type containing MessagePack
-bytes, or return NULL on failure. When `out_status` is non-NULL, it receives
-`0` on success, `-1` on lookup/argument failure, or `-3` on a caught Rust
-panic. Every non-NULL return pointer must be released exactly once with
-`ffi_git_free`; passing NULL is a safe no-op.
+Every structured query returns `int32_t` (`0` on success, `-1` on
+lookup/argument failure, or `-3` on a caught Rust panic) and writes a
+Rust-allocated MessagePack byte slice descriptor into the caller-owned `out`
+`FfiBuf`. On failure, `*out` is zeroed when non-NULL. On success, release
+`*out` exactly once with `ffi_git_free`, which frees the slice and zeroes
+`*buf`.
 
 >c
     typedef struct {
@@ -237,25 +238,26 @@ ffi_git_free()					  *better-start-nvim-ffi_git_free()*
 >c
     void ffi_git_free(FfiBuf *buf);
 <
-Releases an `FfiBuf` returned by any structured query export. NULL is a no-op.
+Releases the byte slice owned by `*buf` and zeroes `*buf`. NULL and
+already-empty `FfiBuf` values are safe no-ops.
 
 ffi_git_discover()		     *better-start-nvim-ffi_git_discover()*
 >c
-    FfiBuf *ffi_git_discover(const char *path, int32_t *out_status);
+    int32_t ffi_git_discover(const char *path, FfiBuf *out);
 <
 Discovers the repository containing `path` and encodes `{ root, git_dir, bare }`.
-Status codes and ownership follow the rules above.
+Return codes and ownership follow the rules above.
 
 ffi_git_head()				 *better-start-nvim-ffi_git_head()*
 >c
-    FfiBuf *ffi_git_head(const char *path, int32_t *out_status);
+    int32_t ffi_git_head(const char *path, FfiBuf *out);
 <
 Encodes `{ root, git_dir, bare, head, [upstream], [push] }`. Supports bare
 repos, unborn branches, and detached HEAD.
 
 ffi_git_changes()		      *better-start-nvim-ffi_git_changes()*
 >c
-    FfiBuf *ffi_git_changes(const char *path, int32_t *out_status);
+    int32_t ffi_git_changes(const char *path, FfiBuf *out);
 <
 Encodes `{ untracked, unstaged, staged }` arrays of file entry maps
 (`{ path, [old_path], status, binary, submodule }`). Bare repositories return
@@ -263,15 +265,15 @@ empty arrays.
 
 ffi_git_stashes()		      *better-start-nvim-ffi_git_stashes()*
 >c
-    FfiBuf *ffi_git_stashes(const char *path, int32_t *out_status);
+    int32_t ffi_git_stashes(const char *path, FfiBuf *out);
 <
 Encodes an array of `{ index, oid, short_oid, message }` stash maps.
 
 ffi_git_revwalk()		      *better-start-nvim-ffi_git_revwalk()*
 >c
-    FfiBuf *ffi_git_revwalk(const char *path, const char *include_ref,
+    int32_t ffi_git_revwalk(const char *path, const char *include_ref,
                             const char *exclude_ref, size_t limit,
-                            int32_t *out_status);
+                            FfiBuf *out);
 <
 Walks commits reachable from `include_ref` (defaults to `"HEAD"` when NULL or
 empty), optionally excluding `exclude_ref`, up to `limit` (default 500 when
@@ -279,9 +281,9 @@ empty), optionally excluding `exclude_ref`, up to `limit` (default 500 when
 
 ffi_git_diff_file()		    *better-start-nvim-ffi_git_diff_file()*
 >c
-    FfiBuf *ffi_git_diff_file(const char *path, const char *file_path,
+    int32_t ffi_git_diff_file(const char *path, const char *file_path,
                               const char *old_path, int32_t staged,
-                              size_t max_bytes, int32_t *out_status);
+                              size_t max_bytes, FfiBuf *out);
 <
 Encodes a structured single-file diff map using literal path matching
 (`disable_pathspec_match(true)`). `staged != 0` diffs `HEAD -> index`;

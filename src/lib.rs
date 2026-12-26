@@ -2,12 +2,14 @@
 //! through LuaJIT FFI. Lua callers use `require('ffi.git')` to run lookups in
 //! libuv workers and receive results on Neovim's main loop.
 //!
-//! `ffi_git_branch` and `ffi_git_status` write into caller-owned buffers.
-//! Structured queries (`ffi_git_discover`, `ffi_git_head`, `ffi_git_changes`,
-//! `ffi_git_stashes`, `ffi_git_revwalk`, and `ffi_git_diff_file`) return a
-//! Rust-allocated `FfiBuf` containing MessagePack bytes, transferred across
-//! worker threads by pointer, decoded with `vim.mpack.decode`, and released
-//! with the single `ffi_git_free` destructor.
+//! Every exported lookup returns an `int32_t` status code (`0` on success,
+//! `-1` on lookup/argument failure, `-2` when a caller-owned branch buffer is
+//! too small, `-3` on a caught Rust panic). `ffi_git_branch` and
+//! `ffi_git_status` write into caller-owned buffers. Structured queries
+//! (`ffi_git_discover`, `ffi_git_head`, `ffi_git_changes`, `ffi_git_stashes`,
+//! `ffi_git_revwalk`, and `ffi_git_diff_file`) write a Rust-allocated
+//! MessagePack byte slice descriptor into a caller-provided `FfiBuf *out`,
+//! decoded with `vim.mpack.decode` and released with `ffi_git_free`.
 //!
 //! Build with `cargo build --release` before importing the Lua wrapper, and
 //! restart Neovim after building or replacing the library.
@@ -25,37 +27,46 @@ const LOOKUP_FAILED: i32 = -1;
 const BUFFER_TOO_SMALL: i32 = -2;
 const PANICKED: i32 = -3;
 
-/// Rust-allocated byte buffer returned across the C ABI and freed with `ffi_git_free`.
+/// Descriptor for a Rust-allocated byte slice written into caller-owned storage.
+/// Release with `ffi_git_free`, which frees the slice and zeroes `*buf`.
 #[repr(C)]
+#[derive(Copy, Clone)]
 pub struct FfiBuf {
     pub ptr: *const u8,
     pub len: usize,
 }
 
 impl FfiBuf {
-    fn from_vec(bytes: Vec<u8>) -> *mut Self {
-        let (ptr, len) = if bytes.is_empty() {
-            (std::ptr::null(), 0)
-        } else {
-            let len = bytes.len();
-            let ptr = Box::into_raw(bytes.into_boxed_slice())
-                .cast::<u8>()
-                .cast_const();
-            (ptr, len)
-        };
-        Box::into_raw(Box::new(Self { ptr, len }))
+    const EMPTY: Self = Self {
+        ptr: std::ptr::null(),
+        len: 0,
+    };
+
+    fn from_vec(bytes: Vec<u8>) -> Self {
+        if bytes.is_empty() {
+            return Self::EMPTY;
+        }
+        let len = bytes.len();
+        let ptr = Box::into_raw(bytes.into_boxed_slice())
+            .cast::<u8>()
+            .cast_const();
+        Self { ptr, len }
     }
 
     unsafe fn free(buf: *mut Self) {
         if buf.is_null() {
             return;
         }
-        let owned = unsafe { Box::from_raw(buf) };
-        if !owned.ptr.is_null() {
+        let slot = unsafe { &mut *buf };
+        let ptr = slot.ptr;
+        let len = slot.len;
+        slot.ptr = std::ptr::null();
+        slot.len = 0;
+        if !ptr.is_null() {
             unsafe {
                 drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                    owned.ptr.cast_mut(),
-                    owned.len,
+                    ptr.cast_mut(),
+                    len,
                 )));
             }
         }
@@ -76,37 +87,30 @@ fn filesystem_path(path: &CStr) -> Result<&Path, git2::Error> {
     }
 }
 
-unsafe fn write_status(out_status: *mut i32, code: i32) {
-    if !out_status.is_null() {
-        unsafe { out_status.write(code) };
-    }
-}
-
-unsafe fn finish_buf(
-    result: std::thread::Result<Option<Vec<u8>>>,
-    out_status: *mut i32,
-) -> *mut FfiBuf {
+unsafe fn finish_buf(result: std::thread::Result<Option<Vec<u8>>>, out: *mut FfiBuf) -> i32 {
     match result {
         Ok(Some(bytes)) => {
-            unsafe { write_status(out_status, OK) };
-            FfiBuf::from_vec(bytes)
+            unsafe { out.write(FfiBuf::from_vec(bytes)) };
+            OK
         }
         Ok(None) => {
-            unsafe { write_status(out_status, LOOKUP_FAILED) };
-            std::ptr::null_mut()
+            unsafe { out.write(FfiBuf::EMPTY) };
+            LOOKUP_FAILED
         }
         Err(_) => {
-            unsafe { write_status(out_status, PANICKED) };
-            std::ptr::null_mut()
+            unsafe { out.write(FfiBuf::EMPTY) };
+            PANICKED
         }
     }
 }
 
-/// Releases an `FfiBuf` returned by any structured query export. Null is a no-op.
+/// Releases the byte slice owned by `*buf` and zeroes `*buf`.
+/// Safe to call with NULL or an already-empty `FfiBuf` (no-op).
 ///
 /// # Safety
-/// `buf` must be null or a live pointer previously returned by this library
-/// that has not already been freed.
+/// `buf` must be null or point to writable, aligned storage for one `FfiBuf`
+/// containing either `{ NULL, 0 }` or a live descriptor produced by this
+/// library that has not already been freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ffi_git_free(buf: *mut FfiBuf) {
     let _ = catch_unwind(|| unsafe { FfiBuf::free(buf) });
@@ -197,98 +201,107 @@ pub unsafe extern "C" fn ffi_git_status(
     .unwrap_or(PANICKED)
 }
 
-/// Discovers the Git repository containing `path` and returns a MessagePack
-/// `FfiBuf` for `{ root, git_dir, bare }`. Writes `0` on success, `-1` on
-/// lookup/argument failure, or `-3` on a caught panic to `out_status` when
-/// non-null. Returns null on error.
+/// Discovers the Git repository containing `path` and writes a MessagePack
+/// `{ root, git_dir, bare }` descriptor into `out`. Returns `0` on success,
+/// `-1` on lookup/argument failure, or `-3` on a caught Rust panic. On failure,
+/// `*out` is zeroed when non-null.
 ///
 /// # Safety
 /// `path` must point to a readable NUL-terminated filesystem path.
-/// `out_status`, when non-null, must point to writable aligned storage for one `i32`.
-/// Non-null return pointers must be released once with `ffi_git_free`.
+/// `out` must point to writable, aligned storage for one `FfiBuf`.
+/// On success, release `*out` once with `ffi_git_free`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ffi_git_discover(
-    path: *const c_char,
-    out_status: *mut i32,
-) -> *mut FfiBuf {
+pub unsafe extern "C" fn ffi_git_discover(path: *const c_char, out: *mut FfiBuf) -> i32 {
+    if out.is_null() {
+        return LOOKUP_FAILED;
+    }
     if path.is_null() {
-        unsafe { write_status(out_status, LOOKUP_FAILED) };
-        return std::ptr::null_mut();
+        unsafe { out.write(FfiBuf::EMPTY) };
+        return LOOKUP_FAILED;
     }
     let result = catch_unwind(|| {
         let path = unsafe { CStr::from_ptr(path) };
         let path = filesystem_path(path).ok()?;
         git::discover(path).ok()
     });
-    unsafe { finish_buf(result, out_status) }
+    unsafe { finish_buf(result, out) }
 }
 
 /// Queries HEAD, repository path metadata, upstream, and distinct push target
-/// as a MessagePack `FfiBuf`. Supports bare repos, unborn branches, and
-/// detached HEAD. Status codes and ownership follow `ffi_git_discover`.
+/// as MessagePack into `out`. Supports bare repos, unborn branches, and
+/// detached HEAD. Return codes and ownership follow `ffi_git_discover`.
 ///
 /// # Safety
-/// `path`, `out_status`, and ownership follow `ffi_git_discover`.
+/// `path`, `out`, and ownership follow `ffi_git_discover`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ffi_git_head(path: *const c_char, out_status: *mut i32) -> *mut FfiBuf {
+pub unsafe extern "C" fn ffi_git_head(path: *const c_char, out: *mut FfiBuf) -> i32 {
+    if out.is_null() {
+        return LOOKUP_FAILED;
+    }
     if path.is_null() {
-        unsafe { write_status(out_status, LOOKUP_FAILED) };
-        return std::ptr::null_mut();
+        unsafe { out.write(FfiBuf::EMPTY) };
+        return LOOKUP_FAILED;
     }
     let result = catch_unwind(|| {
         let path = unsafe { CStr::from_ptr(path) };
         let path = filesystem_path(path).ok()?;
         git::head(path).ok()
     });
-    unsafe { finish_buf(result, out_status) }
+    unsafe { finish_buf(result, out) }
 }
 
 /// Queries categorized untracked, unstaged, and staged working-tree/index
-/// changes as a MessagePack `FfiBuf`. Bare repositories return empty arrays.
-/// Status codes and ownership follow `ffi_git_discover`.
+/// changes as MessagePack into `out`. Bare repositories return empty arrays.
+/// Return codes and ownership follow `ffi_git_discover`.
 ///
 /// # Safety
-/// `path`, `out_status`, and ownership follow `ffi_git_discover`.
+/// `path`, `out`, and ownership follow `ffi_git_discover`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ffi_git_changes(path: *const c_char, out_status: *mut i32) -> *mut FfiBuf {
+pub unsafe extern "C" fn ffi_git_changes(path: *const c_char, out: *mut FfiBuf) -> i32 {
+    if out.is_null() {
+        return LOOKUP_FAILED;
+    }
     if path.is_null() {
-        unsafe { write_status(out_status, LOOKUP_FAILED) };
-        return std::ptr::null_mut();
+        unsafe { out.write(FfiBuf::EMPTY) };
+        return LOOKUP_FAILED;
     }
     let result = catch_unwind(|| {
         let path = unsafe { CStr::from_ptr(path) };
         let path = filesystem_path(path).ok()?;
         git::changes(path).ok()
     });
-    unsafe { finish_buf(result, out_status) }
+    unsafe { finish_buf(result, out) }
 }
 
-/// Queries stash entries as a MessagePack `FfiBuf`. Status codes and ownership
+/// Queries stash entries as MessagePack into `out`. Return codes and ownership
 /// follow `ffi_git_discover`.
 ///
 /// # Safety
-/// `path`, `out_status`, and ownership follow `ffi_git_discover`.
+/// `path`, `out`, and ownership follow `ffi_git_discover`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ffi_git_stashes(path: *const c_char, out_status: *mut i32) -> *mut FfiBuf {
+pub unsafe extern "C" fn ffi_git_stashes(path: *const c_char, out: *mut FfiBuf) -> i32 {
+    if out.is_null() {
+        return LOOKUP_FAILED;
+    }
     if path.is_null() {
-        unsafe { write_status(out_status, LOOKUP_FAILED) };
-        return std::ptr::null_mut();
+        unsafe { out.write(FfiBuf::EMPTY) };
+        return LOOKUP_FAILED;
     }
     let result = catch_unwind(|| {
         let path = unsafe { CStr::from_ptr(path) };
         let path = filesystem_path(path).ok()?;
         git::stashes(path).ok()
     });
-    unsafe { finish_buf(result, out_status) }
+    unsafe { finish_buf(result, out) }
 }
 
 /// Walks commits reachable from `include_ref` (defaults to `"HEAD"` when null
 /// or empty), optionally excluding `exclude_ref`, up to `limit` (default 500
-/// when 0) and returns a MessagePack `FfiBuf`. Status codes and ownership
-/// follow `ffi_git_discover`.
+/// when 0), writing MessagePack into `out`. Return codes and ownership follow
+/// `ffi_git_discover`.
 ///
 /// # Safety
-/// `path`, `out_status`, and ownership follow `ffi_git_discover`.
+/// `path`, `out`, and ownership follow `ffi_git_discover`.
 /// `include_ref` and `exclude_ref`, when non-null, must be valid NUL-terminated UTF-8 strings.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ffi_git_revwalk(
@@ -296,11 +309,14 @@ pub unsafe extern "C" fn ffi_git_revwalk(
     include_ref: *const c_char,
     exclude_ref: *const c_char,
     limit: usize,
-    out_status: *mut i32,
-) -> *mut FfiBuf {
+    out: *mut FfiBuf,
+) -> i32 {
+    if out.is_null() {
+        return LOOKUP_FAILED;
+    }
     if path.is_null() {
-        unsafe { write_status(out_status, LOOKUP_FAILED) };
-        return std::ptr::null_mut();
+        unsafe { out.write(FfiBuf::EMPTY) };
+        return LOOKUP_FAILED;
     }
     let result = catch_unwind(|| {
         let path = unsafe { CStr::from_ptr(path) };
@@ -317,19 +333,19 @@ pub unsafe extern "C" fn ffi_git_revwalk(
         };
         git::revwalk(path, include, exclude, limit).ok()
     });
-    unsafe { finish_buf(result, out_status) }
+    unsafe { finish_buf(result, out) }
 }
 
-/// Queries a structured single-file diff as a MessagePack `FfiBuf` using literal
-/// path matching (`disable_pathspec_match(true)`). `staged != 0` diffs
+/// Queries a structured single-file diff as MessagePack into `out` using
+/// literal path matching (`disable_pathspec_match(true)`). `staged != 0` diffs
 /// `HEAD -> index`; `staged == 0` diffs `index -> workdir`. `old_path` may be
-/// null or empty. `max_bytes == 0` uses the default limit (256 KiB). Status
+/// null or empty. `max_bytes == 0` uses the default limit (256 KiB). Return
 /// codes and ownership follow `ffi_git_discover`.
 ///
 /// # Safety
 /// `path` and `file_path` must be valid NUL-terminated byte strings.
 /// `old_path`, if non-null, must be a valid NUL-terminated byte string.
-/// `out_status` and ownership follow `ffi_git_discover`.
+/// `out` and ownership follow `ffi_git_discover`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ffi_git_diff_file(
     path: *const c_char,
@@ -337,11 +353,14 @@ pub unsafe extern "C" fn ffi_git_diff_file(
     old_path: *const c_char,
     staged: i32,
     max_bytes: usize,
-    out_status: *mut i32,
-) -> *mut FfiBuf {
+    out: *mut FfiBuf,
+) -> i32 {
+    if out.is_null() {
+        return LOOKUP_FAILED;
+    }
     if path.is_null() || file_path.is_null() {
-        unsafe { write_status(out_status, LOOKUP_FAILED) };
-        return std::ptr::null_mut();
+        unsafe { out.write(FfiBuf::EMPTY) };
+        return LOOKUP_FAILED;
     }
     let result = catch_unwind(|| {
         let path = unsafe { CStr::from_ptr(path) };
@@ -354,5 +373,5 @@ pub unsafe extern "C" fn ffi_git_diff_file(
         };
         git::diff_file(path, file_path, old_path, staged != 0, max_bytes).ok()
     });
-    unsafe { finish_buf(result, out_status) }
+    unsafe { finish_buf(result, out) }
 }

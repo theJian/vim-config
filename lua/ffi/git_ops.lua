@@ -1,8 +1,8 @@
 -- Lazily loaded libuv wrappers for structured Rust/git2 primitives exported
--- by `src/git.rs`. Workers return an 8-byte `uintptr_t` pointing at a
--- Rust-allocated `FfiBuf` containing MessagePack bytes so responses never copy
--- through libuv or trigger buffer-size retries; the main thread decodes with
--- Neovim's built-in C `vim.mpack.decode` and frees immediately via `ffi_git_free`.
+-- by `src/git.rs`. Workers return a raw 16-byte `FfiBuf` descriptor (`{ ptr, len }`)
+-- pointing at Rust-allocated MessagePack bytes so responses never copy through
+-- libuv or trigger buffer-size retries; the main thread decodes with Neovim's
+-- built-in C `vim.mpack.decode` and frees immediately via `ffi_git_free`.
 local M = {}
 
 local pending = {}
@@ -14,24 +14,24 @@ local cdef = [[
 	} FfiBuf;
 
 	void ffi_git_free(FfiBuf *buf);
-	FfiBuf *ffi_git_discover(const char *path, int32_t *out_status);
-	FfiBuf *ffi_git_head(const char *path, int32_t *out_status);
-	FfiBuf *ffi_git_changes(const char *path, int32_t *out_status);
-	FfiBuf *ffi_git_stashes(const char *path, int32_t *out_status);
-	FfiBuf *ffi_git_revwalk(
+	int32_t ffi_git_discover(const char *path, FfiBuf *out);
+	int32_t ffi_git_head(const char *path, FfiBuf *out);
+	int32_t ffi_git_changes(const char *path, FfiBuf *out);
+	int32_t ffi_git_stashes(const char *path, FfiBuf *out);
+	int32_t ffi_git_revwalk(
 		const char *path,
 		const char *include_ref,
 		const char *exclude_ref,
 		size_t limit,
-		int32_t *out_status
+		FfiBuf *out
 	);
-	FfiBuf *ffi_git_diff_file(
+	int32_t ffi_git_diff_file(
 		const char *path,
 		const char *file_path,
 		const char *old_path,
 		int32_t staged,
 		size_t max_bytes,
-		int32_t *out_status
+		FfiBuf *out
 	);
 ]]
 
@@ -74,33 +74,32 @@ local function ensure_library()
 end
 
 -- libuv workers execute in isolated Lua states, so pass at most 8 primitives.
--- Transfer the Rust-allocated pointer as raw `uintptr_t` bytes rather than a
--- Lua number so all 64 address bits are preserved without IEEE-754 rounding.
+-- Transfer the `{ ptr, len }` `FfiBuf` descriptor as raw bytes rather than Lua
+-- numbers so all 64 address bits are preserved without IEEE-754 rounding.
 local function worker(lib_path, decls, kind, dir, arg1, arg2, flag, limit)
 	local ok, payload, diagnostic = pcall(function()
 		local ffi = require 'ffi'
 		ffi.cdef(decls)
 		local lib = ffi.load(lib_path)
-		local status = ffi.new 'int32_t[1]'
-		local buf
+		local out = ffi.new 'FfiBuf[1]'
+		local rc
 		if kind == 'discover' then
-			buf = lib.ffi_git_discover(dir, status)
+			rc = lib.ffi_git_discover(dir, out)
 		elseif kind == 'head' then
-			buf = lib.ffi_git_head(dir, status)
+			rc = lib.ffi_git_head(dir, out)
 		elseif kind == 'changes' then
-			buf = lib.ffi_git_changes(dir, status)
+			rc = lib.ffi_git_changes(dir, out)
 		elseif kind == 'stashes' then
-			buf = lib.ffi_git_stashes(dir, status)
+			rc = lib.ffi_git_stashes(dir, out)
 		elseif kind == 'revwalk' then
-			buf = lib.ffi_git_revwalk(dir, arg1 ~= '' and arg1 or nil, arg2 ~= '' and arg2 or nil, limit, status)
+			rc = lib.ffi_git_revwalk(dir, arg1 ~= '' and arg1 or nil, arg2 ~= '' and arg2 or nil, limit, out)
 		else
-			buf = lib.ffi_git_diff_file(dir, arg1, arg2 ~= '' and arg2 or nil, flag, limit, status)
+			rc = lib.ffi_git_diff_file(dir, arg1, arg2 ~= '' and arg2 or nil, flag, limit, out)
 		end
-		if buf == nil then
-			return '', 'Git lookup failed (native status ' .. tonumber(status[0]) .. ')'
+		if rc ~= 0 then
+			return '', 'Git lookup failed (native status ' .. tonumber(rc) .. ')'
 		end
-		local ptr_box = ffi.new('uintptr_t[1]', ffi.cast('uintptr_t', buf))
-		return ffi.string(ptr_box, ffi.sizeof 'uintptr_t'), nil
+		return ffi.string(out, ffi.sizeof 'FfiBuf'), nil
 	end)
 	if not ok then
 		return '', tostring(payload)
@@ -121,32 +120,27 @@ local function enqueue(kind, dir, arg1, arg2, flag, limit, callback)
 	dir = vim.fn.fnamemodify(dir, ':p')
 	local work
 	local created, create_err = pcall(function()
-		work = vim.uv.new_work(worker, function(ptr_bytes, diagnostic)
+		work = vim.uv.new_work(worker, function(buf_bytes, diagnostic)
 			pending[work] = nil
 			local decoded, read_err
 			if diagnostic then
 				read_err = diagnostic
-			elseif type(ptr_bytes) ~= 'string' or #ptr_bytes ~= ffi_mod.sizeof 'uintptr_t' then
-				read_err = 'Invalid native pointer size'
+			elseif type(buf_bytes) ~= 'string' or #buf_bytes ~= ffi_mod.sizeof 'FfiBuf' then
+				read_err = 'Invalid native buffer descriptor size'
 			else
-				local ptr_box = ffi_mod.new 'uintptr_t[1]'
-				ffi_mod.copy(ptr_box, ptr_bytes, #ptr_bytes)
-				local buf = ffi_mod.cast('FfiBuf*', ptr_box[0])
-				if buf == nil then
-					read_err = 'Git lookup returned null buffer'
+				local buf = ffi_mod.new 'FfiBuf[1]'
+				ffi_mod.copy(buf, buf_bytes, #buf_bytes)
+				-- Always free immediately on the main thread before vim.schedule so
+				-- Rust memory is reclaimed even if a scheduled callback is skipped.
+				local decode_ok, result = pcall(function()
+					assert(buf[0].ptr ~= nil and tonumber(buf[0].len) > 0, 'empty MessagePack buffer')
+					return vim.mpack.decode(ffi_mod.string(buf[0].ptr, buf[0].len))
+				end)
+				native_lib.ffi_git_free(buf)
+				if decode_ok then
+					decoded = result
 				else
-					-- Always free immediately on the main thread before vim.schedule so
-					-- Rust memory is reclaimed even if a scheduled callback is skipped.
-					local decode_ok, result = pcall(function()
-						assert(buf.ptr ~= nil and tonumber(buf.len) > 0, 'empty MessagePack buffer')
-						return vim.mpack.decode(ffi_mod.string(buf.ptr, buf.len))
-					end)
-					native_lib.ffi_git_free(buf)
-					if decode_ok then
-						decoded = result
-					else
-						read_err = 'Failed to decode Git response: ' .. tostring(result)
-					end
+					read_err = 'Failed to decode Git response: ' .. tostring(result)
 				end
 			end
 			vim.schedule(function()

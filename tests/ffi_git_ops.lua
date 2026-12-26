@@ -303,10 +303,14 @@ local ok, err = xpcall(function()
 	assert(not pcall(git_ffi.revwalk, repo, { include = 'a\0b' }, function() end))
 	assert(not pcall(git_ffi.diff_file, repo, { path = 'a\0b' }, function() end))
 
-	-- Destructor safely ignores null pointers.
+	-- Destructor safely ignores null and empty FfiBuf; null input returns -1.
 	local ffi = require 'ffi'
 	local lib = ffi.load(require('ffi.loader').path)
 	lib.ffi_git_free(nil)
+	local empty = ffi.new 'FfiBuf[1]'
+	lib.ffi_git_free(empty)
+	assert(lib.ffi_git_discover(nil, empty) == -1)
+	assert(empty[0].ptr == nil and tonumber(empty[0].len) == 0)
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')
