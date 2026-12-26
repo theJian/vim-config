@@ -324,8 +324,22 @@ function M.render(buf, doc, opts)
 			target_col = snap.cursor_col or 0
 			if snap.cursor_id and node_by_id[snap.cursor_id] then
 				target_line = node_by_id[snap.cursor_id].start_line
-			elseif snap.cursor_line then
-				target_line = math.min(#lines, math.max(1, snap.cursor_line))
+			else
+				local matched = false
+				local fallbacks = snap.cursor_fallback_ids
+				if fallbacks then
+					for i = 1, #fallbacks do
+						local fid = fallbacks[i]
+						if fid and node_by_id[fid] then
+							target_line = node_by_id[fid].start_line
+							matched = true
+							break
+						end
+					end
+				end
+				if not matched and snap.cursor_line then
+					target_line = math.min(#lines, math.max(1, snap.cursor_line))
+				end
 			end
 		end
 		target_line = math.min(#lines, math.max(1, target_line))
