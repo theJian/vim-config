@@ -188,4 +188,25 @@ function M.diff_file(dir, req, callback)
 	return require('ffi.git_ops').diff_file(dir, req, callback)
 end
 
+---Fetch the current workdir and index fingerprint for `file_path` asynchronously.
+---@param dir string Directory path.
+---@param file_path string Repository-relative path.
+---@param callback fun(fp?: { workdir_oid?: string, index_oid?: string, workdir_mode: integer, index_mode: integer }, error?: string)
+---@return boolean queued
+---@return string? error
+function M.file_fingerprint_v1(dir, file_path, callback)
+	return require('ffi.git_ops').file_fingerprint_v1(dir, file_path, callback)
+end
+
+---Fetch an enriched structured single-file diff asynchronously (raw `eol`,
+---modes, untracked synthetic diffs, configurable `context_lines`, fingerprint).
+---@param dir string Directory path.
+---@param req { path: string, old_path?: string, staged?: boolean, untracked?: boolean, context_lines?: integer, max_bytes?: integer }
+---@param callback fun(diff?: table, error?: string)
+---@return boolean queued
+---@return string? error
+function M.diff_file_v1(dir, req, callback)
+	return require('ffi.git_ops').diff_file_v1(dir, req, callback)
+end
+
 return M

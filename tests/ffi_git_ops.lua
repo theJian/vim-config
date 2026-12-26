@@ -298,6 +298,80 @@ local ok, err = xpcall(function()
 		'concurrent head calls timed out'
 	)
 
+	-- 10. diff_file_v1 and file_fingerprint_v1 (CRLF, no-EOF-newline, context, mode-only, untracked).
+	local v1_repo = temp .. '/v1_repo'
+	vim.fn.mkdir(v1_repo .. '/udir', 'p')
+	git(v1_repo, 'init', '-b', 'main')
+	write_bytes(v1_repo .. '/crlf.txt', 'a\r\nb\r\nc\r\n')
+	write_bytes(v1_repo .. '/noeol.txt', 'first\nsecond')
+	write_bytes(v1_repo .. '/ctx.txt', 'l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\n')
+	write_bytes(v1_repo .. '/mode.sh', '#!/bin/sh\necho hi\n')
+	git(v1_repo, 'add', '.')
+	git(v1_repo, 'commit', '-m', 'v1 base')
+
+	-- CRLF modification preserving explicit eol == '\r\n'.
+	write_bytes(v1_repo .. '/crlf.txt', 'a\r\nb MOD\r\nc\r\n')
+	local crlf_d, crlf_e = await_call(git_ffi.diff_file_v1, v1_repo, { path = 'crlf.txt', staged = false })
+	assert(not crlf_e and #crlf_d.hunks == 1)
+	assert(crlf_d.hunks[1].lines[1].content == 'a' and crlf_d.hunks[1].lines[1].eol == '\r\n')
+	assert(crlf_d.hunks[1].lines[2].origin == '-' and crlf_d.hunks[1].lines[2].eol == '\r\n')
+	assert(crlf_d.hunks[1].lines[3].origin == '+' and crlf_d.hunks[1].lines[3].content == 'b MOD')
+	assert(crlf_d.hunks[1].lines[3].eol == '\r\n')
+	assert(crlf_d.fingerprint and crlf_d.fingerprint.workdir_oid and crlf_d.fingerprint.index_oid)
+
+	-- No-trailing-newline carries eol == '' and drops synthetic EOF marker lines.
+	write_bytes(v1_repo .. '/noeol.txt', 'first\nsecond MOD')
+	local ne_d, ne_e = await_call(git_ffi.diff_file_v1, v1_repo, { path = 'noeol.txt', staged = false })
+	assert(not ne_e and #ne_d.hunks == 1 and #ne_d.hunks[1].lines == 3)
+	assert(ne_d.hunks[1].lines[2].origin == '-' and ne_d.hunks[1].lines[2].eol == '')
+	assert(ne_d.hunks[1].lines[3].origin == '+' and ne_d.hunks[1].lines[3].eol == '')
+
+	-- Context sizes 0, 1, 3.
+	write_bytes(v1_repo .. '/ctx.txt', 'l1\nl2\nl3\nl4\nl5 EDIT\nl6\nl7\nl8\nl9\n')
+	local c0, c0e = await_call(git_ffi.diff_file_v1, v1_repo, { path = 'ctx.txt', context_lines = 0 })
+	local c1, c1e = await_call(git_ffi.diff_file_v1, v1_repo, { path = 'ctx.txt', context_lines = 1 })
+	local c3, c3e = await_call(git_ffi.diff_file_v1, v1_repo, { path = 'ctx.txt', context_lines = 3 })
+	assert(not c0e and not c1e and not c3e)
+	assert(#c0.hunks[1].lines == 2, 'context=0 must contain only -/+ lines')
+	assert(#c1.hunks[1].lines == 4, 'context=1 must include 1 line on each side')
+	assert(#c3.hunks[1].lines == 8, 'context=3 must include 3 lines on each side')
+
+	-- Fingerprint detects workdir byte edit, mode change, and index change.
+	local fp0, fp0e = await_call(git_ffi.file_fingerprint_v1, v1_repo, 'ctx.txt')
+	assert(not fp0e and fp0.workdir_oid == c3.fingerprint.workdir_oid and fp0.index_oid == c3.fingerprint.index_oid)
+	write_bytes(v1_repo .. '/ctx.txt', 'l1\nl2\nl3\nl4\nl5 EDIT2\nl6\nl7\nl8\nl9\n')
+	local fp1, fp1e = await_call(git_ffi.file_fingerprint_v1, v1_repo, 'ctx.txt')
+	assert(not fp1e and fp1.workdir_oid ~= fp0.workdir_oid and fp1.index_oid == fp0.index_oid)
+	git(v1_repo, 'add', 'ctx.txt')
+	local fp2, fp2e = await_call(git_ffi.file_fingerprint_v1, v1_repo, 'ctx.txt')
+	assert(not fp2e and fp2.index_oid == fp1.workdir_oid and fp2.index_oid ~= fp1.index_oid)
+
+	-- Mode-only change.
+	vim.uv.fs_chmod(v1_repo .. '/mode.sh', tonumber('755', 8))
+	local md, mde = await_call(git_ffi.diff_file_v1, v1_repo, { path = 'mode.sh', staged = false })
+	assert(not mde and md.mode_only == true and md.old_mode == tonumber('100644', 8) and md.new_mode == tonumber('100755', 8))
+	assert(#md.hunks == 0)
+
+	-- Untracked text, binary, symlink, and directory diffs.
+	write_bytes(v1_repo .. '/u_text.txt', 'one\r\ntwo\nthree')
+	write_bytes(v1_repo .. '/u_bin.dat', 'a\0b\0c')
+	vim.uv.fs_symlink('ctx.txt', v1_repo .. '/u_link')
+	write_bytes(v1_repo .. '/udir/inner.txt', 'hi\n')
+
+	local ut, ute = await_call(git_ffi.diff_file_v1, v1_repo, { path = 'u_text.txt', untracked = true })
+	assert(not ute and ut.untracked == true and ut.status == 'new' and #ut.hunks == 1)
+	assert(ut.hunks[1].old_start == 0 and ut.hunks[1].new_start == 1 and ut.hunks[1].new_lines == 3)
+	assert(ut.hunks[1].lines[1].content == 'one' and ut.hunks[1].lines[1].eol == '\r\n')
+	assert(ut.hunks[1].lines[2].content == 'two' and ut.hunks[1].lines[2].eol == '\n')
+	assert(ut.hunks[1].lines[3].content == 'three' and ut.hunks[1].lines[3].eol == '')
+
+	local ub, ube = await_call(git_ffi.diff_file_v1, v1_repo, { path = 'u_bin.dat', untracked = true })
+	assert(not ube and ub.binary == true and #ub.hunks == 0)
+	local ul, ule = await_call(git_ffi.diff_file_v1, v1_repo, { path = 'u_link', untracked = true })
+	assert(not ule and ul.is_symlink == true and #ul.hunks == 0)
+	local ud, ude = await_call(git_ffi.diff_file_v1, v1_repo, { path = 'udir', untracked = true })
+	assert(not ude and ud.is_dir == true and #ud.hunks == 0)
+
 	-- Argument validation.
 	assert(not pcall(git_ffi.discover, repo .. '\0bad', function() end))
 	assert(not pcall(git_ffi.revwalk, repo, { include = 'a\0b' }, function() end))

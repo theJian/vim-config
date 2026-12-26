@@ -375,3 +375,85 @@ pub unsafe extern "C" fn ffi_git_diff_file(
     });
     unsafe { finish_buf(result, out) }
 }
+
+/// Computes the current workdir and index content/mode fingerprint for
+/// `file_path` as MessagePack into `out`. Used for stale-diff checks before
+/// partial staging, unstaging, or discarding. Return codes and ownership follow
+/// `ffi_git_discover`.
+///
+/// # Safety
+/// `path` and `file_path` must be valid NUL-terminated byte strings.
+/// `out` and ownership follow `ffi_git_discover`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ffi_git_file_fingerprint_v1(
+    path: *const c_char,
+    file_path: *const c_char,
+    out: *mut FfiBuf,
+) -> i32 {
+    if out.is_null() {
+        return LOOKUP_FAILED;
+    }
+    if path.is_null() || file_path.is_null() {
+        unsafe { out.write(FfiBuf::EMPTY) };
+        return LOOKUP_FAILED;
+    }
+    let result = catch_unwind(|| {
+        let path = unsafe { CStr::from_ptr(path) };
+        let path = filesystem_path(path).ok()?;
+        let file_path = unsafe { CStr::from_ptr(file_path) }.to_bytes();
+        git::file_fingerprint_v1(path, file_path).ok()
+    });
+    unsafe { finish_buf(result, out) }
+}
+
+/// Queries an enriched structured single-file diff as MessagePack into `out`.
+/// Adds per-line explicit `eol`, file modes, `is_symlink`/`is_dir`/`mode_only`
+/// flags, untracked-file synthetic diffs (`untracked != 0 && staged == 0`),
+/// configurable `context_lines`, and a staleness `fingerprint`. Return codes
+/// and ownership follow `ffi_git_discover`.
+///
+/// # Safety
+/// `path` and `file_path` must be valid NUL-terminated byte strings.
+/// `old_path`, if non-null, must be a valid NUL-terminated byte string.
+/// `out` and ownership follow `ffi_git_discover`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ffi_git_diff_file_v1(
+    path: *const c_char,
+    file_path: *const c_char,
+    old_path: *const c_char,
+    staged: i32,
+    untracked: i32,
+    context_lines: u32,
+    max_bytes: usize,
+    out: *mut FfiBuf,
+) -> i32 {
+    if out.is_null() {
+        return LOOKUP_FAILED;
+    }
+    if path.is_null() || file_path.is_null() {
+        unsafe { out.write(FfiBuf::EMPTY) };
+        return LOOKUP_FAILED;
+    }
+    let result = catch_unwind(|| {
+        let path = unsafe { CStr::from_ptr(path) };
+        let path = filesystem_path(path).ok()?;
+        let file_path = unsafe { CStr::from_ptr(file_path) }.to_bytes();
+        let old_path = if old_path.is_null() {
+            None
+        } else {
+            Some(unsafe { CStr::from_ptr(old_path) }.to_bytes())
+        };
+        git::diff_file_v1(
+            path,
+            file_path,
+            old_path,
+            staged != 0,
+            untracked != 0,
+            context_lines,
+            max_bytes,
+        )
+        .ok()
+    });
+    unsafe { finish_buf(result, out) }
+}
