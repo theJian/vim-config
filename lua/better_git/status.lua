@@ -168,24 +168,43 @@ local function diff_key_for(sec_id, path)
 	return sec_id .. ':' .. path
 end
 
-local function schedule_refresh(root)
+local function cancel_refresh_timer(root)
 	local timer = write_timers[root]
-	if timer then
-		timer:stop()
-		timer:close()
+	if not timer then
+		return
 	end
-	timer = assert(vim.uv.new_timer())
+	write_timers[root] = nil
+	pcall(function()
+		timer:stop()
+	end)
+	pcall(function()
+		if not timer:is_closing() then
+			timer:close()
+		end
+	end)
+end
+
+local function schedule_refresh(root)
+	cancel_refresh_timer(root)
+	local timer = assert(vim.uv.new_timer())
 	write_timers[root] = timer
 	timer:start(
 		write_debounce_ms,
 		0,
 		vim.schedule_wrap(function()
-			if write_timers[root] == timer then
+			local active = write_timers[root] == timer
+			if active then
 				write_timers[root] = nil
 			end
-			timer:stop()
-			timer:close()
-			if repos[root] and api.nvim_buf_is_valid(repos[root].buf) then
+			pcall(function()
+				timer:stop()
+			end)
+			pcall(function()
+				if not timer:is_closing() then
+					timer:close()
+				end
+			end)
+			if active and repos[root] and api.nvim_buf_is_valid(repos[root].buf) then
 				M.refresh(root)
 			end
 		end)
@@ -214,18 +233,16 @@ local function stop_watchers(st)
 			st.watchers[dir] = nil
 		end
 	end
-	local timer = write_timers[st.root]
-	if timer then
-		write_timers[st.root] = nil
-		pcall(function()
-			timer:stop()
-		end)
-		pcall(function()
-			if not timer:is_closing() then
-				timer:close()
-			end
-		end)
+	cancel_refresh_timer(st.root)
+end
+
+local function stat_sig(full_path)
+	local st = vim.uv.fs_lstat(full_path)
+	if not st then
+		return 'missing'
 	end
+	local mtime = st.mtime or {}
+	return ('%d:%d:%d:%d'):format(mtime.sec or 0, mtime.nsec or 0, st.size or 0, st.ino or 0)
 end
 
 local function sync_watchers(st)
@@ -277,7 +294,19 @@ local function sync_watchers(st)
 			close_watcher(entry)
 			watchers[dir] = nil
 		else
-			entry.names = desired[dir]
+			local next_names = desired[dir]
+			entry.names = next_names
+			entry.sigs = entry.sigs or {}
+			for name in pairs(next_names) do
+				if entry.sigs[name] == nil then
+					entry.sigs[name] = stat_sig(dir .. '/' .. name)
+				end
+			end
+			for name in pairs(entry.sigs) do
+				if not next_names[name] then
+					entry.sigs[name] = nil
+				end
+			end
 		end
 	end
 
@@ -285,21 +314,45 @@ local function sync_watchers(st)
 		if not watchers[dir] then
 			local handle = vim.uv.new_fs_event()
 			if handle then
-				local entry = { handle = handle, names = names }
+				local sigs = {}
+				for name in pairs(names) do
+					sigs[name] = stat_sig(dir .. '/' .. name)
+				end
+				local entry = { handle = handle, names = names, sigs = sigs }
 				watchers[dir] = entry
 				local started = pcall(handle.start, handle, dir, {}, function(err, filename)
 					if err or not watchers[dir] then
 						return
 					end
 					local base = filename and vim.fs.basename(filename) or nil
-					local cur = watchers[dir]
-					if not base or (cur and cur.names[base]) then
-						vim.schedule(function()
-							if repos[st.root] == st and api.nvim_buf_is_valid(st.buf) then
-								schedule_refresh(st.root)
+					vim.schedule(function()
+						if repos[st.root] ~= st or not api.nvim_buf_is_valid(st.buf) or watchers[dir] ~= entry then
+							return
+						end
+						-- Ignore replayed macOS FSEvents notifications when no watched
+						-- file's stat actually changed since the last observed snapshot.
+						local changed = false
+						if base then
+							if entry.names[base] then
+								local sig = stat_sig(dir .. '/' .. base)
+								if sig ~= entry.sigs[base] then
+									entry.sigs[base] = sig
+									changed = true
+								end
 							end
-						end)
-					end
+						else
+							for name in pairs(entry.names) do
+								local sig = stat_sig(dir .. '/' .. name)
+								if sig ~= entry.sigs[name] then
+									entry.sigs[name] = sig
+									changed = true
+								end
+							end
+						end
+						if changed then
+							schedule_refresh(st.root)
+						end
+					end)
 				end)
 				if not started then
 					close_watcher(entry)
@@ -1082,6 +1135,7 @@ function M.refresh(root, opts)
 	if not st or not api.nvim_buf_is_valid(st.buf) then
 		return
 	end
+	cancel_refresh_timer(key)
 	st.generation = (st.generation or 0) + 1
 	local gen = st.generation
 	local snap = panel.snapshot_state(st.buf)
