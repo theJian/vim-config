@@ -196,7 +196,7 @@ local function is_full_file_selection(diff, opts)
 end
 
 ---Count changed (`+` / `-`) lines selected by `opts`.
----@param diff table Result from `ffi.git.diff_file_v1`
+---@param diff table Result from `ffi.git.diff_file`
 ---@param opts { hunk_index?: integer, selected_lines?: table<integer, table<integer, boolean>>, whole_file?: boolean }
 ---@return integer
 function M.count_selected_changes(diff, opts)
@@ -214,7 +214,7 @@ function M.count_selected_changes(diff, opts)
 	return count
 end
 
----Build an exact unified diff patch byte string from a `diff_file_v1` record.
+---Build an exact unified diff patch byte string from a `diff_file` record.
 ---
 ---Directions:
 ---  - `'stage'`:            forward patch applied with `git apply --cached`
@@ -222,7 +222,7 @@ end
 ---  - `'discard_unstaged'`: reverse patch applied with `git apply --reverse`
 ---  - `'discard_staged'`:   reverse patch applied with `git apply --reverse --index`
 ---
----@param diff table Structured diff from `ffi.git.diff_file_v1`
+---@param diff table Structured diff from `ffi.git.diff_file`
 ---@param opts { direction: 'stage'|'unstage'|'discard_unstaged'|'discard_staged', hunk_index?: integer, selected_lines?: table<integer, table<integer, boolean>>, whole_file?: boolean }
 ---@return string? patch_bytes
 ---@return string? err

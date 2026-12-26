@@ -63,14 +63,14 @@ end
 
 local function fetch_diff(dir, req)
 	local done, value, err
-	assert(git_ffi.diff_file_v1(dir, req, function(d, e)
+	assert(git_ffi.diff_file(dir, req, function(d, e)
 		value, err, done = d, e, true
 	end))
 	assert(
 		vim.wait(5000, function()
 			return done
 		end),
-		'diff_file_v1 timed out'
+		'diff_file timed out'
 	)
 	assert(not err, err)
 	return value
