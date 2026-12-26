@@ -35,11 +35,6 @@ local cdef = [[
 		size_t max_bytes,
 		FfiBuf *out
 	);
-	int32_t ffi_git_file_fingerprint(
-		const char *path,
-		const char *file_path,
-		FfiBuf *out
-	);
 	int32_t ffi_git_stage_paths(
 		const char *path,
 		const uint8_t *paths_mpack,
@@ -64,7 +59,6 @@ local required_symbols = {
 	'ffi_git_stashes',
 	'ffi_git_revwalk',
 	'ffi_git_diff_file',
-	'ffi_git_file_fingerprint',
 	'ffi_git_stage_paths',
 	'ffi_git_stage_all',
 	'ffi_git_unstage_paths',
@@ -118,8 +112,6 @@ local function worker(lib_path, decls, kind, dir, arg1, arg2, flag, limit)
 			rc = lib.ffi_git_stashes(dir, out)
 		elseif kind == 'revwalk' then
 			rc = lib.ffi_git_revwalk(dir, arg1 ~= '' and arg1 or nil, arg2 ~= '' and arg2 or nil, limit, out)
-		elseif kind == 'file_fingerprint' then
-			rc = lib.ffi_git_file_fingerprint(dir, arg1, out)
 		elseif kind == 'stage_paths' then
 			local ptr = limit > 0 and ffi.cast('const uint8_t *', arg1) or nil
 			rc = lib.ffi_git_stage_paths(dir, ptr, limit, out)
@@ -260,14 +252,6 @@ function M.diff_file(dir, req, callback)
 	local flag = staged + (untracked * 2) + (math.floor(context_lines) * 4)
 	local max_bytes = tonumber(req.max_bytes) or 0
 	return enqueue('diff_file', dir, req.path, old_path, flag, max_bytes, callback)
-end
-
-function M.file_fingerprint(dir, file_path, callback)
-	assert(
-		type(file_path) == 'string' and not file_path:find('\0', 1, true),
-		'file_path must be a string without NUL bytes'
-	)
-	return enqueue('file_fingerprint', dir, file_path, '', 0, 0, callback)
 end
 
 local function encode_paths(paths)

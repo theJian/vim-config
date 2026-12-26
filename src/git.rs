@@ -172,16 +172,6 @@ struct CommitEntry {
 }
 
 #[derive(Serialize)]
-struct FileFingerprint {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    workdir_oid: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    index_oid: Option<String>,
-    workdir_mode: u32,
-    index_mode: u32,
-}
-
-#[derive(Serialize)]
 struct DiffLineItem {
     origin: char,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -222,7 +212,6 @@ struct DiffFileInfo {
     truncated: bool,
     total_lines: usize,
     hunks: Vec<DiffHunkItem>,
-    fingerprint: FileFingerprint,
 }
 
 fn canonical_path_string(path: &Path) -> String {
@@ -771,19 +760,6 @@ fn is_executable_meta(meta: &std::fs::Metadata) -> bool {
     }
 }
 
-fn symlink_target_bytes(path: &Path) -> Option<Vec<u8>> {
-    let target = std::fs::read_link(path).ok()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        Some(target.as_os_str().as_bytes().to_vec())
-    }
-    #[cfg(not(unix))]
-    {
-        Some(target.to_string_lossy().into_owned().into_bytes())
-    }
-}
-
 fn split_content_and_eol(raw: &[u8]) -> (&[u8], &'static str) {
     if raw.ends_with(b"\r\n") {
         (&raw[..raw.len() - 2], "\r\n")
@@ -794,72 +770,11 @@ fn split_content_and_eol(raw: &[u8]) -> (&[u8], &'static str) {
     }
 }
 
-fn compute_file_fingerprint(
-    repo: &Repository,
-    file_path: &[u8],
-    submodules: &HashSet<Vec<u8>>,
-) -> FileFingerprint {
-    let mut index_oid = None;
-    let mut index_mode = 0u32;
-    if let Ok(index) = repo.index()
-        && let Some(entry) = index.get_path(bytes_to_path(file_path), 0)
-    {
-        index_oid = Some(entry.id.to_string());
-        index_mode = entry.mode;
-    }
-
-    let mut workdir_oid = None;
-    let mut workdir_mode = 0u32;
-    if let Some(workdir) = repo.workdir() {
-        let full = workdir.join(bytes_to_path(file_path));
-        if let Ok(meta) = std::fs::symlink_metadata(&full) {
-            let ftype = meta.file_type();
-            if ftype.is_symlink() {
-                workdir_mode = 0o120000;
-                if let Some(target_bytes) = symlink_target_bytes(&full)
-                    && let Ok(oid) = Oid::hash_object(ObjectType::Blob, &target_bytes)
-                {
-                    workdir_oid = Some(oid.to_string());
-                }
-            } else if meta.is_file() {
-                workdir_mode = if is_executable_meta(&meta) {
-                    0o100755
-                } else {
-                    0o100644
-                };
-                if let Ok(oid) = Oid::hash_file(ObjectType::Blob, &full) {
-                    workdir_oid = Some(oid.to_string());
-                }
-            } else if meta.is_dir() {
-                workdir_mode = if submodules.contains(file_path) {
-                    0o160000
-                } else {
-                    0o040000
-                };
-            }
-        }
-    }
-
-    FileFingerprint {
-        workdir_oid,
-        index_oid,
-        workdir_mode,
-        index_mode,
-    }
-}
-
-pub(crate) fn file_fingerprint(directory: &Path, file_path: &[u8]) -> Result<Vec<u8>, Error> {
-    let repo = Repository::discover(directory)?;
-    let submodules = collect_submodule_paths(&repo);
-    encode(&compute_file_fingerprint(&repo, file_path, &submodules))
-}
-
 fn diff_untracked_file(
     repo: &Repository,
     file_path: &[u8],
     byte_limit: usize,
     submodules: &HashSet<Vec<u8>>,
-    fingerprint: FileFingerprint,
 ) -> Result<Vec<u8>, Error> {
     let mut binary = false;
     let mut submodule = submodules.contains(file_path);
@@ -953,7 +868,6 @@ fn diff_untracked_file(
         truncated,
         total_lines,
         hunks,
-        fingerprint,
     })
 }
 
@@ -973,10 +887,9 @@ pub(crate) fn diff_file(
         max_bytes
     };
     let submodules = collect_submodule_paths(&repo);
-    let fingerprint = compute_file_fingerprint(&repo, file_path, &submodules);
 
     if untracked && !staged {
-        return diff_untracked_file(&repo, file_path, byte_limit, &submodules, fingerprint);
+        return diff_untracked_file(&repo, file_path, byte_limit, &submodules);
     }
 
     let mut opts = DiffOptions::new();
@@ -1032,7 +945,6 @@ pub(crate) fn diff_file(
             truncated: false,
             total_lines: 0,
             hunks: Vec::new(),
-            fingerprint,
         });
     };
 
@@ -1150,7 +1062,6 @@ pub(crate) fn diff_file(
         truncated,
         total_lines,
         hunks,
-        fingerprint,
     })
 }
 

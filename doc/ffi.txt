@@ -161,17 +161,11 @@ diff_file({dir}, {req}, {callback})	  *better-start-nvim-ffi.git.diff_file()*
     (0 uses the default 256 KiB bound). The returned table contains `path`,
     `old_path`, `status`, `binary`, `submodule`, `is_symlink`, `is_dir`,
     `mode_only`, `untracked`, `old_mode`, `new_mode`, `truncated`,
-    `total_lines`, `fingerprint`, and `hunks` (each with `header`, line
-    ranges, and `lines` carrying display-clean `content` and explicit `eol`
-    `"\r\n"`, `"\n"`, or `""`; synthetic libgit2 EOF-marker lines are
-    omitted). When `untracked = true` and `staged = false`, regular text files
-    return a synthetic `+` hunk (`@@ -0,0 +1,N @@`).
-
-file_fingerprint({dir}, {file_path}, {callback})
-				*better-start-nvim-ffi.git.file_fingerprint()*
-    Returns `{ workdir_oid, index_oid, workdir_mode, index_mode }` for
-    `file_path` using content blob hashes and modes for deterministic
-    stale-diff checks.
+    `total_lines`, and `hunks` (each with `header`, line ranges, and `lines`
+    carrying display-clean `content` and explicit `eol` `"\r\n"`, `"\n"`, or
+    `""`; synthetic libgit2 EOF-marker lines are omitted). When
+    `untracked = true` and `staged = false`, regular text files return a
+    synthetic `+` hunk (`@@ -0,0 +1,N @@`).
 
 stage_paths({dir}, {paths}, {callback})
 				   *better-start-nvim-ffi.git.stage_paths()*
@@ -324,16 +318,8 @@ Encodes a structured single-file diff map using literal path matching
 (`disable_pathspec_match(true)`). `staged != 0` diffs `HEAD -> index`;
 `staged == 0` diffs `index -> workdir` (or synthesizes a `+` hunk when
 `untracked != 0`). `old_path` may be NULL or empty. `max_bytes == 0` selects
-the default 256 KiB bound. Includes per-line `eol`, file modes,
-`is_symlink`/`is_dir`/`mode_only`/`untracked`, and `fingerprint`.
-
-ffi_git_file_fingerprint()	 *better-start-nvim-ffi_git_file_fingerprint()*
->c
-    int32_t ffi_git_file_fingerprint(const char *path,
-                                     const char *file_path, FfiBuf *out);
-<
-Encodes `{ [workdir_oid], [index_oid], workdir_mode, index_mode }` for
-`file_path`. Return codes and ownership follow `ffi_git_discover`.
+the default 256 KiB bound. Includes per-line `eol`, file modes, and
+`is_symlink`/`is_dir`/`mode_only`/`untracked` flags.
 
 ffi_git_stage_paths()		      *better-start-nvim-ffi_git_stage_paths()*
 >c

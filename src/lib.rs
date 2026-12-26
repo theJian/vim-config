@@ -336,43 +336,13 @@ pub unsafe extern "C" fn ffi_git_revwalk(
     unsafe { finish_buf(result, out) }
 }
 
-/// Computes the current workdir and index content/mode fingerprint for
-/// `file_path` as MessagePack into `out`. Used for stale-diff checks before
-/// partial staging, unstaging, or discarding. Return codes and ownership follow
-/// `ffi_git_discover`.
-///
-/// # Safety
-/// `path` and `file_path` must be valid NUL-terminated byte strings.
-/// `out` and ownership follow `ffi_git_discover`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ffi_git_file_fingerprint(
-    path: *const c_char,
-    file_path: *const c_char,
-    out: *mut FfiBuf,
-) -> i32 {
-    if out.is_null() {
-        return LOOKUP_FAILED;
-    }
-    if path.is_null() || file_path.is_null() {
-        unsafe { out.write(FfiBuf::EMPTY) };
-        return LOOKUP_FAILED;
-    }
-    let result = catch_unwind(|| {
-        let path = unsafe { CStr::from_ptr(path) };
-        let path = filesystem_path(path).ok()?;
-        let file_path = unsafe { CStr::from_ptr(file_path) }.to_bytes();
-        git::file_fingerprint(path, file_path).ok()
-    });
-    unsafe { finish_buf(result, out) }
-}
-
 /// Queries a structured single-file diff as MessagePack into `out` using
 /// literal path matching (`disable_pathspec_match(true)`). `staged != 0` diffs
 /// `HEAD -> index`; `staged == 0` diffs `index -> workdir` (or builds a
 /// synthetic `+` hunk when `untracked != 0`). `old_path` may be null or empty.
 /// `max_bytes == 0` uses the default limit (256 KiB). Includes per-line `eol`,
-/// file modes, `is_symlink`/`is_dir`/`mode_only`/`untracked`, and a staleness
-/// `fingerprint`. Return codes and ownership follow `ffi_git_discover`.
+/// file modes, and `is_symlink`/`is_dir`/`mode_only`/`untracked` flags. Return
+/// codes and ownership follow `ffi_git_discover`.
 ///
 /// # Safety
 /// `path` and `file_path` must be valid NUL-terminated byte strings.

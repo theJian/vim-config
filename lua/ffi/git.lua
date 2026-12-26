@@ -180,8 +180,8 @@ end
 
 ---Fetch a structured single-file diff asynchronously using literal path matching.
 ---Includes per-line `eol`, file modes, `is_symlink`/`is_dir`/`mode_only`,
----untracked synthetic diffs (`untracked = true`), configurable `context_lines`
----(default 3; 0 is preserved), and a staleness `fingerprint`.
+---untracked synthetic diffs (`untracked = true`), and configurable
+---`context_lines` (default 3; 0 is preserved).
 ---@param dir string Directory path.
 ---@param req { path: string, old_path?: string, staged?: boolean, untracked?: boolean, context_lines?: integer, max_bytes?: integer }
 ---@param callback fun(diff?: table, error?: string)
@@ -189,16 +189,6 @@ end
 ---@return string? error
 function M.diff_file(dir, req, callback)
 	return require('ffi.git_ops').diff_file(dir, req, callback)
-end
-
----Fetch the current workdir and index fingerprint for `file_path` asynchronously.
----@param dir string Directory path.
----@param file_path string Repository-relative path.
----@param callback fun(fp?: { workdir_oid?: string, index_oid?: string, workdir_mode: integer, index_mode: integer }, error?: string)
----@return boolean queued
----@return string? error
-function M.file_fingerprint(dir, file_path, callback)
-	return require('ffi.git_ops').file_fingerprint(dir, file_path, callback)
 end
 
 ---Stage a batch of repository-relative paths in one native index write.

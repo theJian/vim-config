@@ -298,7 +298,7 @@ local ok, err = xpcall(function()
 		'concurrent head calls timed out'
 	)
 
-	-- 10. Enriched diff_file and file_fingerprint (CRLF, no-EOF-newline, context, mode-only, untracked).
+	-- 10. Enriched diff_file (CRLF, no-EOF-newline, context, mode-only, untracked).
 	local v1_repo = temp .. '/v1_repo'
 	vim.fn.mkdir(v1_repo .. '/udir', 'p')
 	git(v1_repo, 'init', '-b', 'main')
@@ -317,7 +317,6 @@ local ok, err = xpcall(function()
 	assert(crlf_d.hunks[1].lines[2].origin == '-' and crlf_d.hunks[1].lines[2].eol == '\r\n')
 	assert(crlf_d.hunks[1].lines[3].origin == '+' and crlf_d.hunks[1].lines[3].content == 'b MOD')
 	assert(crlf_d.hunks[1].lines[3].eol == '\r\n')
-	assert(crlf_d.fingerprint and crlf_d.fingerprint.workdir_oid and crlf_d.fingerprint.index_oid)
 
 	-- No-trailing-newline carries eol == '' and drops synthetic EOF marker lines.
 	write_bytes(v1_repo .. '/noeol.txt', 'first\nsecond MOD')
@@ -335,16 +334,6 @@ local ok, err = xpcall(function()
 	assert(#c0.hunks[1].lines == 2, 'context=0 must contain only -/+ lines')
 	assert(#c1.hunks[1].lines == 4, 'context=1 must include 1 line on each side')
 	assert(#c3.hunks[1].lines == 8, 'context=3 must include 3 lines on each side')
-
-	-- Fingerprint detects workdir byte edit, mode change, and index change.
-	local fp0, fp0e = await_call(git_ffi.file_fingerprint, v1_repo, 'ctx.txt')
-	assert(not fp0e and fp0.workdir_oid == c3.fingerprint.workdir_oid and fp0.index_oid == c3.fingerprint.index_oid)
-	write_bytes(v1_repo .. '/ctx.txt', 'l1\nl2\nl3\nl4\nl5 EDIT2\nl6\nl7\nl8\nl9\n')
-	local fp1, fp1e = await_call(git_ffi.file_fingerprint, v1_repo, 'ctx.txt')
-	assert(not fp1e and fp1.workdir_oid ~= fp0.workdir_oid and fp1.index_oid == fp0.index_oid)
-	git(v1_repo, 'add', 'ctx.txt')
-	local fp2, fp2e = await_call(git_ffi.file_fingerprint, v1_repo, 'ctx.txt')
-	assert(not fp2e and fp2.index_oid == fp1.workdir_oid and fp2.index_oid ~= fp1.index_oid)
 
 	-- Mode-only change.
 	vim.uv.fs_chmod(v1_repo .. '/mode.sh', tonumber('755', 8))
