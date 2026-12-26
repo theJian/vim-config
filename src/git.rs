@@ -1,15 +1,15 @@
 //! Repository discovery, branch/status summaries, and generic structured Git
 //! queries (head, working-tree changes, stashes, revwalk, and single-file diff).
 //! Lookups run synchronously; Lua wrappers execute them in libuv workers.
-//! Structured queries encode MessagePack bytes into a `Vec<u8>`, which `src/lib.rs`
-//! wraps in a single `FfiBuf` returned by pointer and decoded by Neovim's C
-//! `vim.mpack.decode`. Optional map keys are omitted when absent so Lua receives
-//! plain `nil` instead of `vim.NIL`.
+//! Structured queries serialize `#[derive(Serialize)]` structs as MessagePack
+//! bytes via `rmp_serde::to_vec_named` (omitting `None` fields so Lua receives
+//! plain `nil` instead of `vim.NIL` and using `serde_bytes` for raw byte fields).
 
 use git2::{
     Branch, BranchType, Commit, Delta, DiffFindOptions, DiffOptions, Error, ErrorCode, FileMode,
     ObjectType, Oid, Patch, Repository, Sort, Status, StatusOptions,
 };
+use serde::Serialize;
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read;
@@ -18,7 +18,6 @@ use std::path::Path;
 const DEFAULT_MAX_REVWALK: usize = 500;
 const DEFAULT_MAX_DIFF_BYTES: usize = 256 * 1024;
 const BINARY_SNIFF_BYTES: usize = 8000;
-const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 pub(crate) fn branch(directory: &Path) -> Result<Vec<u8>, Error> {
     let repo = Repository::discover(directory)?;
@@ -94,102 +93,118 @@ pub(crate) fn status(directory: &Path) -> Result<(Vec<u8>, GitCounts), Error> {
     Ok((name, counts))
 }
 
-struct MpackWriter {
-    buf: Vec<u8>,
+fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, Error> {
+    rmp_serde::to_vec_named(value).map_err(|err| Error::from_str(&err.to_string()))
 }
 
-impl MpackWriter {
-    fn new() -> Self {
-        Self { buf: Vec::new() }
-    }
+#[derive(Serialize)]
+struct DiscoverInfo {
+    root: String,
+    git_dir: String,
+    bare: bool,
+}
 
-    fn into_bytes(self) -> Vec<u8> {
-        self.buf
-    }
+#[derive(Serialize)]
+struct RefInfo {
+    name: String,
+    oid: String,
+    ahead: usize,
+    behind: usize,
+}
 
-    fn write_bool(&mut self, v: bool) {
-        self.buf.push(if v { 0xc3 } else { 0xc2 });
-    }
+#[derive(Serialize)]
+struct HeadDetail {
+    kind: &'static str,
+    name: String,
+    oid: String,
+    #[serde(with = "serde_bytes")]
+    short_oid: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    subject: Vec<u8>,
+}
 
-    fn write_u64(&mut self, v: u64) {
-        if v <= 0x7f {
-            self.buf.push(v as u8);
-        } else if v <= u64::from(u8::MAX) {
-            self.buf.push(0xcc);
-            self.buf.push(v as u8);
-        } else if v <= u64::from(u16::MAX) {
-            self.buf.push(0xcd);
-            self.buf.extend_from_slice(&(v as u16).to_be_bytes());
-        } else if v <= u64::from(u32::MAX) {
-            self.buf.push(0xce);
-            self.buf.extend_from_slice(&(v as u32).to_be_bytes());
-        } else {
-            self.buf.push(0xcf);
-            self.buf.extend_from_slice(&v.to_be_bytes());
-        }
-    }
+#[derive(Serialize)]
+struct HeadInfo {
+    root: String,
+    git_dir: String,
+    bare: bool,
+    head: HeadDetail,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upstream: Option<RefInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    push: Option<RefInfo>,
+}
 
-    fn write_usize(&mut self, v: usize) {
-        self.write_u64(v as u64);
-    }
+#[derive(Serialize)]
+struct FileEntry {
+    #[serde(with = "serde_bytes")]
+    path: Vec<u8>,
+    #[serde(skip_serializing_if = "Option::is_none", with = "serde_bytes")]
+    old_path: Option<Vec<u8>>,
+    status: &'static str,
+    binary: bool,
+    submodule: bool,
+}
 
-    fn write_u32(&mut self, v: u32) {
-        self.write_u64(u64::from(v));
-    }
+#[derive(Serialize)]
+struct ChangesInfo {
+    untracked: Vec<FileEntry>,
+    unstaged: Vec<FileEntry>,
+    staged: Vec<FileEntry>,
+}
 
-    fn write_bytes(&mut self, bytes: &[u8]) {
-        let len = bytes.len();
-        if len <= 31 {
-            self.buf.push(0xa0 | (len as u8));
-        } else if len <= usize::from(u8::MAX) {
-            self.buf.push(0xd9);
-            self.buf.push(len as u8);
-        } else if len <= usize::from(u16::MAX) {
-            self.buf.push(0xda);
-            self.buf.extend_from_slice(&(len as u16).to_be_bytes());
-        } else {
-            self.buf.push(0xdb);
-            self.buf.extend_from_slice(&(len as u32).to_be_bytes());
-        }
-        self.buf.extend_from_slice(bytes);
-    }
+#[derive(Serialize)]
+struct StashEntry {
+    index: usize,
+    oid: String,
+    #[serde(with = "serde_bytes")]
+    short_oid: Vec<u8>,
+    message: String,
+}
 
-    fn write_str(&mut self, s: &str) {
-        self.write_bytes(s.as_bytes());
-    }
+#[derive(Serialize)]
+struct CommitEntry {
+    oid: String,
+    #[serde(with = "serde_bytes")]
+    short_oid: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    subject: Vec<u8>,
+}
 
-    fn write_oid(&mut self, oid: Oid) {
-        let mut hex = [0u8; 40];
-        for (i, &byte) in oid.as_bytes().iter().enumerate() {
-            hex[i * 2] = HEX_DIGITS[(byte >> 4) as usize];
-            hex[i * 2 + 1] = HEX_DIGITS[(byte & 0x0f) as usize];
-        }
-        self.write_bytes(&hex);
-    }
+#[derive(Serialize)]
+struct DiffLineItem {
+    origin: char,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    old_lineno: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_lineno: Option<u32>,
+    #[serde(with = "serde_bytes")]
+    content: Vec<u8>,
+}
 
-    fn write_array_len(&mut self, len: usize) {
-        if len <= 15 {
-            self.buf.push(0x90 | (len as u8));
-        } else if len <= usize::from(u16::MAX) {
-            self.buf.push(0xdc);
-            self.buf.extend_from_slice(&(len as u16).to_be_bytes());
-        } else {
-            self.buf.push(0xdd);
-            self.buf.extend_from_slice(&(len as u32).to_be_bytes());
-        }
-    }
+#[derive(Serialize)]
+struct DiffHunkItem {
+    #[serde(with = "serde_bytes")]
+    header: Vec<u8>,
+    old_start: u32,
+    old_lines: u32,
+    new_start: u32,
+    new_lines: u32,
+    lines: Vec<DiffLineItem>,
+}
 
-    fn write_map_len(&mut self, len: usize) {
-        if len <= 15 {
-            self.buf.push(0x80 | (len as u8));
-        } else if len <= usize::from(u16::MAX) {
-            self.buf.push(0xde);
-            self.buf.extend_from_slice(&(len as u16).to_be_bytes());
-        } else {
-            self.buf.push(0xdf);
-            self.buf.extend_from_slice(&(len as u32).to_be_bytes());
-        }
-    }
+#[derive(Serialize)]
+struct DiffFileInfo {
+    #[serde(with = "serde_bytes")]
+    path: Vec<u8>,
+    #[serde(skip_serializing_if = "Option::is_none", with = "serde_bytes")]
+    old_path: Option<Vec<u8>>,
+    status: &'static str,
+    binary: bool,
+    submodule: bool,
+    truncated: bool,
+    total_lines: usize,
+    hunks: Vec<DiffHunkItem>,
 }
 
 fn canonical_path_string(path: &Path) -> String {
@@ -326,21 +341,6 @@ fn delta_is_submodule(
     false
 }
 
-struct FileEntry {
-    path: Vec<u8>,
-    old_path: Option<Vec<u8>>,
-    status: &'static str,
-    binary: bool,
-    submodule: bool,
-}
-
-struct RefInfo {
-    name: String,
-    oid: Option<Oid>,
-    ahead: usize,
-    behind: usize,
-}
-
 fn resolve_push_target(
     repo: &Repository,
     branch_name: &str,
@@ -380,57 +380,19 @@ fn resolve_push_target(
     };
     Some(RefInfo {
         name: push_name,
-        oid: target_oid,
+        oid: target_oid.map(|o| o.to_string()).unwrap_or_default(),
         ahead,
         behind,
     })
 }
 
-fn write_ref_info(mw: &mut MpackWriter, info: &RefInfo) {
-    mw.write_map_len(4);
-    mw.write_str("name");
-    mw.write_str(&info.name);
-    mw.write_str("oid");
-    match info.oid {
-        Some(oid) => mw.write_oid(oid),
-        None => mw.write_str(""),
-    }
-    mw.write_str("ahead");
-    mw.write_usize(info.ahead);
-    mw.write_str("behind");
-    mw.write_usize(info.behind);
-}
-
-fn write_file_entries(mw: &mut MpackWriter, entries: &[FileEntry]) {
-    mw.write_array_len(entries.len());
-    for entry in entries {
-        mw.write_map_len(4 + usize::from(entry.old_path.is_some()));
-        mw.write_str("path");
-        mw.write_bytes(&entry.path);
-        if let Some(old_path) = entry.old_path.as_deref() {
-            mw.write_str("old_path");
-            mw.write_bytes(old_path);
-        }
-        mw.write_str("status");
-        mw.write_str(entry.status);
-        mw.write_str("binary");
-        mw.write_bool(entry.binary);
-        mw.write_str("submodule");
-        mw.write_bool(entry.submodule);
-    }
-}
-
 pub(crate) fn discover(directory: &Path) -> Result<Vec<u8>, Error> {
     let repo = Repository::discover(directory)?;
-    let mut mw = MpackWriter::new();
-    mw.write_map_len(3);
-    mw.write_str("root");
-    mw.write_str(&repo_root_string(&repo));
-    mw.write_str("git_dir");
-    mw.write_str(&canonical_path_string(repo.path()));
-    mw.write_str("bare");
-    mw.write_bool(repo.is_bare());
-    Ok(mw.into_bytes())
+    encode(&DiscoverInfo {
+        root: repo_root_string(&repo),
+        git_dir: canonical_path_string(repo.path()),
+        bare: repo.is_bare(),
+    })
 }
 
 pub(crate) fn head(directory: &Path) -> Result<Vec<u8>, Error> {
@@ -479,7 +441,7 @@ pub(crate) fn head(directory: &Path) -> Result<Vec<u8>, Error> {
         Err(err) => return Err(err),
     };
 
-    let upstream_info = if head_kind == "branch" {
+    let upstream = if head_kind == "branch" {
         repo.find_branch(&head_name, BranchType::Local)
             .ok()
             .and_then(|branch: Branch<'_>| branch.upstream().ok())
@@ -496,7 +458,7 @@ pub(crate) fn head(directory: &Path) -> Result<Vec<u8>, Error> {
                 };
                 Some(RefInfo {
                     name,
-                    oid: up_oid,
+                    oid: up_oid.map(|o| o.to_string()).unwrap_or_default(),
                     ahead,
                     behind,
                 })
@@ -505,51 +467,31 @@ pub(crate) fn head(directory: &Path) -> Result<Vec<u8>, Error> {
         None
     };
 
-    let push_info = if head_kind == "branch" {
+    let push = if head_kind == "branch" {
         resolve_push_target(
             &repo,
             &head_name,
-            upstream_info.as_ref().map(|u| u.name.as_str()),
+            upstream.as_ref().map(|u| u.name.as_str()),
             head_oid,
         )
     } else {
         None
     };
 
-    let mut mw = MpackWriter::new();
-    mw.write_map_len(4 + usize::from(upstream_info.is_some()) + usize::from(push_info.is_some()));
-    mw.write_str("root");
-    mw.write_str(&root);
-    mw.write_str("git_dir");
-    mw.write_str(&git_dir);
-    mw.write_str("bare");
-    mw.write_bool(bare);
-
-    mw.write_str("head");
-    mw.write_map_len(5);
-    mw.write_str("kind");
-    mw.write_str(head_kind);
-    mw.write_str("name");
-    mw.write_str(&head_name);
-    mw.write_str("oid");
-    match head_oid {
-        Some(oid) => mw.write_oid(oid),
-        None => mw.write_str(""),
-    }
-    mw.write_str("short_oid");
-    mw.write_bytes(&head_short_oid);
-    mw.write_str("subject");
-    mw.write_bytes(&head_subject);
-
-    if let Some(up) = upstream_info.as_ref() {
-        mw.write_str("upstream");
-        write_ref_info(&mut mw, up);
-    }
-    if let Some(push) = push_info.as_ref() {
-        mw.write_str("push");
-        write_ref_info(&mut mw, push);
-    }
-    Ok(mw.into_bytes())
+    encode(&HeadInfo {
+        root,
+        git_dir,
+        bare,
+        head: HeadDetail {
+            kind: head_kind,
+            name: head_name,
+            oid: head_oid.map(|o| o.to_string()).unwrap_or_default(),
+            short_oid: head_short_oid,
+            subject: head_subject,
+        },
+        upstream,
+        push,
+    })
 }
 
 pub(crate) fn changes(directory: &Path) -> Result<Vec<u8>, Error> {
@@ -715,15 +657,11 @@ pub(crate) fn changes(directory: &Path) -> Result<Vec<u8>, Error> {
         staged.sort_by(|a, b| a.path.cmp(&b.path));
     }
 
-    let mut mw = MpackWriter::new();
-    mw.write_map_len(3);
-    mw.write_str("untracked");
-    write_file_entries(&mut mw, &untracked);
-    mw.write_str("unstaged");
-    write_file_entries(&mut mw, &unstaged);
-    mw.write_str("staged");
-    write_file_entries(&mut mw, &staged);
-    Ok(mw.into_bytes())
+    encode(&ChangesInfo {
+        untracked,
+        unstaged,
+        staged,
+    })
 }
 
 pub(crate) fn stashes(directory: &Path) -> Result<Vec<u8>, Error> {
@@ -734,20 +672,16 @@ pub(crate) fn stashes(directory: &Path) -> Result<Vec<u8>, Error> {
         true
     });
 
-    let mut mw = MpackWriter::new();
-    mw.write_array_len(raw.len());
+    let mut entries = Vec::with_capacity(raw.len());
     for (index, message, oid) in raw {
-        mw.write_map_len(4);
-        mw.write_str("index");
-        mw.write_usize(index);
-        mw.write_str("oid");
-        mw.write_oid(oid);
-        mw.write_str("short_oid");
-        mw.write_bytes(&short_oid(&repo, oid));
-        mw.write_str("message");
-        mw.write_str(&message);
+        entries.push(StashEntry {
+            index,
+            oid: oid.to_string(),
+            short_oid: short_oid(&repo, oid),
+            message,
+        });
     }
-    Ok(mw.into_bytes())
+    encode(&entries)
 }
 
 pub(crate) fn revwalk(
@@ -781,42 +715,16 @@ pub(crate) fn revwalk(
         let Ok(oid) = item else {
             break;
         };
-        let short = short_oid(&repo, oid);
-        let subject = repo
-            .find_commit(oid)
-            .map(|c| commit_summary_bytes(&c))
-            .unwrap_or_default();
-        commits.push((oid, short, subject));
+        commits.push(CommitEntry {
+            oid: oid.to_string(),
+            short_oid: short_oid(&repo, oid),
+            subject: repo
+                .find_commit(oid)
+                .map(|c| commit_summary_bytes(&c))
+                .unwrap_or_default(),
+        });
     }
-
-    let mut mw = MpackWriter::new();
-    mw.write_array_len(commits.len());
-    for (oid, short, subject) in commits {
-        mw.write_map_len(3);
-        mw.write_str("oid");
-        mw.write_oid(oid);
-        mw.write_str("short_oid");
-        mw.write_bytes(&short);
-        mw.write_str("subject");
-        mw.write_bytes(&subject);
-    }
-    Ok(mw.into_bytes())
-}
-
-struct DiffLineItem {
-    origin: char,
-    old_lineno: Option<u32>,
-    new_lineno: Option<u32>,
-    content: Vec<u8>,
-}
-
-struct DiffHunkItem {
-    header: Vec<u8>,
-    old_start: u32,
-    old_lines: u32,
-    new_start: u32,
-    new_lines: u32,
-    lines: Vec<DiffLineItem>,
+    encode(&commits)
 }
 
 pub(crate) fn diff_file(
@@ -873,28 +781,16 @@ pub(crate) fn diff_file(
     }
 
     let Some(idx) = target_idx else {
-        let opt_old = old_path.filter(|p| !p.is_empty());
-        let mut mw = MpackWriter::new();
-        mw.write_map_len(7 + usize::from(opt_old.is_some()));
-        mw.write_str("path");
-        mw.write_bytes(file_path);
-        if let Some(op) = opt_old {
-            mw.write_str("old_path");
-            mw.write_bytes(op);
-        }
-        mw.write_str("status");
-        mw.write_str("modified");
-        mw.write_str("binary");
-        mw.write_bool(false);
-        mw.write_str("submodule");
-        mw.write_bool(submodules.contains(file_path));
-        mw.write_str("truncated");
-        mw.write_bool(false);
-        mw.write_str("total_lines");
-        mw.write_usize(0);
-        mw.write_str("hunks");
-        mw.write_array_len(0);
-        return Ok(mw.into_bytes());
+        return encode(&DiffFileInfo {
+            path: file_path.to_vec(),
+            old_path: old_path.filter(|p| !p.is_empty()).map(|p| p.to_vec()),
+            status: "modified",
+            binary: false,
+            submodule: submodules.contains(file_path),
+            truncated: false,
+            total_lines: 0,
+            hunks: Vec::new(),
+        });
     };
 
     let delta = diff
@@ -910,7 +806,7 @@ pub(crate) fn diff_file(
     } else {
         old_path.filter(|p| !p.is_empty())
     };
-    let status_str = delta_status_name(delta.status());
+    let status = delta_status_name(delta.status());
     let submodule = delta_is_submodule(Some(&delta), res_path, &submodules);
     let binary = !submodule
         && (delta.flags().is_binary()
@@ -980,60 +876,14 @@ pub(crate) fn diff_file(
         }
     }
 
-    let mut mw = MpackWriter::new();
-    mw.write_map_len(7 + usize::from(res_old_path.is_some()));
-    mw.write_str("path");
-    mw.write_bytes(res_path);
-    if let Some(op) = res_old_path {
-        mw.write_str("old_path");
-        mw.write_bytes(op);
-    }
-    mw.write_str("status");
-    mw.write_str(status_str);
-    mw.write_str("binary");
-    mw.write_bool(binary);
-    mw.write_str("submodule");
-    mw.write_bool(submodule);
-    mw.write_str("truncated");
-    mw.write_bool(truncated);
-    mw.write_str("total_lines");
-    mw.write_usize(total_lines);
-    mw.write_str("hunks");
-    mw.write_array_len(hunks.len());
-
-    let mut obuf = [0u8; 4];
-    for hunk in hunks {
-        mw.write_map_len(6);
-        mw.write_str("header");
-        mw.write_bytes(&hunk.header);
-        mw.write_str("old_start");
-        mw.write_u32(hunk.old_start);
-        mw.write_str("old_lines");
-        mw.write_u32(hunk.old_lines);
-        mw.write_str("new_start");
-        mw.write_u32(hunk.new_start);
-        mw.write_str("new_lines");
-        mw.write_u32(hunk.new_lines);
-        mw.write_str("lines");
-        mw.write_array_len(hunk.lines.len());
-        for line in hunk.lines {
-            mw.write_map_len(
-                2 + usize::from(line.old_lineno.is_some()) + usize::from(line.new_lineno.is_some()),
-            );
-            mw.write_str("origin");
-            mw.write_str(line.origin.encode_utf8(&mut obuf));
-            if let Some(n) = line.old_lineno {
-                mw.write_str("old_lineno");
-                mw.write_u32(n);
-            }
-            if let Some(n) = line.new_lineno {
-                mw.write_str("new_lineno");
-                mw.write_u32(n);
-            }
-            mw.write_str("content");
-            mw.write_bytes(&line.content);
-        }
-    }
-
-    Ok(mw.into_bytes())
+    encode(&DiffFileInfo {
+        path: res_path.to_vec(),
+        old_path: res_old_path.map(|p| p.to_vec()),
+        status,
+        binary,
+        submodule,
+        truncated,
+        total_lines,
+        hunks,
+    })
 }
