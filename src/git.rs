@@ -1350,3 +1350,369 @@ pub(crate) fn diff_file_v1(
         fingerprint,
     })
 }
+
+#[derive(Serialize)]
+struct WriteResult {
+    ok: bool,
+    count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+fn encode_write_err(msg: impl Into<String>) -> Result<Vec<u8>, Error> {
+    encode(&WriteResult {
+        ok: false,
+        count: 0,
+        error: Some(msg.into()),
+    })
+}
+
+fn decode_paths_mpack(paths_mpack: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+    let raw: Vec<serde_bytes::ByteBuf> =
+        rmp_serde::from_slice(paths_mpack).map_err(|e| format!("invalid path list: {e}"))?;
+    Ok(raw.into_iter().map(|b| b.into_vec()).collect())
+}
+
+fn stage_dir_recursive(
+    repo: &Repository,
+    index: &mut git2::Index,
+    workdir: &Path,
+    rel_dir: &Path,
+    submodules: &HashSet<Vec<u8>>,
+    count: &mut usize,
+) -> Result<(), Error> {
+    let full_dir = workdir.join(rel_dir);
+    let entries = std::fs::read_dir(&full_dir).map_err(|e| Error::from_str(&e.to_string()))?;
+    for entry_res in entries {
+        let entry = entry_res.map_err(|e| Error::from_str(&e.to_string()))?;
+        let name = entry.file_name();
+        if name == ".git" {
+            continue;
+        }
+        let child_rel = rel_dir.join(&name);
+        if repo.is_path_ignored(&child_rel).unwrap_or(false) {
+            continue;
+        }
+        let child_bytes = child_rel.as_os_str().as_encoded_bytes();
+        let meta =
+            std::fs::symlink_metadata(entry.path()).map_err(|e| Error::from_str(&e.to_string()))?;
+        if meta.is_dir() && !submodules.contains(child_bytes) {
+            stage_dir_recursive(repo, index, workdir, &child_rel, submodules, count)?;
+        } else {
+            let _ = index.conflict_remove(&child_rel);
+            index.add_path(&child_rel)?;
+            *count += 1;
+        }
+    }
+    Ok(())
+}
+
+fn stage_single_path(
+    repo: &Repository,
+    index: &mut git2::Index,
+    workdir: &Path,
+    submodules: &HashSet<Vec<u8>>,
+    raw_path: &[u8],
+) -> Result<usize, Error> {
+    if raw_path.is_empty() {
+        return Ok(0);
+    }
+    let rel = bytes_to_path(raw_path);
+    let full = workdir.join(rel);
+    match std::fs::symlink_metadata(&full) {
+        Ok(meta) if meta.is_dir() && !submodules.contains(raw_path) => {
+            let mut count = 0usize;
+            stage_dir_recursive(repo, index, workdir, rel, submodules, &mut count)?;
+            Ok(count)
+        }
+        Ok(_) => {
+            let _ = index.conflict_remove(rel);
+            index.add_path(rel)?;
+            Ok(1)
+        }
+        Err(_) => {
+            let _ = index.conflict_remove(rel);
+            match index.remove_path(rel) {
+                Ok(()) => Ok(1),
+                Err(err) if err.code() == ErrorCode::NotFound => Ok(0),
+                Err(err) => Err(err),
+            }
+        }
+    }
+}
+
+fn resolve_head_tree(repo: &Repository) -> Result<Option<git2::Tree<'_>>, Error> {
+    match repo.head() {
+        Ok(head) => Ok(Some(head.peel_to_tree()?)),
+        Err(err) if err.code() == ErrorCode::UnbornBranch => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn make_index_entry(path: &[u8], entry: &git2::TreeEntry<'_>) -> git2::IndexEntry {
+    git2::IndexEntry {
+        ctime: git2::IndexTime::new(0, 0),
+        mtime: git2::IndexTime::new(0, 0),
+        dev: 0,
+        ino: 0,
+        mode: entry.filemode() as u32,
+        uid: 0,
+        gid: 0,
+        file_size: 0,
+        id: entry.id(),
+        flags: 0,
+        flags_extended: 0,
+        path: path.to_vec(),
+    }
+}
+
+pub(crate) fn stage_paths_v1(directory: &Path, paths_mpack: &[u8]) -> Result<Vec<u8>, Error> {
+    if paths_mpack.is_empty() {
+        return encode(&WriteResult {
+            ok: true,
+            count: 0,
+            error: None,
+        });
+    }
+    let paths = match decode_paths_mpack(paths_mpack) {
+        Ok(p) => p,
+        Err(msg) => return encode_write_err(msg),
+    };
+    if paths.is_empty() {
+        return encode(&WriteResult {
+            ok: true,
+            count: 0,
+            error: None,
+        });
+    }
+    let repo = match Repository::discover(directory) {
+        Ok(r) => r,
+        Err(err) => return encode_write_err(err.message().to_string()),
+    };
+    let Some(workdir) = repo.workdir().map(|p| p.to_path_buf()) else {
+        return encode_write_err("cannot stage in a bare repository");
+    };
+    let submodules = collect_submodule_paths(&repo);
+    let mut index = match repo.index() {
+        Ok(i) => i,
+        Err(err) => return encode_write_err(err.message().to_string()),
+    };
+    let mut count = 0usize;
+    for raw in &paths {
+        match stage_single_path(&repo, &mut index, &workdir, &submodules, raw) {
+            Ok(n) => count += n,
+            Err(err) => return encode_write_err(err.message().to_string()),
+        }
+    }
+    if let Err(err) = index.write() {
+        return encode_write_err(err.message().to_string());
+    }
+    encode(&WriteResult {
+        ok: true,
+        count,
+        error: None,
+    })
+}
+
+pub(crate) fn stage_all_v1(directory: &Path) -> Result<Vec<u8>, Error> {
+    let repo = match Repository::discover(directory) {
+        Ok(r) => r,
+        Err(err) => return encode_write_err(err.message().to_string()),
+    };
+    let Some(workdir) = repo.workdir().map(|p| p.to_path_buf()) else {
+        return encode_write_err("cannot stage in a bare repository");
+    };
+    let submodules = collect_submodule_paths(&repo);
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(false)
+        .renames_head_to_index(true)
+        .renames_index_to_workdir(true)
+        .renames_from_rewrites(true)
+        .include_unmodified(false)
+        .update_index(false);
+    let statuses = match repo.statuses(Some(&mut opts)) {
+        Ok(s) => s,
+        Err(err) => return encode_write_err(err.message().to_string()),
+    };
+    let mut paths = Vec::new();
+    let mut seen = HashSet::new();
+    for entry in statuses.iter() {
+        let flags = entry.status();
+        let needs_stage = flags.is_conflicted()
+            || flags.is_wt_new()
+            || flags.is_wt_modified()
+            || flags.is_wt_deleted()
+            || flags.is_wt_renamed()
+            || flags.is_wt_typechange();
+        if !needs_stage {
+            continue;
+        }
+        if let Some(d) = entry.index_to_workdir() {
+            if let Some(op) = d.old_file().path_bytes()
+                && seen.insert(op.to_vec())
+            {
+                paths.push(op.to_vec());
+            }
+            if let Some(np) = d.new_file().path_bytes()
+                && seen.insert(np.to_vec())
+            {
+                paths.push(np.to_vec());
+            }
+        }
+        let raw = entry.path_bytes().to_vec();
+        if seen.insert(raw.clone()) {
+            paths.push(raw);
+        }
+    }
+    if paths.is_empty() {
+        return encode(&WriteResult {
+            ok: true,
+            count: 0,
+            error: None,
+        });
+    }
+    let mut index = match repo.index() {
+        Ok(i) => i,
+        Err(err) => return encode_write_err(err.message().to_string()),
+    };
+    let mut count = 0usize;
+    for raw in &paths {
+        match stage_single_path(&repo, &mut index, &workdir, &submodules, raw) {
+            Ok(n) => count += n,
+            Err(err) => return encode_write_err(err.message().to_string()),
+        }
+    }
+    if let Err(err) = index.write() {
+        return encode_write_err(err.message().to_string());
+    }
+    encode(&WriteResult {
+        ok: true,
+        count,
+        error: None,
+    })
+}
+
+pub(crate) fn unstage_paths_v1(directory: &Path, paths_mpack: &[u8]) -> Result<Vec<u8>, Error> {
+    if paths_mpack.is_empty() {
+        return encode(&WriteResult {
+            ok: true,
+            count: 0,
+            error: None,
+        });
+    }
+    let paths = match decode_paths_mpack(paths_mpack) {
+        Ok(p) => p,
+        Err(msg) => return encode_write_err(msg),
+    };
+    if paths.is_empty() {
+        return encode(&WriteResult {
+            ok: true,
+            count: 0,
+            error: None,
+        });
+    }
+    let repo = match Repository::discover(directory) {
+        Ok(r) => r,
+        Err(err) => return encode_write_err(err.message().to_string()),
+    };
+    if repo.is_bare() {
+        return encode_write_err("cannot unstage in a bare repository");
+    }
+    let head_tree = match resolve_head_tree(&repo) {
+        Ok(t) => t,
+        Err(err) => return encode_write_err(err.message().to_string()),
+    };
+    let mut index = match repo.index() {
+        Ok(i) => i,
+        Err(err) => return encode_write_err(err.message().to_string()),
+    };
+    let mut count = 0usize;
+    for raw in &paths {
+        if raw.is_empty() {
+            continue;
+        }
+        let rel = bytes_to_path(raw);
+        let _ = index.conflict_remove(rel);
+        if let Some(tree) = head_tree.as_ref()
+            && let Ok(tree_entry) = tree.get_path(rel)
+        {
+            let entry = make_index_entry(raw, &tree_entry);
+            if let Err(err) = index.add(&entry) {
+                return encode_write_err(err.message().to_string());
+            }
+            count += 1;
+        } else {
+            match index.remove_path(rel) {
+                Ok(()) => count += 1,
+                Err(err) if err.code() == ErrorCode::NotFound => {}
+                Err(err) => return encode_write_err(err.message().to_string()),
+            }
+        }
+    }
+    if let Err(err) = index.write() {
+        return encode_write_err(err.message().to_string());
+    }
+    encode(&WriteResult {
+        ok: true,
+        count,
+        error: None,
+    })
+}
+
+pub(crate) fn unstage_all_v1(directory: &Path) -> Result<Vec<u8>, Error> {
+    let repo = match Repository::discover(directory) {
+        Ok(r) => r,
+        Err(err) => return encode_write_err(err.message().to_string()),
+    };
+    if repo.is_bare() {
+        return encode_write_err("cannot unstage in a bare repository");
+    }
+    let head_tree = match resolve_head_tree(&repo) {
+        Ok(t) => t,
+        Err(err) => return encode_write_err(err.message().to_string()),
+    };
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(false)
+        .include_ignored(false)
+        .renames_head_to_index(true)
+        .include_unmodified(false)
+        .update_index(false);
+    let count = repo
+        .statuses(Some(&mut opts))
+        .map(|statuses| {
+            statuses
+                .iter()
+                .filter(|e| {
+                    let f = e.status();
+                    f.is_index_new()
+                        || f.is_index_modified()
+                        || f.is_index_deleted()
+                        || f.is_index_renamed()
+                        || f.is_index_typechange()
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    let mut index = match repo.index() {
+        Ok(i) => i,
+        Err(err) => return encode_write_err(err.message().to_string()),
+    };
+    let op_res = if let Some(tree) = head_tree.as_ref() {
+        index.read_tree(tree)
+    } else {
+        index.clear()
+    };
+    if let Err(err) = op_res {
+        return encode_write_err(err.message().to_string());
+    }
+    if let Err(err) = index.write() {
+        return encode_write_err(err.message().to_string());
+    }
+    encode(&WriteResult {
+        ok: true,
+        count,
+        error: None,
+    })
+}

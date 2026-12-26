@@ -457,3 +457,118 @@ pub unsafe extern "C" fn ffi_git_diff_file_v1(
     });
     unsafe { finish_buf(result, out) }
 }
+
+/// Stages a batch of raw repository-relative paths (encoded as a MessagePack
+/// array of byte strings) in one index lock and write. Encodes
+/// `{ ok, count, [error] }` into `out`. Return codes and ownership follow
+/// `ffi_git_discover`.
+///
+/// # Safety
+/// `path` must be a valid NUL-terminated path. `paths_mpack` must point to
+/// `paths_len` readable bytes (may be null only when `paths_len == 0`).
+/// `out` and ownership follow `ffi_git_discover`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ffi_git_stage_paths_v1(
+    path: *const c_char,
+    paths_mpack: *const u8,
+    paths_len: usize,
+    out: *mut FfiBuf,
+) -> i32 {
+    if out.is_null() {
+        return LOOKUP_FAILED;
+    }
+    if path.is_null() || (paths_mpack.is_null() && paths_len > 0) {
+        unsafe { out.write(FfiBuf::EMPTY) };
+        return LOOKUP_FAILED;
+    }
+    let result = catch_unwind(|| {
+        let path = unsafe { CStr::from_ptr(path) };
+        let path = filesystem_path(path).ok()?;
+        let slice = if paths_len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(paths_mpack, paths_len) }
+        };
+        git::stage_paths_v1(path, slice).ok()
+    });
+    unsafe { finish_buf(result, out) }
+}
+
+/// Stages all unstaged tracked modifications/deletions, conflicts, and
+/// untracked files in one index lock and write. Encodes
+/// `{ ok, count, [error] }` into `out`.
+///
+/// # Safety
+/// `path`, `out`, and ownership follow `ffi_git_discover`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ffi_git_stage_all_v1(path: *const c_char, out: *mut FfiBuf) -> i32 {
+    if out.is_null() {
+        return LOOKUP_FAILED;
+    }
+    if path.is_null() {
+        unsafe { out.write(FfiBuf::EMPTY) };
+        return LOOKUP_FAILED;
+    }
+    let result = catch_unwind(|| {
+        let path = unsafe { CStr::from_ptr(path) };
+        let path = filesystem_path(path).ok()?;
+        git::stage_all_v1(path).ok()
+    });
+    unsafe { finish_buf(result, out) }
+}
+
+/// Unstages a batch of raw repository-relative paths (encoded as a MessagePack
+/// array of byte strings) in one index lock and write. Handles unborn HEAD by
+/// removing paths from the index. Encodes `{ ok, count, [error] }` into `out`.
+///
+/// # Safety
+/// `path`, `paths_mpack`, `paths_len`, `out`, and ownership follow
+/// `ffi_git_stage_paths_v1`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ffi_git_unstage_paths_v1(
+    path: *const c_char,
+    paths_mpack: *const u8,
+    paths_len: usize,
+    out: *mut FfiBuf,
+) -> i32 {
+    if out.is_null() {
+        return LOOKUP_FAILED;
+    }
+    if path.is_null() || (paths_mpack.is_null() && paths_len > 0) {
+        unsafe { out.write(FfiBuf::EMPTY) };
+        return LOOKUP_FAILED;
+    }
+    let result = catch_unwind(|| {
+        let path = unsafe { CStr::from_ptr(path) };
+        let path = filesystem_path(path).ok()?;
+        let slice = if paths_len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(paths_mpack, paths_len) }
+        };
+        git::unstage_paths_v1(path, slice).ok()
+    });
+    unsafe { finish_buf(result, out) }
+}
+
+/// Unstages all staged changes in one index lock and write. Clears the index
+/// when HEAD is unborn. Encodes `{ ok, count, [error] }` into `out`.
+///
+/// # Safety
+/// `path`, `out`, and ownership follow `ffi_git_discover`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ffi_git_unstage_all_v1(path: *const c_char, out: *mut FfiBuf) -> i32 {
+    if out.is_null() {
+        return LOOKUP_FAILED;
+    }
+    if path.is_null() {
+        unsafe { out.write(FfiBuf::EMPTY) };
+        return LOOKUP_FAILED;
+    }
+    let result = catch_unwind(|| {
+        let path = unsafe { CStr::from_ptr(path) };
+        let path = filesystem_path(path).ok()?;
+        git::unstage_all_v1(path).ok()
+    });
+    unsafe { finish_buf(result, out) }
+}

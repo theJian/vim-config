@@ -161,6 +161,46 @@ diff_file({dir}, {req}, {callback})	  *better-start-nvim-ffi.git.diff_file()*
     `old_path`, `status`, `binary`, `submodule`, `truncated`, `total_lines`,
     and `hunks` (each with `header`, line ranges, and `lines`).
 
+file_fingerprint_v1({dir}, {file_path}, {callback})
+				*better-start-nvim-ffi.git.file_fingerprint_v1()*
+    Returns `{ workdir_oid, index_oid, workdir_mode, index_mode }` for
+    `file_path` using content blob hashes and modes for deterministic
+    stale-diff checks.
+
+diff_file_v1({dir}, {req}, {callback})
+				*better-start-nvim-ffi.git.diff_file_v1()*
+    Enriched structured single-file diff. `req` accepts `path`, `old_path`,
+    `staged`, `untracked`, `context_lines` (default 3; 0 is preserved), and
+    `max_bytes`. Each diff line carries display-clean `content` and explicit
+    `eol` (`"\r\n"`, `"\n"`, or `""`); synthetic libgit2 EOF-marker lines are
+    omitted. Response also includes `old_mode`, `new_mode`, `is_symlink`,
+    `is_dir`, `mode_only`, `untracked`, and `fingerprint`. When
+    `untracked = true` and `staged = false`, regular text files return a
+    synthetic `+` hunk (`@@ -0,0 +1,N @@`).
+
+stage_paths_v1({dir}, {paths}, {callback})
+				*better-start-nvim-ffi.git.stage_paths_v1()*
+    Stages a batch of raw repository-relative paths in one native `git2` index
+    lock and write. Handles regular files, directories (skipping ignored
+    files), deletions, renames (`old_path` and `path`), symlinks, binary
+    files, submodules, conflicts, and `-`-prefixed paths. Invokes callback
+    with `{ ok, count, error }`.
+
+stage_all_v1({dir}, {callback})	*better-start-nvim-ffi.git.stage_all_v1()*
+    Stages all unstaged tracked modifications/deletions, conflicts, and
+    untracked files in one native `git2` index lock and write.
+
+unstage_paths_v1({dir}, {paths}, {callback})
+				*better-start-nvim-ffi.git.unstage_paths_v1()*
+    Unstages a batch of raw repository-relative paths in one native `git2`
+    index lock and write. On an unborn branch (no commits yet), removes paths
+    from the index without error.
+
+unstage_all_v1({dir}, {callback})
+				*better-start-nvim-ffi.git.unstage_all_v1()*
+    Unstages all staged changes in one native `git2` index lock and write.
+    Clears the index when HEAD is unborn.
+
 ==============================================================================
 BOUNDARY AND INTEGRATION		      *better-start-nvim-ffi-boundary*
 
@@ -289,6 +329,57 @@ Encodes a structured single-file diff map using literal path matching
 (`disable_pathspec_match(true)`). `staged != 0` diffs `HEAD -> index`;
 `staged == 0` diffs `index -> workdir`. `old_path` may be NULL or empty.
 `max_bytes == 0` selects the default 256 KiB bound.
+
+ffi_git_file_fingerprint_v1() *better-start-nvim-ffi_git_file_fingerprint_v1()*
+>c
+    int32_t ffi_git_file_fingerprint_v1(const char *path,
+                                        const char *file_path, FfiBuf *out);
+<
+Encodes `{ [workdir_oid], [index_oid], workdir_mode, index_mode }` for
+`file_path`. Return codes and ownership follow `ffi_git_discover`.
+
+ffi_git_diff_file_v1()		 *better-start-nvim-ffi_git_diff_file_v1()*
+>c
+    int32_t ffi_git_diff_file_v1(const char *path, const char *file_path,
+                                 const char *old_path, int32_t staged,
+                                 int32_t untracked, uint32_t context_lines,
+                                 size_t max_bytes, FfiBuf *out);
+<
+Encodes the enriched single-file diff map with per-line `eol`, file modes,
+`is_symlink`/`is_dir`/`mode_only`/`untracked`, and `fingerprint`.
+
+ffi_git_stage_paths_v1()	   *better-start-nvim-ffi_git_stage_paths_v1()*
+>c
+    int32_t ffi_git_stage_paths_v1(const char *path,
+                                   const uint8_t *paths_mpack,
+                                   size_t paths_len, FfiBuf *out);
+<
+Decodes `paths_mpack` as a MessagePack array of raw byte strings and stages
+them in one index lock and write. Encodes `{ ok, count, [error] }` with
+return code `0` for completed calls (including operational `git2` errors).
+
+ffi_git_stage_all_v1()		     *better-start-nvim-ffi_git_stage_all_v1()*
+>c
+    int32_t ffi_git_stage_all_v1(const char *path, FfiBuf *out);
+<
+Stages all unstaged tracked changes, conflicts, and untracked files in one
+index write. Encodes `{ ok, count, [error] }`.
+
+ffi_git_unstage_paths_v1()	 *better-start-nvim-ffi_git_unstage_paths_v1()*
+>c
+    int32_t ffi_git_unstage_paths_v1(const char *path,
+                                     const uint8_t *paths_mpack,
+                                     size_t paths_len, FfiBuf *out);
+<
+Decodes `paths_mpack` and unstages each path in one index write (removing
+from the index on unborn HEAD). Encodes `{ ok, count, [error] }`.
+
+ffi_git_unstage_all_v1()	   *better-start-nvim-ffi_git_unstage_all_v1()*
+>c
+    int32_t ffi_git_unstage_all_v1(const char *path, FfiBuf *out);
+<
+Unstages all staged changes in one index write (clearing the index on unborn
+HEAD). Encodes `{ ok, count, [error] }`.
 
 ==============================================================================
 STATUSLINE INTEGRATION			    *better-start-nvim-ffi-statusline*

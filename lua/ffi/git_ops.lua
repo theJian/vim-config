@@ -48,6 +48,20 @@ local cdef = [[
 		size_t max_bytes,
 		FfiBuf *out
 	);
+	int32_t ffi_git_stage_paths_v1(
+		const char *path,
+		const uint8_t *paths_mpack,
+		size_t paths_len,
+		FfiBuf *out
+	);
+	int32_t ffi_git_stage_all_v1(const char *path, FfiBuf *out);
+	int32_t ffi_git_unstage_paths_v1(
+		const char *path,
+		const uint8_t *paths_mpack,
+		size_t paths_len,
+		FfiBuf *out
+	);
+	int32_t ffi_git_unstage_all_v1(const char *path, FfiBuf *out);
 ]]
 
 local required_symbols = {
@@ -60,6 +74,10 @@ local required_symbols = {
 	'ffi_git_diff_file',
 	'ffi_git_file_fingerprint_v1',
 	'ffi_git_diff_file_v1',
+	'ffi_git_stage_paths_v1',
+	'ffi_git_stage_all_v1',
+	'ffi_git_unstage_paths_v1',
+	'ffi_git_unstage_all_v1',
 }
 
 local library_path, load_error, native_lib
@@ -125,6 +143,16 @@ local function worker(lib_path, decls, kind, dir, arg1, arg2, flag, limit)
 				limit,
 				out
 			)
+		elseif kind == 'stage_paths_v1' then
+			local ptr = limit > 0 and ffi.cast('const uint8_t *', arg1) or nil
+			rc = lib.ffi_git_stage_paths_v1(dir, ptr, limit, out)
+		elseif kind == 'stage_all_v1' then
+			rc = lib.ffi_git_stage_all_v1(dir, out)
+		elseif kind == 'unstage_paths_v1' then
+			local ptr = limit > 0 and ffi.cast('const uint8_t *', arg1) or nil
+			rc = lib.ffi_git_unstage_paths_v1(dir, ptr, limit, out)
+		elseif kind == 'unstage_all_v1' then
+			rc = lib.ffi_git_unstage_all_v1(dir, out)
 		else
 			rc = lib.ffi_git_diff_file(dir, arg1, arg2 ~= '' and arg2 or nil, flag, limit, out)
 		end
@@ -261,6 +289,39 @@ function M.diff_file_v1(dir, req, callback)
 	local flag = staged + (untracked * 2) + (math.floor(context_lines) * 4)
 	local max_bytes = tonumber(req.max_bytes) or 0
 	return enqueue('diff_file_v1', dir, req.path, old_path, flag, max_bytes, callback)
+end
+
+local function encode_paths(paths)
+	assert(type(paths) == 'table', 'paths must be a list of strings')
+	if #paths == 0 then
+		return '', 0
+	end
+	local cleaned = {}
+	for i = 1, #paths do
+		local p = paths[i]
+		assert(type(p) == 'string' and not p:find('\0', 1, true), 'path must be a string without NUL bytes')
+		cleaned[i] = p
+	end
+	local payload = vim.mpack.encode(cleaned)
+	return payload, #payload
+end
+
+function M.stage_paths_v1(dir, paths, callback)
+	local payload, len = encode_paths(paths)
+	return enqueue('stage_paths_v1', dir, payload, '', 0, len, callback)
+end
+
+function M.stage_all_v1(dir, callback)
+	return enqueue('stage_all_v1', dir, '', '', 0, 0, callback)
+end
+
+function M.unstage_paths_v1(dir, paths, callback)
+	local payload, len = encode_paths(paths)
+	return enqueue('unstage_paths_v1', dir, payload, '', 0, len, callback)
+end
+
+function M.unstage_all_v1(dir, callback)
+	return enqueue('unstage_all_v1', dir, '', '', 0, 0, callback)
 end
 
 return M
