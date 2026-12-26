@@ -179,8 +179,11 @@ function M.revwalk(dir, opts, callback)
 end
 
 ---Fetch a structured single-file diff asynchronously using literal path matching.
+---Includes per-line `eol`, file modes, `is_symlink`/`is_dir`/`mode_only`,
+---untracked synthetic diffs (`untracked = true`), and configurable
+---`context_lines` (default 3; 0 is preserved).
 ---@param dir string Directory path.
----@param req { path: string, old_path?: string, staged?: boolean, max_bytes?: integer }
+---@param req { path: string, old_path?: string, staged?: boolean, untracked?: boolean, context_lines?: integer, max_bytes?: integer }
 ---@param callback fun(diff?: table, error?: string)
 ---@return boolean queued
 ---@return string? error

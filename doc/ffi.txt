@@ -156,10 +156,16 @@ revwalk({dir}, {opts?}, {callback})	    *better-start-nvim-ffi.git.revwalk()*
 
 diff_file({dir}, {req}, {callback})	  *better-start-nvim-ffi.git.diff_file()*
     Returns a structured single-file diff using literal path matching. `req`
-    accepts `path` (required), `old_path`, `staged` (boolean), and `max_bytes`
+    accepts `path` (required), `old_path`, `staged` (boolean), `untracked`
+    (boolean), `context_lines` (default 3; 0 is preserved), and `max_bytes`
     (0 uses the default 256 KiB bound). The returned table contains `path`,
-    `old_path`, `status`, `binary`, `submodule`, `truncated`, `total_lines`,
-    and `hunks` (each with `header`, line ranges, and `lines`).
+    `old_path`, `status`, `binary`, `submodule`, `is_symlink`, `is_dir`,
+    `mode_only`, `untracked`, `old_mode`, `new_mode`, `truncated`,
+    `total_lines`, and `hunks` (each with `header`, line ranges, and `lines`
+    carrying display-clean `content` and explicit `eol` `"\r\n"`, `"\n"`, or
+    `""`; synthetic libgit2 EOF-marker lines are omitted). When
+    `untracked = true` and `staged = false`, regular text files return a
+    synthetic `+` hunk (`@@ -0,0 +1,N @@`).
 
 ==============================================================================
 BOUNDARY AND INTEGRATION		      *better-start-nvim-ffi-boundary*
@@ -283,12 +289,15 @@ ffi_git_diff_file()		    *better-start-nvim-ffi_git_diff_file()*
 >c
     int32_t ffi_git_diff_file(const char *path, const char *file_path,
                               const char *old_path, int32_t staged,
+                              int32_t untracked, uint32_t context_lines,
                               size_t max_bytes, FfiBuf *out);
 <
 Encodes a structured single-file diff map using literal path matching
 (`disable_pathspec_match(true)`). `staged != 0` diffs `HEAD -> index`;
-`staged == 0` diffs `index -> workdir`. `old_path` may be NULL or empty.
-`max_bytes == 0` selects the default 256 KiB bound.
+`staged == 0` diffs `index -> workdir` (or synthesizes a `+` hunk when
+`untracked != 0`). `old_path` may be NULL or empty. `max_bytes == 0` selects
+the default 256 KiB bound. Includes per-line `eol`, file modes, and
+`is_symlink`/`is_dir`/`mode_only`/`untracked` flags.
 
 ==============================================================================
 STATUSLINE INTEGRATION			    *better-start-nvim-ffi-statusline*

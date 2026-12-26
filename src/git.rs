@@ -180,6 +180,7 @@ struct DiffLineItem {
     new_lineno: Option<u32>,
     #[serde(with = "serde_bytes")]
     content: Vec<u8>,
+    eol: &'static str,
 }
 
 #[derive(Serialize)]
@@ -202,6 +203,12 @@ struct DiffFileInfo {
     status: &'static str,
     binary: bool,
     submodule: bool,
+    is_symlink: bool,
+    is_dir: bool,
+    mode_only: bool,
+    untracked: bool,
+    old_mode: u32,
+    new_mode: u32,
     truncated: bool,
     total_lines: usize,
     hunks: Vec<DiffHunkItem>,
@@ -642,11 +649,12 @@ pub(crate) fn changes(directory: &Path) -> Result<Vec<u8>, Error> {
 
             if flags.is_wt_new() {
                 let submodule = delta_is_submodule(i2w.as_ref(), &raw_path, &submodules);
+                let binary = !submodule && is_binary_workdir_file(&repo, &raw_path);
                 untracked.push(FileEntry {
                     path: raw_path,
                     old_path: None,
                     status: "new",
-                    binary: false,
+                    binary,
                     submodule,
                 });
             }
@@ -727,11 +735,149 @@ pub(crate) fn revwalk(
     encode(&commits)
 }
 
+fn file_mode_value(mode: FileMode) -> u32 {
+    match mode {
+        FileMode::Blob => 0o100644,
+        FileMode::BlobGroupWritable => 0o100664,
+        FileMode::BlobExecutable => 0o100755,
+        FileMode::Link => 0o120000,
+        FileMode::Commit => 0o160000,
+        FileMode::Tree => 0o040000,
+        FileMode::Unreadable => 0,
+    }
+}
+
+fn is_executable_meta(meta: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+fn split_content_and_eol(raw: &[u8]) -> (&[u8], &'static str) {
+    if let Some(s) = raw.strip_suffix(b"\r\n") {
+        (s, "\r\n")
+    } else if let Some(s) = raw.strip_suffix(b"\n") {
+        (s, "\n")
+    } else {
+        (raw, "")
+    }
+}
+
+fn diff_untracked_file(
+    repo: &Repository,
+    file_path: &[u8],
+    byte_limit: usize,
+    submodules: &HashSet<Vec<u8>>,
+) -> Result<Vec<u8>, Error> {
+    let mut binary = false;
+    let mut submodule = submodules.contains(file_path);
+    let mut is_symlink = false;
+    let mut is_dir = false;
+    let mut new_mode = 0u32;
+    let mut truncated = false;
+    let mut total_lines = 0usize;
+    let mut hunks = Vec::new();
+
+    if let Some(workdir) = repo.workdir() {
+        let full = workdir.join(bytes_to_path(file_path));
+        if let Ok(meta) = std::fs::symlink_metadata(&full) {
+            let ftype = meta.file_type();
+            if ftype.is_symlink() {
+                is_symlink = true;
+                new_mode = 0o120000;
+            } else if meta.is_dir() {
+                if submodule {
+                    new_mode = 0o160000;
+                } else {
+                    is_dir = true;
+                    new_mode = 0o040000;
+                }
+            } else if meta.is_file() {
+                submodule = false;
+                new_mode = if is_executable_meta(&meta) {
+                    0o100755
+                } else {
+                    0o100644
+                };
+                binary = is_binary_workdir_file(repo, file_path);
+                if !binary
+                    && let Ok(bytes) = std::fs::read(&full)
+                    && !bytes.is_empty()
+                {
+                    let mut lines = Vec::new();
+                    let mut accumulated_bytes = 0usize;
+                    let mut start = 0usize;
+                    let mut lineno = 0u32;
+                    while start < bytes.len() {
+                        let end = match bytes[start..].iter().position(|&b| b == b'\n') {
+                            Some(pos) => start + pos + 1,
+                            None => bytes.len(),
+                        };
+                        let (content, eol) = split_content_and_eol(&bytes[start..end]);
+                        start = end;
+                        total_lines += 1;
+                        lineno += 1;
+                        if accumulated_bytes + content.len() > byte_limit && !lines.is_empty() {
+                            truncated = true;
+                            break;
+                        }
+                        accumulated_bytes += content.len() + eol.len() + 1;
+                        lines.push(DiffLineItem {
+                            origin: '+',
+                            old_lineno: None,
+                            new_lineno: Some(lineno),
+                            content: content.to_vec(),
+                            eol,
+                        });
+                    }
+                    if !lines.is_empty() {
+                        let count = lines.len() as u32;
+                        hunks.push(DiffHunkItem {
+                            header: format!("@@ -0,0 +1,{count} @@").into_bytes(),
+                            old_start: 0,
+                            old_lines: 0,
+                            new_start: 1,
+                            new_lines: count,
+                            lines,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    encode(&DiffFileInfo {
+        path: file_path.to_vec(),
+        old_path: None,
+        status: "new",
+        binary,
+        submodule,
+        is_symlink,
+        is_dir,
+        mode_only: false,
+        untracked: true,
+        old_mode: 0,
+        new_mode,
+        truncated,
+        total_lines,
+        hunks,
+    })
+}
+
 pub(crate) fn diff_file(
     directory: &Path,
     file_path: &[u8],
     old_path: Option<&[u8]>,
     staged: bool,
+    untracked: bool,
+    context_lines: u32,
     max_bytes: usize,
 ) -> Result<Vec<u8>, Error> {
     let repo = Repository::discover(directory)?;
@@ -740,13 +886,18 @@ pub(crate) fn diff_file(
     } else {
         max_bytes
     };
+    let submodules = collect_submodule_paths(&repo);
+
+    if untracked && !staged {
+        return diff_untracked_file(&repo, file_path, byte_limit, &submodules);
+    }
 
     let mut opts = DiffOptions::new();
     opts.disable_pathspec_match(true)
         .include_typechange(true)
         .include_typechange_trees(true)
         .ignore_submodules(false)
-        .context_lines(3);
+        .context_lines(context_lines);
     opts.pathspec(bytes_to_path(file_path));
     if let Some(op) = old_path
         && !op.is_empty()
@@ -764,8 +915,6 @@ pub(crate) fn diff_file(
     let mut find_opts = DiffFindOptions::new();
     find_opts.renames(true).renames_from_rewrites(true);
     let _ = diff.find_similar(Some(&mut find_opts));
-
-    let submodules = collect_submodule_paths(&repo);
 
     let mut target_idx = None;
     for (idx, delta) in diff.deltas().enumerate() {
@@ -787,6 +936,12 @@ pub(crate) fn diff_file(
             status: "modified",
             binary: false,
             submodule: submodules.contains(file_path),
+            is_symlink: false,
+            is_dir: false,
+            mode_only: false,
+            untracked: false,
+            old_mode: 0,
+            new_mode: 0,
             truncated: false,
             total_lines: 0,
             hunks: Vec::new(),
@@ -807,6 +962,9 @@ pub(crate) fn diff_file(
         old_path.filter(|p| !p.is_empty())
     };
     let status = delta_status_name(delta.status());
+    let old_mode = file_mode_value(delta.old_file().mode());
+    let new_mode = file_mode_value(delta.new_file().mode());
+    let is_symlink = old_mode == 0o120000 || new_mode == 0o120000;
     let submodule = delta_is_submodule(Some(&delta), res_path, &submodules);
     let binary = !submodule
         && (delta.flags().is_binary()
@@ -820,6 +978,7 @@ pub(crate) fn diff_file(
 
     if !binary
         && !submodule
+        && !is_symlink
         && let Ok(Some(patch)) = Patch::from_diff(&diff, idx)
     {
         let num_hunks = patch.num_hunks();
@@ -843,22 +1002,26 @@ pub(crate) fn diff_file(
                 let Ok(line) = patch.line_in_hunk(h_idx, l_idx) else {
                     continue;
                 };
-                let mut content = line.content();
-                while content.last() == Some(&b'\n') || content.last() == Some(&b'\r') {
-                    content = &content[..content.len() - 1];
+                let origin = line.origin();
+                // Drop synthetic EOF-newline markers ('=', '>', '<'); each real
+                // line carries an explicit `eol` ("", "\n", or "\r\n").
+                if origin != ' ' && origin != '+' && origin != '-' {
+                    continue;
                 }
+                let (content, eol) = split_content_and_eol(line.content());
                 total_lines += 1;
                 if accumulated_bytes + content.len() > byte_limit {
                     truncated = true;
                     hit_limit = true;
                     break;
                 }
-                accumulated_bytes += content.len() + 1;
+                accumulated_bytes += content.len() + eol.len() + 1;
                 lines.push(DiffLineItem {
-                    origin: line.origin(),
+                    origin,
                     old_lineno: line.old_lineno(),
                     new_lineno: line.new_lineno(),
                     content: content.to_vec(),
+                    eol,
                 });
             }
 
@@ -876,12 +1039,26 @@ pub(crate) fn diff_file(
         }
     }
 
+    let mode_only = !binary
+        && !submodule
+        && !is_symlink
+        && hunks.is_empty()
+        && old_mode != 0
+        && new_mode != 0
+        && old_mode != new_mode;
+
     encode(&DiffFileInfo {
         path: res_path.to_vec(),
         old_path: res_old_path.map(|p| p.to_vec()),
         status,
         binary,
         submodule,
+        is_symlink,
+        is_dir: false,
+        mode_only,
+        untracked: false,
+        old_mode,
+        new_mode,
         truncated,
         total_lines,
         hunks,

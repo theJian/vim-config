@@ -338,8 +338,10 @@ pub unsafe extern "C" fn ffi_git_revwalk(
 
 /// Queries a structured single-file diff as MessagePack into `out` using
 /// literal path matching (`disable_pathspec_match(true)`). `staged != 0` diffs
-/// `HEAD -> index`; `staged == 0` diffs `index -> workdir`. `old_path` may be
-/// null or empty. `max_bytes == 0` uses the default limit (256 KiB). Return
+/// `HEAD -> index`; `staged == 0` diffs `index -> workdir` (or builds a
+/// synthetic `+` hunk when `untracked != 0`). `old_path` may be null or empty.
+/// `max_bytes == 0` uses the default limit (256 KiB). Includes per-line `eol`,
+/// file modes, and `is_symlink`/`is_dir`/`mode_only`/`untracked` flags. Return
 /// codes and ownership follow `ffi_git_discover`.
 ///
 /// # Safety
@@ -347,11 +349,14 @@ pub unsafe extern "C" fn ffi_git_revwalk(
 /// `old_path`, if non-null, must be a valid NUL-terminated byte string.
 /// `out` and ownership follow `ffi_git_discover`.
 #[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn ffi_git_diff_file(
     path: *const c_char,
     file_path: *const c_char,
     old_path: *const c_char,
     staged: i32,
+    untracked: i32,
+    context_lines: u32,
     max_bytes: usize,
     out: *mut FfiBuf,
 ) -> i32 {
@@ -371,7 +376,16 @@ pub unsafe extern "C" fn ffi_git_diff_file(
         } else {
             Some(unsafe { CStr::from_ptr(old_path) }.to_bytes())
         };
-        git::diff_file(path, file_path, old_path, staged != 0, max_bytes).ok()
+        git::diff_file(
+            path,
+            file_path,
+            old_path,
+            staged != 0,
+            untracked != 0,
+            context_lines,
+            max_bytes,
+        )
+        .ok()
     });
     unsafe { finish_buf(result, out) }
 }
