@@ -5,10 +5,9 @@
 -- because `vim.o.shell` may be fish.
 local M = {}
 
-local help = require 'better_git.help'
-local keymaps = require 'better_git.keymaps'
 local panel = require 'lib.panel'
 local path = require 'lib.path'
+local registry = require 'better_git.registry'
 
 ---@type table<string, table[]>
 local histories = {}
@@ -287,7 +286,7 @@ function M.open(repo, opts)
 	local is_new = buffers[key] ~= buf
 	buffers[key] = buf
 	if is_new then
-		keymaps.apply(buf, {
+		registry.bind_buffer(buf, {
 			{
 				lhs = '<Tab>',
 				rhs = function()
@@ -348,14 +347,6 @@ function M.open(repo, opts)
 				group = 'Actions',
 			},
 			{
-				lhs = '?',
-				rhs = function()
-					help.open(buf)
-				end,
-				desc = 'Open help popup',
-				group = 'General',
-			},
-			{
 				lhs = 'q',
 				rhs = function()
 					panel.close(buf)
@@ -363,6 +354,9 @@ function M.open(repo, opts)
 				desc = 'Close process log',
 				group = 'General',
 			},
+		}, {
+			view = 'bettergitprocess',
+			repo = key,
 		})
 	end
 	panel.display(buf, opts or {})
