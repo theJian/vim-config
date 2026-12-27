@@ -234,6 +234,9 @@ function M.build(diff, opts)
 	if not reverse and direction ~= 'stage' then
 		return nil, 'Invalid patch direction: ' .. tostring(direction)
 	end
+	if diff.truncated then
+		return nil, 'Diff is truncated; act on the file as a whole'
+	end
 
 	local hunks = diff.hunks or {}
 	local full_file = is_full_file_selection(diff, opts)

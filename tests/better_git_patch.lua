@@ -573,6 +573,44 @@ local ok, err = xpcall(function()
 		{ '--cached', '--reverse' }
 	)
 	assert(git_show_index(z0, 'f.txt') == 'L1\nL3\nL4\nL5\n', 'narrowed add unstage mismatch')
+
+	-- 11. Truncated diffs must be refused instead of emitting partial/incomplete patches.
+	local trunc_repo = temp .. '/trunc_repo'
+	vim.fn.mkdir(trunc_repo, 'p')
+	git(trunc_repo, 'init', '-b', 'main')
+	write_bytes(trunc_repo .. '/seed.txt', 'seed\n')
+	git(trunc_repo, 'add', 'seed.txt')
+	git(trunc_repo, 'commit', '-m', 'seed')
+
+	local many_lines = {}
+	for i = 1, 30 do
+		many_lines[i] = ('truncated line %02d payload'):format(i)
+	end
+	local many_text = table.concat(many_lines, '\n') .. '\n'
+
+	-- Untracked truncated diff.
+	write_bytes(trunc_repo .. '/big_new.txt', many_text)
+	local d_tu = fetch_diff(trunc_repo, { path = 'big_new.txt', untracked = true, max_bytes = 64 })
+	assert(d_tu.truncated == true, 'expected truncated untracked diff')
+	local p_tu1, e_tu1 = patch.build(d_tu, { direction = 'stage', hunk_index = 1 })
+	assert(p_tu1 == nil and e_tu1 and e_tu1:find('truncated', 1, true))
+	local p_tu2, e_tu2 = patch.build(d_tu, { direction = 'stage', whole_file = true })
+	assert(p_tu2 == nil and e_tu2 and e_tu2:find('truncated', 1, true))
+
+	-- Tracked truncated diff (unstaged stage and staged discard_staged).
+	write_bytes(trunc_repo .. '/big_tracked.txt', 'base\n')
+	git(trunc_repo, 'add', 'big_tracked.txt')
+	git(trunc_repo, 'commit', '-m', 'add big_tracked')
+	write_bytes(trunc_repo .. '/big_tracked.txt', many_text)
+	local d_tt = fetch_diff(trunc_repo, { path = 'big_tracked.txt', staged = false, max_bytes = 64 })
+	assert(d_tt.truncated == true, 'expected truncated tracked diff')
+	local p_tt1, e_tt1 = patch.build(d_tt, { direction = 'stage', hunk_index = 1 })
+	assert(p_tt1 == nil and e_tt1 and e_tt1:find('truncated', 1, true))
+	git(trunc_repo, 'add', 'big_tracked.txt')
+	local d_ts = fetch_diff(trunc_repo, { path = 'big_tracked.txt', staged = true, max_bytes = 64 })
+	assert(d_ts.truncated == true, 'expected truncated staged diff')
+	local p_ts1, e_ts1 = patch.build(d_ts, { direction = 'discard_staged', whole_file = true })
+	assert(p_ts1 == nil and e_ts1 and e_ts1:find('truncated', 1, true))
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')
