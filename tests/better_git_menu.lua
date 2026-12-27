@@ -4,6 +4,7 @@
 --   nvim --headless -u NONE -i NONE -l tests/better_git_menu.lua
 vim.opt.rtp:prepend(vim.fn.getcwd())
 
+local menu = require 'better_git.menu'
 local menu_layout = require 'better_git.menu_layout'
 local menu_store = require 'better_git.menu_store'
 local registry = require 'better_git.registry'
@@ -473,10 +474,137 @@ local function test_layout()
 	assert(exact.lines[1] == 'Commit   ' .. hint, 'exact-fit hint dropped: ' .. vim.inspect(exact.lines[1]))
 end
 
+local function make_temp_repo(name, branch)
+	local dir = temp .. '/' .. name
+	vim.fn.mkdir(dir, 'p')
+	local function git(...)
+		local argv = { 'git', '-C', dir, '-c', 'commit.gpgsign=false' }
+		vim.list_extend(argv, { ... })
+		local res = vim.system(argv, {
+			text = true,
+			env = {
+				GIT_CONFIG_GLOBAL = '/dev/null',
+				GIT_CONFIG_SYSTEM = '/dev/null',
+				GIT_AUTHOR_NAME = 'Test',
+				GIT_AUTHOR_EMAIL = 'test@example.com',
+				GIT_COMMITTER_NAME = 'Test',
+				GIT_COMMITTER_EMAIL = 'test@example.com',
+			},
+		}):wait()
+		assert(res.code == 0, 'git failed: ' .. (res.stderr or ''))
+		return vim.trim(res.stdout or '')
+	end
+	git('init', '-b', branch or 'main')
+	return dir, git
+end
+
+local function test_menu_window()
+	registry.clear_menus_for_test()
+	local repo, git = make_temp_repo('menu_win_repo', 'feature/menus')
+	vim.fn.writefile({ 'hello' }, repo .. '/a.txt')
+	git('add', '.')
+	git('commit', '-m', 'init')
+
+	registry.define_menu {
+		id = 'sample',
+		prefix = 'c',
+		title = 'Sample',
+		desc = 'Sample menu',
+		groups = {
+			{
+				title = 'Actions',
+				items = {
+					{
+						key = 'a',
+						label = function(ctx)
+							local b = ctx.repo_data and ctx.repo_data.head and ctx.repo_data.head.name or 'pending'
+							return 'act on ' .. b
+						end,
+						run = function() end,
+					},
+				},
+			},
+		},
+	}
+
+	local tabs_before = #vim.api.nvim_list_tabpages()
+	local origin_win = vim.api.nvim_get_current_win()
+
+	-- Opening with uncached repo renders immediately (zero sync git calls) and updates async.
+	local session = menu.open('sample', { repo = repo, source_win = origin_win })
+	assert(#vim.api.nvim_list_tabpages() == tabs_before, 'menu must never open a new tab')
+	assert(vim.bo[session.buf].filetype == 'bettergitmenu')
+	assert(vim.bo[session.buf].buftype == 'nofile')
+	assert(vim.bo[session.buf].bufhidden == 'wipe')
+	assert(not vim.bo[session.buf].buflisted)
+	assert(not vim.bo[session.buf].modifiable)
+	assert(not vim.wo[session.win].wrap)
+	assert(vim.wo[session.win].winfixheight)
+	assert(vim.api.nvim_get_current_win() == session.win)
+
+	local initial_text = table.concat(vim.api.nvim_buf_get_lines(session.buf, 0, -1, false), '\n')
+	assert(initial_text:find('Sample', 1, true))
+	assert(initial_text:find('menu_win_repo', 1, true))
+	assert(initial_text:find('act on pending', 1, true))
+
+	-- Async ffi.git.head refreshes title and live label in place.
+	assert(
+		vim.wait(5000, function()
+			if not vim.api.nvim_buf_is_valid(session.buf) then
+				return false
+			end
+			local txt = table.concat(vim.api.nvim_buf_get_lines(session.buf, 0, -1, false), '\n')
+			return txt:find('(feature/menus)', 1, true) ~= nil and txt:find('act on feature/menus', 1, true) ~= nil
+		end),
+		'expected async header and live label update'
+	)
+
+	-- Detached and unborn headers format properly.
+	local detached_s = menu.open('sample', {
+		repo = repo,
+		source_win = origin_win,
+		repo_data = { head = { kind = 'detached', short_oid = 'abc1234' } },
+	})
+	assert(vim.api.nvim_buf_get_lines(detached_s.buf, 0, 1, false)[1]:find('detached @ abc1234', 1, true))
+	local unborn_s = menu.open('sample', {
+		repo = repo,
+		source_win = origin_win,
+		repo_data = { head = { kind = 'unborn', name = 'main' } },
+	})
+	assert(vim.api.nvim_buf_get_lines(unborn_s.buf, 0, 1, false)[1]:find('main (no commits yet)', 1, true))
+
+	-- VimResized triggers clean redraw.
+	vim.api.nvim_exec_autocmds('VimResized', {})
+	assert(menu.active() == unborn_s)
+
+	-- Close restores focus and wipes buffer.
+	menu.close(true)
+	assert(menu.active() == nil)
+	assert(vim.api.nvim_get_current_win() == origin_win)
+	assert(not vim.api.nvim_buf_is_valid(unborn_s.buf))
+
+	-- Stale async callback after close is safely ignored.
+	local stale_cb
+	local orig_head = require('ffi.git').head
+	require('ffi.git').head = function(_, cb)
+		stale_cb = cb
+		return true
+	end
+	local s2 = menu.open('sample', { repo = repo, source_win = origin_win })
+	assert(stale_cb ~= nil)
+	menu.close(true)
+	stale_cb({ head = { kind = 'branch', name = 'stale-branch' } }, nil)
+	assert(menu.active() == nil and not vim.api.nvim_buf_is_valid(s2.buf))
+	require('ffi.git').head = orig_head
+
+	registry.clear_menus_for_test()
+end
+
 local ok, err = xpcall(function()
 	test_menu_store()
 	test_registry()
 	test_layout()
+	test_menu_window()
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')
