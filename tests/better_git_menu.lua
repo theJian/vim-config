@@ -924,6 +924,76 @@ local function test_dispatch_and_edge_cases()
 	assert(menu.active() == m2)
 	assert(#vim.api.nvim_list_wins() == wins_before + 1)
 
+	-- Replacing an active menu without explicit origin preserves original source_win/source_buf/repo.
+	local m_rep = menu.open('demo_menu')
+	assert(m_rep.source_win == src_win and m_rep.source_buf == src_buf)
+	assert(m_rep.repo == require('lib.path').normalize(repo))
+	menu.close(true)
+	assert(vim.api.nvim_get_current_win() == src_win)
+
+	-- Lowercase modifier keys cannot bypass reserved menu controls.
+	local shadowed_called = false
+	local lc_menu = menu.open {
+		id = 'lowercase_ctrl',
+		prefix = 'l',
+		title = 'Lowercase',
+		desc = 'Lowercase control keys',
+		arguments = { { id = 'flag', key = '-f', kind = 'switch', label = 'Flag' } },
+		groups = {
+			{
+				title = 'Actions',
+				items = {
+					{
+						key = '<cr>',
+						label = 'Should not override CR',
+						run = function()
+							shadowed_called = true
+						end,
+					},
+					{
+						key = '<esc>',
+						label = 'Should not override Esc',
+						run = function()
+							shadowed_called = true
+						end,
+					},
+					{
+						key = '<c-s>',
+						label = 'Should not override C-s',
+						run = function()
+							shadowed_called = true
+						end,
+					},
+				},
+			},
+		},
+	}
+	find_map(map_by_lhs(lc_menu.buf), '<Esc>').callback()
+	assert(menu.active() == nil and not shadowed_called, 'lowercase <esc> must not override menu close')
+
+	-- Dispatch refuses to run against wrong buffer when source_win switches away,
+	-- and jumps to source_buf if visible in another split.
+	local other_buf = vim.api.nvim_create_buf(false, true)
+	local d_sw = dispatch.open(src_buf, { source_win = src_win, repo = repo })
+	vim.api.nvim_win_set_buf(src_win, other_buf)
+	notifications = {}
+	map_by_lhs(d_sw.buf).gr.callback()
+	assert(#notifications > 0 and notifications[#notifications].msg:find('no longer visible', 1, true))
+
+	vim.cmd.vsplit()
+	local alt_win = vim.api.nvim_get_current_win()
+	vim.api.nvim_win_set_buf(alt_win, src_buf)
+	local calls_before = #calls
+	local d_alt = dispatch.open(src_buf, { source_win = src_win, repo = repo })
+	map_by_lhs(d_alt.buf).gr.callback()
+	assert(#calls == calls_before + 1 and calls[#calls] == 'gr' and vim.api.nvim_get_current_buf() == src_buf)
+	vim.api.nvim_win_close(alt_win, true)
+	vim.api.nvim_win_set_buf(src_win, src_buf)
+	vim.api.nvim_buf_delete(other_buf, { force = true })
+
+	-- Re-open dispatch for remaining tiny-window and wipeout checks.
+	m2 = dispatch.open(src_buf, { source_win = src_win, repo = repo })
+
 	-- Very small editor window clamps cleanly without throwing.
 	local orig_lines, orig_cols = vim.o.lines, vim.o.columns
 	vim.o.lines = 6

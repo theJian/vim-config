@@ -486,10 +486,14 @@ local function install_keymaps(session)
 	local reserved = {}
 
 	local function add(lhs, rhs, desc)
-		if not lhs or lhs == '' or reserved[lhs] then
+		if not lhs or lhs == '' then
 			return
 		end
-		reserved[lhs] = true
+		local raw = vim.keycode(lhs)
+		if reserved[raw] then
+			return
+		end
+		reserved[raw] = true
 		mappings[#mappings + 1] = { lhs = lhs, rhs = rhs, desc = desc }
 	end
 
@@ -549,7 +553,7 @@ local function install_keymaps(session)
 		local items = groups[i].items or {}
 		for j = 1, #items do
 			local it = items[j]
-			if not reserved[it.key] then
+			if not reserved[vim.keycode(it.key)] then
 				local lbl = type(it.label) == 'function' and (it.desc or it.key) or it.label
 				add(it.key, function()
 					activate_item(session, it)
@@ -559,7 +563,7 @@ local function install_keymaps(session)
 	end
 
 	-- Pressing a menu's own prefix key inside it is a safe no-op.
-	if spec.prefix and spec.prefix ~= '' and not reserved[spec.prefix] then
+	if spec.prefix and spec.prefix ~= '' and not reserved[vim.keycode(spec.prefix)] then
 		add(spec.prefix, function() end, 'Current menu prefix (no-op)')
 	end
 
@@ -655,24 +659,30 @@ function M.open(menu_or_id, opts)
 
 	highlights.ensure()
 
+	-- Preserve the true origin when replacing an active menu so focus restoration
+	-- and buffer-local repo metadata never point to the closing menu buffer.
+	local prev = active
 	local source_win = opts.source_win
-	if not source_win or not api.nvim_win_is_valid(source_win) then
-		source_win = api.nvim_get_current_win()
+	if not source_win or not api.nvim_win_is_valid(source_win) or (prev and source_win == prev.win) then
+		if prev and prev.source_win and api.nvim_win_is_valid(prev.source_win) then
+			source_win = prev.source_win
+		else
+			source_win = api.nvim_get_current_win()
+		end
 	end
 	local source_buf = opts.source_buf
-	if not source_buf or not api.nvim_buf_is_valid(source_buf) then
-		source_buf = api.nvim_get_current_buf()
+	if not source_buf or not api.nvim_buf_is_valid(source_buf) or (prev and source_buf == prev.buf) then
+		if prev and prev.source_buf and api.nvim_buf_is_valid(prev.source_buf) then
+			source_buf = prev.source_buf
+		else
+			source_buf = api.nvim_get_current_buf()
+		end
 	end
-
-	-- Replace any already-open menu cleanly without jumping focus away from the target.
-	if active then
-		M.close(false)
-	end
-
-	open_gen = open_gen + 1
-	local gen = open_gen
 
 	local repo = opts.repo
+	if (not repo or repo == '') and prev and prev.repo and prev.repo ~= '' then
+		repo = prev.repo
+	end
 	if (not repo or repo == '') and api.nvim_buf_is_valid(source_buf) then
 		repo = vim.b[source_buf].better_git_repo
 	end
@@ -681,6 +691,14 @@ function M.open(menu_or_id, opts)
 	else
 		repo = ''
 	end
+
+	-- Replace any already-open menu cleanly without jumping focus away from the target.
+	if prev then
+		M.close(false)
+	end
+
+	open_gen = open_gen + 1
+	local gen = open_gen
 
 	local repo_data = opts.repo_data or cached_repo_data(repo)
 	local buf = api.nvim_create_buf(false, true)

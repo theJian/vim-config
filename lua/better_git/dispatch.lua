@@ -48,6 +48,15 @@ function M.open(source_buf, opts)
 						vim.notify('Source buffer is no longer open', vim.log.levels.WARN)
 						return
 					end
+					if api.nvim_get_current_buf() ~= ctx.source_buf then
+						local win = vim.fn.bufwinid(ctx.source_buf)
+						if win ~= -1 and api.nvim_win_is_valid(win) then
+							api.nvim_set_current_win(win)
+						else
+							vim.notify('Source buffer is no longer visible', vim.log.levels.WARN)
+							return
+						end
+					end
 					if type(target_rhs) == 'function' then
 						target_rhs()
 					elseif type(target_rhs) == 'string' then
