@@ -1163,6 +1163,153 @@ local function test_run_menu()
 	registry.clear_menus_for_test()
 end
 
+local function test_e2e_views_dispatch()
+	registry.clear_menus_for_test()
+	assert(vim.fn.filereadable 'lua/better_git/help.lua' == 0, 'help.lua must be deleted')
+
+	local repo, git = make_temp_repo('e2e_repo', 'main')
+	local canon = require('lib.path').normalize(repo)
+	vim.fn.writefile({ 'line 1' }, repo .. '/one.txt')
+	git('add', 'one.txt')
+	git('commit', '-m', 'initial')
+	vim.fn.writefile({ 'line 1', 'line 2' }, repo .. '/one.txt')
+	vim.fn.writefile({ 'brand new' }, repo .. '/two.txt')
+
+	local status = require 'better_git.status'
+	local done = false
+	status.open {
+		dir = repo,
+		on_done = function(ok_flag)
+			assert(ok_flag, 'status.open failed')
+			done = true
+		end,
+	}
+	assert(
+		vim.wait(5000, function()
+			return done
+		end),
+		'status.open timed out'
+	)
+
+	local sbuf = vim.api.nvim_get_current_buf()
+	local swin = vim.api.nvim_get_current_win()
+	assert(vim.bo[sbuf].filetype == 'bettergitstatus')
+
+	-- 1. Status `?` lists every buffer-local key of Status plus `!` Run.
+	local ds = dispatch.open(sbuf, { source_win = swin })
+	local stext = table.concat(vim.api.nvim_buf_get_lines(ds.buf, 0, -1, false), '\n')
+	for _, entry in ipairs(require('better_git.keymaps').get(sbuf)) do
+		if entry.lhs ~= '?' then
+			assert(stext:find(entry.lhs, 1, true), 'Status dispatch missing key ' .. entry.lhs)
+			assert(stext:find(entry.desc, 1, true), 'Status dispatch missing desc ' .. entry.desc)
+		end
+	end
+	assert(stext:find('Run Git or shell command', 1, true), 'Status dispatch missing ! Run')
+
+	-- Navigating `?` -> `!` -> `<BS>` returns cleanly to `?`.
+	map_by_lhs(ds.buf)['!'].callback()
+	assert(menu.active() and menu.active().spec.id == 'run')
+	find_map(map_by_lhs(menu.active().buf), '<BS>').callback()
+	assert(menu.active() and menu.active().spec.id == 'dispatch')
+	menu.close(true)
+
+	-- Triggering `s`, `u`, `S`, `U` through `?` mutates the Git index identically to direct keys.
+	local function move_to_line_matching(buf, pattern)
+		local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+		for i = 1, #lines do
+			if lines[i]:find(pattern, 1, true) then
+				vim.api.nvim_win_set_cursor(swin, { i, 0 })
+				return
+			end
+		end
+		error('line not found in status buffer: ' .. pattern)
+	end
+
+	local function wait_status_refresh(pred, state_pred, msg)
+		assert(
+			vim.wait(5000, function()
+				local staged = git('diff', '--cached', '--name-only')
+				local st = status.state(canon)
+				return pred(staged) and st ~= nil and st.data ~= nil and state_pred(st.data)
+			end),
+			msg
+		)
+	end
+
+	move_to_line_matching(sbuf, 'one.txt')
+	ds = dispatch.open(sbuf, { source_win = swin })
+	map_by_lhs(ds.buf).s.callback()
+	wait_status_refresh(function(staged)
+		return staged:find('one.txt', 1, true) ~= nil
+	end, function(data)
+		return #(data.staged or {}) == 1
+	end, 'dispatch `s` should stage one.txt')
+
+	move_to_line_matching(sbuf, 'one.txt')
+	ds = dispatch.open(sbuf, { source_win = swin })
+	map_by_lhs(ds.buf).u.callback()
+	wait_status_refresh(function(staged)
+		return staged == ''
+	end, function(data)
+		return #(data.staged or {}) == 0
+	end, 'dispatch `u` should unstage one.txt')
+
+	ds = dispatch.open(sbuf, { source_win = swin })
+	map_by_lhs(ds.buf).S.callback()
+	wait_status_refresh(function(staged)
+		return staged:find('one.txt', 1, true) ~= nil and staged:find('two.txt', 1, true) ~= nil
+	end, function(data)
+		return #(data.staged or {}) == 2
+	end, 'dispatch `S` should stage all')
+
+	ds = dispatch.open(sbuf, { source_win = swin })
+	map_by_lhs(ds.buf).U.callback()
+	wait_status_refresh(function(staged)
+		return staged == ''
+	end, function(data)
+		return #(data.staged or {}) == 0
+	end, 'dispatch `U` should unstage all')
+
+	-- `!` opens Run from Status.
+	map_by_lhs(sbuf)['!'].callback()
+	assert(menu.active() and menu.active().spec.id == 'run' and menu.active().repo == canon)
+	menu.close(true)
+
+	-- 2. Process buffer (`$`) `?` lists every buffer-local key plus `!` Run.
+	local pbuf = process.open(canon)
+	assert(vim.bo[pbuf].filetype == 'bettergitprocess')
+	local pds = dispatch.open(pbuf)
+	local ptext = table.concat(vim.api.nvim_buf_get_lines(pds.buf, 0, -1, false), '\n')
+	for _, entry in ipairs(require('better_git.keymaps').get(pbuf)) do
+		if entry.lhs ~= '?' then
+			assert(ptext:find(entry.lhs, 1, true), 'Process dispatch missing key ' .. entry.lhs)
+			assert(ptext:find(entry.desc, 1, true), 'Process dispatch missing desc ' .. entry.desc)
+		end
+	end
+	assert(ptext:find('Run Git or shell command', 1, true))
+	menu.close(true)
+	map_by_lhs(pbuf)['!'].callback()
+	assert(menu.active() and menu.active().spec.id == 'run' and menu.active().repo == canon)
+	menu.close(true)
+
+	-- 3. Output buffer `?` lists every buffer-local key plus `!` Run.
+	local obuf = run.show_output(canon, 'git status', { 'clean' }, { ok = true, code = 0 })
+	assert(vim.bo[obuf].filetype == 'bettergitoutput')
+	local ods = dispatch.open(obuf)
+	local otext = table.concat(vim.api.nvim_buf_get_lines(ods.buf, 0, -1, false), '\n')
+	for _, entry in ipairs(require('better_git.keymaps').get(obuf)) do
+		if entry.lhs ~= '?' then
+			assert(otext:find(entry.lhs, 1, true), 'Output dispatch missing key ' .. entry.lhs)
+			assert(otext:find(entry.desc, 1, true), 'Output dispatch missing desc ' .. entry.desc)
+		end
+	end
+	assert(otext:find('Run Git or shell command', 1, true))
+	menu.close(true)
+	map_by_lhs(obuf)['!'].callback()
+	assert(menu.active() and menu.active().spec.id == 'run' and menu.active().repo == canon)
+	menu.close(true)
+end
+
 local ok, err = xpcall(function()
 	test_menu_store()
 	test_registry()
@@ -1171,6 +1318,7 @@ local ok, err = xpcall(function()
 	test_menu_interactions()
 	test_dispatch_and_edge_cases()
 	test_run_menu()
+	test_e2e_views_dispatch()
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')
