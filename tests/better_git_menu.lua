@@ -5,6 +5,7 @@
 vim.opt.rtp:prepend(vim.fn.getcwd())
 
 local menu_store = require 'better_git.menu_store'
+local registry = require 'better_git.registry'
 
 local temp = vim.fn.tempname()
 vim.fn.mkdir(temp, 'p')
@@ -95,8 +96,132 @@ local function test_menu_store()
 	menu_store.clear_session()
 end
 
+local function test_registry()
+	registry.clear_menus_for_test()
+
+	-- Invalid specs are rejected.
+	assert(not pcall(registry.define_menu, { id = '', prefix = 'c', title = 'Commit', desc = 'Commit' }))
+	assert(not pcall(registry.define_menu, { id = 'bad', prefix = 'j', title = 'Bad', desc = 'Protected key' }))
+	assert(not pcall(registry.define_menu, { id = 'bad', prefix = 'c', title = 'Bad', desc = '' }))
+	assert(
+		not pcall(registry.define_menu, {
+			id = 'bad-arg',
+			prefix = 'c',
+			title = 'Bad',
+			desc = 'Bad arg',
+			arguments = { { key = 'f', kind = 'switch', label = 'Missing dash' } },
+		})
+	)
+	assert(
+		not pcall(registry.define_menu, {
+			id = 'bad-opt',
+			prefix = 'c',
+			title = 'Bad',
+			desc = 'Bad opt',
+			arguments = { { key = '-a', kind = 'option', label = 'Missing equals' } },
+		})
+	)
+
+	-- Register ordered menus and reject duplicate prefix across distinct IDs.
+	registry.define_menu {
+		id = 'push',
+		prefix = 'P',
+		title = 'Push',
+		desc = 'Push commits',
+		order = 20,
+		arguments = {
+			{ id = 'force', key = '-f', kind = 'switch', label = 'Force with lease', flag = '--force-with-lease' },
+		},
+		groups = {
+			{
+				title = 'Push to',
+				items = {
+					{
+						key = 'p',
+						label = function()
+							return 'push to origin/main'
+						end,
+						run = function() end,
+					},
+				},
+			},
+		},
+	}
+	registry.define_menu {
+		id = 'commit',
+		prefix = 'c',
+		title = 'Commit',
+		desc = 'Commit changes',
+		order = 10,
+	}
+	assert(not pcall(registry.define_menu, {
+		id = 'dup',
+		prefix = 'c',
+		title = 'Dup',
+		desc = 'Duplicate prefix',
+	}))
+
+	local list = registry.list_menus()
+	assert(#list == 2 and list[1].id == 'commit' and list[2].id == 'push')
+	assert(registry.get_menu('push').prefix == 'P')
+	assert(registry.get_menu_by_prefix('c').id == 'commit')
+
+	-- bind_buffer enforces never_mapped, auto-wires menu prefixes and `?`, and stores metadata.
+	local buf = vim.api.nvim_create_buf(false, true)
+	vim.b[buf].better_git_repo = temp .. '/repo_a'
+	assert(not pcall(registry.bind_buffer, buf, {
+		{ lhs = 'j', rhs = function() end, desc = 'Forbidden' },
+	}))
+
+	local called = false
+	registry.bind_buffer(buf, {
+		{
+			lhs = 'gr',
+			rhs = function()
+				called = true
+			end,
+			desc = 'Refresh view',
+			label = function()
+				return 'Refresh now'
+			end,
+			group = 'Actions',
+			nowait = true,
+			enabled = function()
+				return true
+			end,
+			target = 'buffer',
+		},
+	}, { view = 'testview', repo = temp .. '/repo_a' })
+
+	local info = registry.get_buffer(buf)
+	assert(info and info.view == 'testview' and info.repo == temp .. '/repo_a')
+	local seen = {}
+	for _, e in ipairs(registry.buffer_entries(buf)) do
+		seen[e.lhs] = e
+	end
+	assert(seen.gr and type(seen.gr.label) == 'function' and seen.gr.target == 'buffer')
+	assert(seen.c and seen.c.menu_id == 'commit')
+	assert(seen.P and seen.P.menu_id == 'push')
+	assert(seen['?'] and seen['?'].desc == 'Open dispatch menu')
+	seen.gr.rhs()
+	assert(called)
+
+	-- Keymap registry stayed synchronized with declarative bind_buffer.
+	local km = {}
+	for _, e in ipairs(require('better_git.keymaps').get(buf)) do
+		km[e.lhs] = e
+	end
+	assert(km.gr and km.c and km.P and km['?'])
+
+	-- BufWipeout cleans up registry metadata.
+	vim.api.nvim_buf_delete(buf, { force = true })
+	assert(registry.get_buffer(buf) == nil)
+	registry.clear_menus_for_test()
+end
+
 local ok, err = xpcall(function()
 	test_menu_store()
+	test_registry()
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')
