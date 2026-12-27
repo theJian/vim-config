@@ -23,7 +23,7 @@ end
 local function validate_arguments(spec)
 	local args = spec.arguments
 	if args == nil then
-		return
+		return {}
 	end
 	assert(type(args) == 'table', 'menu arguments must be a list: ' .. spec.id)
 	local seen_keys = {}
@@ -50,14 +50,19 @@ local function validate_arguments(spec)
 		seen_keys[arg.key] = true
 		seen_ids[id] = true
 	end
+	return seen_keys
 end
 
-local function validate_groups(spec)
+local function validate_groups(spec, arg_keys)
 	local groups = spec.groups
 	if groups == nil then
 		return
 	end
 	assert(type(groups) == 'table', 'menu groups must be a list: ' .. spec.id)
+	local seen_keys = {}
+	for k in pairs(arg_keys or {}) do
+		seen_keys[k] = true
+	end
 	for i = 1, #groups do
 		local group = groups[i]
 		assert(type(group) == 'table', 'menu group must be a table: ' .. spec.id)
@@ -68,6 +73,8 @@ local function validate_groups(spec)
 			local item = items[j]
 			assert(type(item) == 'table', 'menu item must be a table: ' .. group.title)
 			assert(is_nonempty_string(item.key), 'menu item key must be non-empty: ' .. group.title)
+			assert(not seen_keys[item.key], 'duplicate menu item key: ' .. item.key)
+			seen_keys[item.key] = true
 			assert(
 				type(item.label) == 'string' and item.label ~= '' or type(item.label) == 'function',
 				'menu item label is required: ' .. item.key
@@ -85,6 +92,7 @@ function M.define_menu(spec)
 	assert(is_nonempty_string(spec.prefix), 'menu prefix must be a non-empty string')
 	assert(is_nonempty_string(spec.title), 'menu title must be a non-empty string')
 	assert(is_nonempty_string(spec.desc), 'menu desc is required: ' .. spec.id)
+	assert(spec.prefix ~= '?', 'refusing to register reserved dispatch prefix: ?')
 	assert(not keymaps.never_mapped[spec.prefix], 'refusing to register protected menu prefix: ' .. spec.prefix)
 
 	local existing_owner = menu_id_by_prefix[spec.prefix]
@@ -92,8 +100,8 @@ function M.define_menu(spec)
 		error(('duplicate menu prefix %q (already owned by %s)'):format(spec.prefix, existing_owner))
 	end
 
-	validate_arguments(spec)
-	validate_groups(spec)
+	local arg_keys = validate_arguments(spec)
+	validate_groups(spec, arg_keys)
 
 	local prev = menus_by_id[spec.id]
 	if prev and prev.prefix ~= spec.prefix then
@@ -144,8 +152,11 @@ end
 
 ---Lazily ensure built-in menus (such as `!` Run) are registered if present.
 function M.ensure_builtin_menus()
-	local ok, run = pcall(require, 'better_git.run')
-	if ok and type(run) == 'table' and type(run.ensure) == 'function' then
+	if package.loaded['better_git.run'] == nil and #api.nvim_get_runtime_file('lua/better_git/run.lua', false) == 0 then
+		return
+	end
+	local run = require 'better_git.run'
+	if type(run) == 'table' and type(run.ensure) == 'function' then
 		run.ensure()
 	end
 end
@@ -164,11 +175,18 @@ function M.bind_buffer(buf, entries, opts)
 	local combined = {}
 	local seen_lhs = {}
 
+	-- Validate all entries up front so failures are atomic and leave no partial bindings.
 	for i = 1, #entries do
 		local entry = entries[i]
 		assert(type(entry) == 'table', 'buffer action entry must be a table')
 		assert(is_nonempty_string(entry.lhs), 'buffer action lhs must be a non-empty string')
 		assert(is_nonempty_string(entry.desc), 'buffer action desc is required for ' .. entry.lhs)
+		assert(not keymaps.never_mapped[entry.lhs], 'refusing to map protected key: ' .. entry.lhs)
+		assert(not seen_lhs[entry.lhs], 'duplicate buffer action lhs: ' .. entry.lhs)
+		assert(
+			type(entry.rhs) == 'function' or (type(entry.rhs) == 'string' and entry.rhs ~= ''),
+			'buffer action rhs must be a function or non-empty string for ' .. entry.lhs
+		)
 		seen_lhs[entry.lhs] = true
 		combined[#combined + 1] = {
 			lhs = entry.lhs,

@@ -18,15 +18,15 @@ end
 
 local function truncate_display(text, max_width)
 	if max_width <= 0 then
-		return ''
+		return '', 0
 	end
 	if dw(text) <= max_width then
-		return text
+		return text, #text
 	end
 	local ellipsis = '…'
 	local limit = max_width - dw(ellipsis)
 	if limit <= 0 then
-		return ellipsis
+		return ellipsis, 0
 	end
 	local chars = vim.fn.strchars(text)
 	local out = ''
@@ -40,7 +40,7 @@ local function truncate_display(text, max_width)
 		out = out .. ch
 		cur_w = cur_w + cw
 	end
-	return out .. ellipsis
+	return out .. ellipsis, #out
 end
 
 local function format_row(entry, key_width)
@@ -201,11 +201,12 @@ local function build_title_line(model, usable_width)
 		line = line .. pad .. hint
 		hls[#hls + 1] = { hstart, #line, 'BetterGitMenuHint' }
 	elseif dw(line) > usable_width then
-		line = truncate_display(line, usable_width)
+		local kept_bytes
+		line, kept_bytes = truncate_display(line, usable_width)
 		local clamped = {}
 		for i = 1, #hls do
-			local sc = math.max(0, math.min(hls[i][1], #line))
-			local ec = math.max(sc, math.min(hls[i][2], #line))
+			local sc = math.max(0, math.min(hls[i][1], kept_bytes))
+			local ec = math.max(sc, math.min(hls[i][2], kept_bytes))
 			if ec > sc then
 				clamped[#clamped + 1] = { sc, ec, hls[i][3] }
 			end

@@ -36,8 +36,8 @@ function M.set_state_dir(dir)
 	disk_cache = nil
 end
 
-local function read_disk()
-	if disk_cache ~= nil then
+local function read_disk(force_reload)
+	if not force_reload and disk_cache ~= nil then
 		return disk_cache
 	end
 	local filepath = M.defaults_path()
@@ -55,12 +55,26 @@ local function read_disk()
 	return disk_cache
 end
 
+local function to_json_object(value)
+	if type(value) ~= 'table' then
+		return value
+	end
+	if next(value) == nil then
+		return vim.empty_dict()
+	end
+	local out = {}
+	for k, v in pairs(value) do
+		out[k] = to_json_object(v)
+	end
+	return out
+end
+
 local function write_disk(data)
 	local dir = state_dir()
 	vim.fn.mkdir(dir, 'p', '0700')
 	local filepath = M.defaults_path()
 	local temp = filepath .. '.' .. vim.fn.getpid() .. '.tmp'
-	local encoded = vim.json.encode(data)
+	local encoded = vim.json.encode(to_json_object(data))
 	local ok, err = pcall(function()
 		assert(vim.fn.writefile({ encoded }, temp) == 0, 'Cannot write ' .. temp)
 		assert(vim.uv.fs_rename(temp, filepath))
@@ -222,10 +236,11 @@ end
 ---@return table<string, boolean|string>
 function M.save_defaults(repo, menu_id, arg_defs)
 	local repo_key = normalize_repo(repo)
-	local all = vim.deepcopy(read_disk())
+	local resolved = arg_defs and M.resolve(repo_key, menu_id, arg_defs) or nil
+	-- Refresh from disk before mutating so concurrent Neovim sessions keep their entries.
+	local all = vim.deepcopy(read_disk(true))
 	local entry = {}
-	if arg_defs then
-		local resolved = M.resolve(repo_key, menu_id, arg_defs)
+	if arg_defs and resolved then
 		for i = 1, #arg_defs do
 			local def = arg_defs[i]
 			local id = def.id or def.key
@@ -234,13 +249,19 @@ function M.save_defaults(repo, menu_id, arg_defs)
 				entry[id] = val == true
 			elseif val ~= nil and val ~= '' then
 				entry[id] = tostring(val)
+			elseif builtin_default(def) ~= nil then
+				-- Persist '' so clearing an option with a non-nil built-in default
+				-- resolves back to nil instead of reverting after reload.
+				entry[id] = ''
 			end
 		end
 	else
 		local sess = session[repo_key] and session[repo_key][menu_id] or nil
 		if sess then
 			for id, val in pairs(sess) do
-				if val ~= UNSET then
+				if val == UNSET then
+					entry[id] = ''
+				else
 					entry[id] = val
 				end
 			end
@@ -251,7 +272,7 @@ function M.save_defaults(repo, menu_id, arg_defs)
 	end
 	all[repo_key][menu_id] = entry
 	write_disk(all)
-	return entry
+	return vim.deepcopy(entry)
 end
 
 ---Reset `(repo, menu_id)` to built-in defaults and remove only its saved
@@ -268,7 +289,8 @@ function M.reset(repo, menu_id, arg_defs)
 			session[repo_key] = nil
 		end
 	end
-	local all = vim.deepcopy(read_disk())
+	-- Refresh from disk before mutating so concurrent Neovim sessions keep their entries.
+	local all = vim.deepcopy(read_disk(true))
 	if type(all[repo_key]) == 'table' and all[repo_key][menu_id] ~= nil then
 		all[repo_key][menu_id] = nil
 		if next(all[repo_key]) == nil then

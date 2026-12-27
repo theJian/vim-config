@@ -89,6 +89,40 @@ local function test_menu_store()
 	assert(raw[norm_a] == nil, 'empty repo table should be pruned after reset')
 	assert(raw[norm_b] and raw[norm_b].demo and raw[norm_b].demo.force == false)
 
+	-- Clearing an option with a non-nil built-in default survives save_defaults + reload.
+	menu_store.set(repo_a, 'demo', 'force', true, defs)
+	menu_store.set(repo_a, 'demo', 'sign', '', defs)
+	local saved_entry = menu_store.save_defaults(repo_a, 'demo', defs)
+	assert(saved_entry.force == true)
+	-- Mutating the returned entry must not mutate disk_cache or persisted state.
+	saved_entry.force = false
+	assert(menu_store.get(repo_a, 'demo', 'sign', defs) == nil)
+	menu_store.clear_session()
+	assert(menu_store.get(repo_a, 'demo', 'sign', defs) == nil, 'cleared option default must survive reload')
+	assert(menu_store.get(repo_a, 'demo', 'force', defs) == true, 'mutating returned entry must not affect saved default')
+
+	-- External session write to menu_defaults.json is preserved on save_defaults and reset.
+	local repo_c = temp .. '/repo_c'
+	vim.fn.mkdir(repo_c, 'p')
+	local norm_c = require('lib.path').normalize(repo_c)
+	local on_disk = vim.json.decode(table.concat(vim.fn.readfile(menu_store.defaults_path()), '\n'))
+	on_disk[norm_c] = { demo = { force = true } }
+	vim.fn.writefile({ vim.json.encode(on_disk) }, menu_store.defaults_path())
+	-- Do NOT clear disk_cache here: simulate a second Neovim instance saving repo_a.
+	menu_store.set(repo_a, 'demo', 'author', 'Grace', defs)
+	menu_store.save_defaults(repo_a, 'demo', defs)
+	local after_ext_save = vim.json.decode(table.concat(vim.fn.readfile(menu_store.defaults_path()), '\n'))
+	assert(after_ext_save[norm_c] and after_ext_save[norm_c].demo.force == true, 'concurrent save must preserve other repo')
+	menu_store.reset(repo_a, 'demo', defs)
+	local after_ext_reset = vim.json.decode(table.concat(vim.fn.readfile(menu_store.defaults_path()), '\n'))
+	assert(after_ext_reset[norm_c] and after_ext_reset[norm_c].demo.force == true, 'concurrent reset must preserve other repo')
+
+	-- Resetting the final entry writes a JSON object `{}`, not `[]`.
+	menu_store.reset(repo_b, 'demo', defs)
+	menu_store.reset(repo_c, 'demo', defs)
+	local empty_raw = vim.trim(table.concat(vim.fn.readfile(menu_store.defaults_path()), '\n'))
+	assert(empty_raw == '{}', 'empty defaults file must encode as JSON object, got: ' .. empty_raw)
+
 	-- Invalid JSON on disk is handled safely without crashing.
 	vim.fn.writefile({ '{not valid json' }, menu_store.defaults_path())
 	menu_store.clear_session()
@@ -103,7 +137,32 @@ local function test_registry()
 	-- Invalid specs are rejected.
 	assert(not pcall(registry.define_menu, { id = '', prefix = 'c', title = 'Commit', desc = 'Commit' }))
 	assert(not pcall(registry.define_menu, { id = 'bad', prefix = 'j', title = 'Bad', desc = 'Protected key' }))
+	assert(not pcall(registry.define_menu, { id = 'bad-q', prefix = '?', title = 'Bad', desc = 'Reserved dispatch' }))
 	assert(not pcall(registry.define_menu, { id = 'bad', prefix = 'c', title = 'Bad', desc = '' }))
+	assert(
+		not pcall(registry.define_menu, {
+			id = 'dup-item-key',
+			prefix = 'd',
+			title = 'Dup items',
+			desc = 'Duplicate item key across groups',
+			groups = {
+				{ title = 'G1', items = { { key = 'x', label = 'One', run = function() end } } },
+				{ title = 'G2', items = { { key = 'x', label = 'Two', run = function() end } } },
+			},
+		})
+	)
+	assert(
+		not pcall(registry.define_menu, {
+			id = 'arg-item-collision',
+			prefix = 'd',
+			title = 'Collision',
+			desc = 'Arg and item share key',
+			arguments = { { key = '-f', kind = 'switch', label = 'Force' } },
+			groups = {
+				{ title = 'G1', items = { { key = '-f', label = 'Collides', run = function() end } } },
+			},
+		})
+	)
 	assert(
 		not pcall(registry.define_menu, {
 			id = 'bad-arg',
@@ -167,12 +226,35 @@ local function test_registry()
 	assert(registry.get_menu('push').prefix == 'P')
 	assert(registry.get_menu_by_prefix('c').id == 'commit')
 
-	-- bind_buffer enforces never_mapped, auto-wires menu prefixes and `?`, and stores metadata.
+	-- bind_buffer enforces never_mapped atomically, rejects duplicate lhs and missing rhs,
+	-- auto-wires menu prefixes and `?`, and stores metadata.
 	local buf = vim.api.nvim_create_buf(false, true)
 	vim.b[buf].better_git_repo = temp .. '/repo_a'
 	assert(not pcall(registry.bind_buffer, buf, {
+		{ lhs = 'gr', rhs = function() end, desc = 'Valid before forbidden' },
 		{ lhs = 'j', rhs = function() end, desc = 'Forbidden' },
 	}))
+	assert(#vim.api.nvim_buf_get_keymap(buf, 'n') == 0, 'failed bind_buffer must not leave partial keymaps')
+	assert(not pcall(registry.bind_buffer, buf, {
+		{ lhs = 'gr', rhs = function() end, desc = 'First' },
+		{ lhs = 'gr', rhs = function() end, desc = 'Duplicate' },
+	}))
+	assert(not pcall(registry.bind_buffer, buf, {
+		{ lhs = 'gr', desc = 'Missing rhs' },
+	}))
+
+	-- ensure_builtin_menus propagates real load errors instead of swallowing them.
+	local bad_rtp = temp .. '/bad_rtp'
+	vim.fn.mkdir(bad_rtp .. '/lua/better_git', 'p')
+	vim.fn.writefile({ 'error("boom from broken run.lua")' }, bad_rtp .. '/lua/better_git/run.lua')
+	local orig_rtp = vim.o.rtp
+	local orig_run_loaded = package.loaded['better_git.run']
+	package.loaded['better_git.run'] = nil
+	vim.opt.rtp:prepend(bad_rtp)
+	local run_ok, run_err = pcall(registry.ensure_builtin_menus)
+	vim.o.rtp = orig_rtp
+	package.loaded['better_git.run'] = orig_run_loaded
+	assert(not run_ok and tostring(run_err):find('boom from broken run.lua', 1, true), 'must propagate real load error')
 
 	local called = false
 	registry.bind_buffer(buf, {
@@ -326,6 +408,24 @@ local function test_layout()
 	for _, hl in ipairs(tiny.highlights) do
 		local line = tiny.lines[hl[1] + 1]
 		assert(line and hl[2] >= 0 and hl[3] <= #line and hl[3] > hl[2])
+	end
+
+	-- Truncated title highlights stop before the 3-byte UTF-8 ellipsis.
+	local trunc = menu_layout.render({ title = 'Commit', repo = 'abc' }, 7)
+	assert(trunc.lines[1] == 'Commit…', 'unexpected truncated title: ' .. trunc.lines[1])
+	local row0_hls = {}
+	for _, hl in ipairs(trunc.highlights) do
+		if hl[1] == 0 then
+			row0_hls[#row0_hls + 1] = hl
+		end
+	end
+	assert(#row0_hls == 1, 'truncated repo must not emit highlight into ellipsis: ' .. vim.inspect(row0_hls))
+	assert(row0_hls[1][2] == 0 and row0_hls[1][3] == 6 and row0_hls[1][4] == 'BetterGitMenuTitle')
+
+	local bare_ellipsis = menu_layout.render({ title = 'AB' }, 1)
+	assert(bare_ellipsis.lines[1] == '…')
+	for _, hl in ipairs(bare_ellipsis.highlights) do
+		assert(hl[1] ~= 0, 'bare ellipsis must not emit title highlight: ' .. vim.inspect(hl))
 	end
 end
 
