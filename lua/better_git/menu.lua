@@ -18,6 +18,10 @@ local aug_name = 'BetterGitMenu'
 local active = nil
 local open_gen = 0
 
+local function sanitize_prompt(text)
+	return tostring(text or ''):gsub('[\r\n]+', ' ')
+end
+
 local function format_repo_name(repo)
 	if not repo or repo == '' then
 		return ''
@@ -80,19 +84,112 @@ local function focus_source_win(session)
 	end
 end
 
-local function build_model(session)
+local function copy_stack(stack)
+	local out = {}
+	if stack then
+		for i = 1, #stack do
+			out[i] = stack[i]
+		end
+	end
+	return out
+end
+
+local function build_ctx(session)
 	local spec = session.spec
 	local arg_defs = spec.arguments or {}
 	local resolved_args = menu_store.resolve(session.repo, spec.id, arg_defs)
+	local cli_args = menu_store.to_cli_args(session.repo, spec.id, arg_defs)
+	local saved_opts = {
+		source_buf = session.source_buf,
+		source_win = session.source_win,
+		repo = session.repo,
+		repo_data = session.repo_data,
+		target = session.target,
+		context = session.context,
+		stack = copy_stack(session.stack),
+		focus_index = session.focus_index,
+	}
+
+	local function reopen()
+		M.open(spec, saved_opts)
+	end
+
 	local ctx = {
 		repo = session.repo,
 		repo_data = session.repo_data,
 		args = resolved_args,
-		cli_args = menu_store.to_cli_args(session.repo, spec.id, arg_defs),
+		cli_args = cli_args,
 		source_buf = session.source_buf and api.nvim_buf_is_valid(session.source_buf) and session.source_buf or nil,
 		source_win = session.source_win and api.nvim_win_is_valid(session.source_win) and session.source_win or nil,
 		target = session.target,
+		context = session.context,
+		reopen = reopen,
 	}
+
+	function ctx.input(prompt, default, on_value, opts)
+		opts = opts or {}
+		local clean = sanitize_prompt(prompt)
+		local prompt_text = clean:match ':%s*$' and clean or (clean .. ': ')
+		vim.ui.input({
+			prompt = prompt_text,
+			default = default or '',
+			completion = opts.completion,
+		}, function(value)
+			if value == nil then
+				vim.schedule(reopen)
+				return
+			end
+			if opts.allow_empty == false and vim.trim(value) == '' then
+				vim.schedule(reopen)
+				return
+			end
+			if on_value then
+				on_value(value)
+			end
+		end)
+	end
+
+	function ctx.select(items, opts, on_choice)
+		opts = vim.tbl_extend('force', {}, opts or {})
+		if opts.prompt then
+			opts.prompt = sanitize_prompt(opts.prompt)
+		end
+		vim.ui.select(items, opts, function(choice, idx)
+			local is_cancel = choice == nil
+				or (opts.cancel_item ~= nil and choice == opts.cancel_item)
+				or (opts.cancel_item == nil and choice == 'Cancel')
+			if is_cancel then
+				vim.schedule(reopen)
+				return
+			end
+			if on_choice then
+				on_choice(choice, idx)
+			end
+		end)
+	end
+
+	return ctx
+end
+
+local function eval_enabled(item, ctx)
+	if type(item.enabled) ~= 'function' then
+		return true, nil
+	end
+	local ok, enabled, reason = pcall(item.enabled, ctx)
+	if not ok then
+		return false, tostring(enabled)
+	end
+	if enabled == false then
+		return false, reason or 'Action unavailable'
+	end
+	return true, nil
+end
+
+local function build_model(session)
+	local spec = session.spec
+	local arg_defs = spec.arguments or {}
+	local resolved_args = menu_store.resolve(session.repo, spec.id, arg_defs)
+	local ctx = build_ctx(session)
 
 	local args_model = {}
 	for i = 1, #arg_defs do
@@ -106,7 +203,12 @@ local function build_model(session)
 			label = label,
 			value = resolved_args[id],
 			empty_label = def.empty_label,
-			def = def,
+			item = {
+				_arg_def = def,
+				key = def.key,
+				kind = def.kind,
+				label = label,
+			},
 		}
 	end
 
@@ -125,23 +227,12 @@ local function build_model(session)
 					lbl = tostring(it.key)
 				end
 			end
-			local disabled = false
-			local reason = nil
-			if type(it.enabled) == 'function' then
-				local ok_en, enabled, r = pcall(it.enabled, ctx)
-				if not ok_en then
-					disabled = true
-					reason = tostring(enabled)
-				elseif enabled == false then
-					disabled = true
-					reason = r
-				end
-			end
+			local is_enabled, reason = eval_enabled(it, ctx)
 			items_out[#items_out + 1] = {
 				key = it.key,
 				label = lbl,
-				disabled = disabled,
-				reason = reason,
+				disabled = not is_enabled,
+				reason = not is_enabled and reason or nil,
 				item = it,
 			}
 		end
@@ -225,6 +316,260 @@ local function render_session(session)
 	apply_cursor_hl(session)
 end
 
+local function move_focus(session, dir)
+	local items = session.layout and session.layout.items or {}
+	if #items == 0 then
+		return
+	end
+	local cur_idx = math.max(1, math.min(session.focus_index or 1, #items))
+	local cur = items[cur_idx]
+
+	if dir == 'down' or dir == 'up' then
+		local best_idx, best_dist
+		for i = 1, #items do
+			local it = items[i]
+			if it.grid_col == cur.grid_col then
+				local delta = dir == 'down' and (it.grid_row - cur.grid_row) or (cur.grid_row - it.grid_row)
+				if delta > 0 and (not best_dist or delta < best_dist) then
+					best_idx, best_dist = i, delta
+				end
+			end
+		end
+		if best_idx then
+			session.focus_index = best_idx
+		else
+			local step = dir == 'down' and 1 or -1
+			session.focus_index = ((cur_idx - 1 + step) % #items) + 1
+		end
+	else
+		local target_col = dir == 'right' and (cur.grid_col + 1) or (cur.grid_col - 1)
+		local best_idx, best_dist
+		for i = 1, #items do
+			local it = items[i]
+			if it.grid_col == target_col then
+				local dist = math.abs(it.grid_row - cur.grid_row)
+				if not best_dist or dist < best_dist then
+					best_idx, best_dist = i, dist
+				end
+			end
+		end
+		if best_idx then
+			session.focus_index = best_idx
+		else
+			local step = dir == 'right' and 1 or -1
+			session.focus_index = ((cur_idx - 1 + step) % #items) + 1
+		end
+	end
+	apply_cursor_hl(session)
+end
+
+local function activate_arg(session, def)
+	local spec = session.spec
+	local arg_defs = spec.arguments or {}
+	local id = def.id or def.key
+	if def.kind == 'switch' then
+		menu_store.toggle(session.repo, spec.id, id, arg_defs)
+		render_session(session)
+		return
+	end
+	local current = menu_store.get(session.repo, spec.id, id, arg_defs)
+	local label = type(def.label) == 'function' and def.label(build_ctx(session)) or def.label
+	local prompt = sanitize_prompt(def.prompt or label)
+	local prompt_text = prompt:match ':%s*$' and prompt or (prompt .. ': ')
+	vim.ui.input({
+		prompt = prompt_text,
+		default = current and tostring(current) or '',
+	}, function(value)
+		if value ~= nil then
+			menu_store.set(session.repo, spec.id, id, value, arg_defs)
+		end
+		if active == session and not session.closed then
+			render_session(session)
+		end
+	end)
+end
+
+local function activate_item(session, item)
+	if not item or active ~= session or session.closed then
+		return
+	end
+	if item._arg_def then
+		activate_arg(session, item._arg_def)
+		return
+	end
+
+	local ctx = build_ctx(session)
+	local is_enabled, reason = eval_enabled(item, ctx)
+	if not is_enabled then
+		vim.notify(reason or 'Action unavailable', vim.log.levels.WARN)
+		return
+	end
+
+	if item.submenu ~= nil then
+		local next_target = type(item.submenu) == 'function' and item.submenu(ctx) or item.submenu
+		local next_stack = copy_stack(session.stack)
+		next_stack[#next_stack + 1] = {
+			spec = session.spec,
+			repo = session.repo,
+			repo_data = session.repo_data,
+			source_buf = session.source_buf,
+			source_win = session.source_win,
+			target = session.target,
+			context = session.context,
+			focus_index = session.focus_index,
+		}
+		M.open(next_target, {
+			repo = session.repo,
+			repo_data = session.repo_data,
+			source_buf = session.source_buf,
+			source_win = session.source_win,
+			target = session.target,
+			context = session.context,
+			stack = next_stack,
+		})
+		return
+	end
+
+	-- Enabled actions close the menu before executing so prompts and views behave cleanly.
+	M.close(true)
+	if type(item.run) == 'function' then
+		item.run(ctx)
+	end
+end
+
+local function go_back(session)
+	local stack = session.stack or {}
+	if #stack == 0 then
+		return
+	end
+	local parent = stack[#stack]
+	local rest = {}
+	for i = 1, #stack - 1 do
+		rest[i] = stack[i]
+	end
+	M.open(parent.spec, {
+		repo = parent.repo,
+		repo_data = parent.repo_data,
+		source_buf = parent.source_buf,
+		source_win = parent.source_win,
+		target = parent.target,
+		context = parent.context,
+		stack = rest,
+		focus_index = parent.focus_index,
+	})
+end
+
+local function install_keymaps(session)
+	local buf = session.buf
+	local spec = session.spec
+	local mappings = {}
+	local reserved = {}
+
+	local function add(lhs, rhs, desc)
+		if not lhs or lhs == '' or reserved[lhs] then
+			return
+		end
+		reserved[lhs] = true
+		mappings[#mappings + 1] = { lhs = lhs, rhs = rhs, desc = desc }
+	end
+
+	add('<Esc>', function()
+		M.close(true)
+	end, 'Close menu')
+	add('q', function()
+		M.close(true)
+	end, 'Close menu')
+	add('<BS>', function()
+		go_back(session)
+	end, 'Return to parent menu')
+	add('<Up>', function()
+		move_focus(session, 'up')
+	end, 'Previous menu item')
+	add('<Down>', function()
+		move_focus(session, 'down')
+	end, 'Next menu item')
+	add('<Left>', function()
+		move_focus(session, 'left')
+	end, 'Previous menu column')
+	add('<Right>', function()
+		move_focus(session, 'right')
+	end, 'Next menu column')
+	add('<CR>', function()
+		local items = session.layout and session.layout.items or {}
+		local entry = items[session.focus_index or 1]
+		if entry then
+			activate_item(session, entry.item)
+		end
+	end, 'Activate focused item')
+
+	local arg_defs = spec.arguments or {}
+	if #arg_defs > 0 then
+		add('<C-s>', function()
+			menu_store.save_defaults(session.repo, spec.id, arg_defs)
+			vim.notify('Saved defaults for ' .. spec.title, vim.log.levels.INFO)
+		end, 'Save menu defaults for repository')
+		add('<C-r>', function()
+			menu_store.reset(session.repo, spec.id, arg_defs)
+			render_session(session)
+			vim.notify('Reset defaults for ' .. spec.title, vim.log.levels.INFO)
+		end, 'Reset menu defaults')
+	end
+
+	for i = 1, #arg_defs do
+		local def = arg_defs[i]
+		local lbl = type(def.label) == 'function' and (def.id or def.key) or def.label
+		local verb = def.kind == 'switch' and 'Toggle ' or 'Set '
+		add(def.key, function()
+			activate_arg(session, def)
+		end, verb .. tostring(lbl))
+	end
+
+	local groups = spec.groups or {}
+	for i = 1, #groups do
+		local items = groups[i].items or {}
+		for j = 1, #items do
+			local it = items[j]
+			if not reserved[it.key] then
+				local lbl = type(it.label) == 'function' and (it.desc or it.key) or it.label
+				add(it.key, function()
+					activate_item(session, it)
+				end, tostring(lbl))
+			end
+		end
+	end
+
+	-- Pressing a menu's own prefix key inside it is a safe no-op.
+	if spec.prefix and spec.prefix ~= '' and not reserved[spec.prefix] then
+		add(spec.prefix, function() end, 'Current menu prefix (no-op)')
+	end
+
+	-- Disable `nowait` only when another key in this menu extends the same prefix.
+	local raws = {}
+	for i = 1, #mappings do
+		raws[i] = vim.keycode(mappings[i].lhs)
+	end
+	for i = 1, #mappings do
+		local m = mappings[i]
+		local r = raws[i]
+		local is_prefix = false
+		for j = 1, #mappings do
+			if i ~= j then
+				local other = raws[j]
+				if #other > #r and other:sub(1, #r) == r then
+					is_prefix = true
+					break
+				end
+			end
+		end
+		vim.keymap.set('n', m.lhs, m.rhs, {
+			buffer = buf,
+			silent = true,
+			nowait = not is_prefix,
+			desc = m.desc,
+		})
+	end
+end
+
 ---@param restore_focus? boolean
 function M.close(restore_focus)
 	local session = active
@@ -281,7 +626,7 @@ end
 
 ---Open a transient menu in a bottom split sized to content.
 ---@param menu_or_id string|table Menu ID registered in `better_git.registry` or an inline menu spec
----@param opts? { source_buf?: integer, source_win?: integer, repo?: string, repo_data?: table, target?: any, stack?: table[], context?: table }
+---@param opts? { source_buf?: integer, source_win?: integer, repo?: string, repo_data?: table, target?: any, stack?: table[], context?: table, focus_index?: integer }
 ---@return table session
 function M.open(menu_or_id, opts)
 	opts = opts or {}
@@ -336,11 +681,11 @@ function M.open(menu_or_id, opts)
 		source_win = source_win,
 		target = opts.target,
 		context = opts.context,
-		stack = opts.stack or {},
+		stack = copy_stack(opts.stack),
 		buf = buf,
 		win = nil,
 		layout = nil,
-		focus_index = 1,
+		focus_index = opts.focus_index or 1,
 		closed = false,
 	}
 
@@ -365,12 +710,7 @@ function M.open(menu_or_id, opts)
 	session.win = win
 	active = session
 	render_session(session)
-
-	for _, key in ipairs { '<Esc>', 'q' } do
-		vim.keymap.set('n', key, function()
-			M.close(true)
-		end, { buffer = buf, silent = true, nowait = true, desc = 'Close menu' })
-	end
+	install_keymaps(session)
 
 	local aug = api.nvim_create_augroup(aug_name, { clear = true })
 	api.nvim_create_autocmd('VimResized', {

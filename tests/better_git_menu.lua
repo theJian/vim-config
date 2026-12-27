@@ -600,11 +600,216 @@ local function test_menu_window()
 	registry.clear_menus_for_test()
 end
 
+local function map_by_lhs(buf)
+	local maps = {}
+	for _, m in ipairs(vim.api.nvim_buf_get_keymap(buf, 'n')) do
+		maps[m.lhs] = m
+		maps[vim.keycode(m.lhs)] = m
+	end
+	return maps
+end
+
+local function find_map(maps, lhs)
+	return maps[lhs] or maps[vim.keycode(lhs)]
+end
+
+local function test_menu_interactions()
+	registry.clear_menus_for_test()
+	menu_store.clear_session()
+
+	local repo = temp .. '/interact_repo'
+	vim.fn.mkdir(repo, 'p')
+	local origin_buf = vim.api.nvim_get_current_buf()
+	local origin_win = vim.api.nvim_get_current_win()
+
+	local ran = {}
+	local notifications = {}
+	local orig_notify = vim.notify
+	local orig_input = vim.ui.input
+	vim.notify = function(msg, level)
+		notifications[#notifications + 1] = { msg = msg, level = level }
+	end
+
+	registry.define_menu {
+		id = 'sub',
+		prefix = 's',
+		title = 'Submenu',
+		desc = 'Nested submenu',
+		groups = {
+			{
+				title = 'Sub',
+				items = {
+					{
+						key = 'x',
+						label = 'Sub action',
+						run = function(ctx)
+							ran[#ran + 1] = 'sub:' .. ctx.repo
+						end,
+					},
+				},
+			},
+		},
+	}
+
+	registry.define_menu {
+		id = 'parent',
+		prefix = 'p',
+		title = 'Parent',
+		desc = 'Parent menu',
+		arguments = {
+			{ id = 'force', key = '-f', kind = 'switch', label = 'Force', flag = '--force', default = false },
+			{ id = 'author', key = '=a', kind = 'option', label = 'Author', flag = '--author', prompt = 'Author\nname' },
+		},
+		groups = {
+			{
+				title = 'Actions',
+				items = {
+					{
+						key = 'a',
+						label = 'Run with prompt',
+						run = function(ctx)
+							assert(menu.active() == nil, 'menu must close before running action')
+							ran[#ran + 1] = 'before_prompt'
+							ctx.input('Commit\nmessage', '', function(val)
+								ran[#ran + 1] = { val = val, args = vim.deepcopy(ctx.args), cli = vim.deepcopy(ctx.cli_args) }
+							end)
+						end,
+					},
+					{
+						key = 'd',
+						label = 'Disabled action',
+						enabled = function()
+							return false, 'nothing staged'
+						end,
+						run = function()
+							ran[#ran + 1] = 'should_not_run'
+						end,
+					},
+					{
+						key = 's',
+						label = 'Open submenu',
+						submenu = 'sub',
+					},
+				},
+			},
+		},
+	}
+
+	local session = menu.open('parent', {
+		repo = repo,
+		source_buf = origin_buf,
+		source_win = origin_win,
+		repo_data = { head = { kind = 'branch', name = 'main' } },
+	})
+	local maps = map_by_lhs(session.buf)
+
+	-- Every menu mapping carries a non-empty desc and does not leak to source buffer.
+	for lhs, m in pairs(maps) do
+		assert(m.desc and m.desc ~= '', 'missing desc for menu mapping: ' .. lhs)
+	end
+	local origin_maps = map_by_lhs(origin_buf)
+	assert(not origin_maps['-f'] and not origin_maps['=a'] and not origin_maps['<C-s>'], 'menu keymaps leaked')
+
+	-- Pressing menu's own prefix is a safe no-op.
+	assert(maps.p and maps.p.nowait == 1)
+	maps.p.callback()
+	assert(menu.active() == session)
+
+	-- Switch toggles in place keeping menu open.
+	maps['-f'].callback()
+	assert(menu.active() == session)
+	assert(table.concat(vim.api.nvim_buf_get_lines(session.buf, 0, -1, false), '\n'):find('[x] Force', 1, true))
+
+	-- Option prompts single-line and updates in place keeping menu open.
+	local seen_prompt
+	vim.ui.input = function(opts, cb)
+		seen_prompt = opts.prompt
+		cb 'Ada <ada@example.com>'
+	end
+	maps['=a'].callback()
+	assert(seen_prompt and not seen_prompt:find('\n', 1, true), 'option prompt must be single-line')
+	assert(menu.active() == session)
+	assert(table.concat(vim.api.nvim_buf_get_lines(session.buf, 0, -1, false), '\n'):find('Ada <ada@example.com>', 1, true))
+
+	-- <C-s> saves defaults; clearing session and reopening restores them; <C-r> resets them.
+	find_map(maps, '<C-s>').callback()
+	assert(menu.active() == session)
+	menu.close(true)
+	menu_store.clear_session()
+	session = menu.open('parent', { repo = repo, source_buf = origin_buf, source_win = origin_win })
+	maps = map_by_lhs(session.buf)
+	local restored_text = table.concat(vim.api.nvim_buf_get_lines(session.buf, 0, -1, false), '\n')
+	assert(restored_text:find('[x] Force', 1, true) and restored_text:find('Ada <ada@example.com>', 1, true))
+
+	find_map(maps, '<C-r>').callback()
+	local reset_text = table.concat(vim.api.nvim_buf_get_lines(session.buf, 0, -1, false), '\n')
+	assert(reset_text:find('[ ] Force', 1, true) and not reset_text:find('Ada <ada@example.com>', 1, true))
+
+	-- Disabled action notifies its reason and keeps menu open without executing.
+	notifications = {}
+	maps.d.callback()
+	assert(menu.active() == session)
+	assert(#ran == 0)
+	assert(#notifications > 0 and notifications[#notifications].msg:find('nothing staged', 1, true))
+
+	-- Prompt cancel closes before running and reopens the same menu with identical arguments.
+	maps['-f'].callback()
+	vim.ui.input = function(opts, cb)
+		assert(not opts.prompt:find('\n', 1, true))
+		cb(nil)
+	end
+	maps.a.callback()
+	assert(ran[1] == 'before_prompt')
+	assert(
+		vim.wait(1000, function()
+			return menu.active() ~= nil
+		end),
+		'cancelling prompt should reopen parent menu'
+	)
+	session = menu.active()
+	assert(session.spec.id == 'parent')
+	assert(table.concat(vim.api.nvim_buf_get_lines(session.buf, 0, -1, false), '\n'):find('[x] Force', 1, true))
+
+	-- Submenu pushes parent; <BS> returns to parent; <BS> at root is a no-op.
+	maps = map_by_lhs(session.buf)
+	maps.s.callback()
+	local sub = menu.active()
+	assert(sub and sub.spec.id == 'sub')
+	map_by_lhs(sub.buf)['<BS>'].callback()
+	session = menu.active()
+	assert(session and session.spec.id == 'parent')
+	map_by_lhs(session.buf)['<BS>'].callback()
+	assert(menu.active() == session, '<BS> at root must be a no-op')
+
+	-- Arrow navigation and <CR> activate focused item.
+	maps = map_by_lhs(session.buf)
+	maps['<Down>'].callback() -- focus moves from -f to =a
+	local focused = session.layout.items[session.focus_index]
+	assert(focused and focused.item.key == '=a')
+	maps['<Up>'].callback() -- back to -f
+	assert(session.layout.items[session.focus_index].item.key == '-f')
+	maps['<CR>'].callback() -- toggles -f off
+	assert(table.concat(vim.api.nvim_buf_get_lines(session.buf, 0, -1, false), '\n'):find('[ ] Force', 1, true))
+
+	-- <Esc> and q close cleanly and restore source focus.
+	maps['<Esc>'].callback()
+	assert(menu.active() == nil and vim.api.nvim_get_current_win() == origin_win)
+	session = menu.open('parent', { repo = repo, source_buf = origin_buf, source_win = origin_win })
+	map_by_lhs(session.buf).q.callback()
+	assert(menu.active() == nil and vim.api.nvim_get_current_win() == origin_win)
+
+	vim.notify = orig_notify
+	vim.ui.input = orig_input
+	menu_store.clear_session()
+	registry.clear_menus_for_test()
+end
+
 local ok, err = xpcall(function()
 	test_menu_store()
 	test_registry()
 	test_layout()
 	test_menu_window()
+	test_menu_interactions()
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')
