@@ -998,6 +998,11 @@ local ok, err = xpcall(function()
 		local text = table.concat(api.nvim_buf_get_lines(stbuf, 0, -1, false), '\n')
 		return text:find('+t2 INIT', 1, true) ~= nil
 	end)
+	assert(stst.watchers[realpath(s_tab_repo)] ~= nil, 'expected S-Tab directory watcher')
+	-- Allow macOS FSEvents stream arming to settle before writing (matching expand_file).
+	vim.wait(100, function()
+		return false
+	end, 20)
 	write_bytes(s_tab_repo .. '/t.txt', 't1\nt2 STAB_LIVE\nt3\n')
 	wait_until('S-Tab expanded file auto-refreshed', function()
 		local text = table.concat(api.nvim_buf_get_lines(stbuf, 0, -1, false), '\n')
