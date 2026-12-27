@@ -95,30 +95,8 @@ local function open_status(dir)
 	return api.nvim_get_current_buf(), status.state(dir)
 end
 
-local function wait_gen(st, prev_gen)
-	assert(
-		vim.wait(5000, function()
-			return st.generation > prev_gen
-		end),
-		'refresh generation did not advance'
-	)
-	-- Wait for render completion of the latest generation.
-	vim.wait(200, function()
-		return false
-	end, 20)
-end
-
 local function wait_until(desc, fn)
 	assert(vim.wait(5000, fn, 20), 'timed out waiting for: ' .. desc)
-end
-
-local function find_line(buf, pattern, start_after)
-	local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
-	for i = (start_after or 0) + 1, #lines do
-		if lines[i]:find(pattern, 1, true) then
-			return i, lines[i]
-		end
-	end
 end
 
 local function find_node_line(buf, pred)
@@ -794,6 +772,238 @@ local ok, err = xpcall(function()
 	assert(next(wst.watchers) ~= nil, 'expected active watchers while Status is open')
 	api.nvim_buf_delete(wbuf, { force = true })
 	assert(next(wst.watchers) == nil, 'BufWipeout must close all watchers')
+
+	-- 10. Review regressions:
+	--     a) glob discard safety (unstaged and staged)
+	--     b) partial u (hunk & visual lines) and partial x (staged hunk)
+	--     c) partial hunk cursor fallback from diff_line shifts down to hunk 1
+	--     d) visual selection mixing diff lines with non-worktree section rejected
+	--     e) staged rename overwriting a tracked file restores both on discard
+	--     f) partial action with modified buffer refreshes instead of applying stale patch
+	--     g) <S-Tab> level 4 expansion watches expanded files via fs_event
+
+	-- (a) Glob discard safety: discarding `a[1].txt` must not revert `a1.txt`.
+	local glob_repo = temp .. '/glob_discard'
+	vim.fn.mkdir(glob_repo, 'p')
+	git(glob_repo, 'init', '-b', 'main')
+	write_bytes(glob_repo .. '/a1.txt', 'one\n')
+	write_bytes(glob_repo .. '/a[1].txt', 'bracket\n')
+	git(glob_repo, 'add', '--', 'a1.txt', 'a[1].txt')
+	git(glob_repo, 'commit', '-m', 'glob base')
+	write_bytes(glob_repo .. '/a1.txt', 'one EDITED\n')
+	write_bytes(glob_repo .. '/a[1].txt', 'bracket EDITED\n')
+
+	local gbuf = open_status(glob_repo)
+	api.nvim_win_set_cursor(0, { assert(find_section_file_line(gbuf, 'unstaged', 'a[1].txt')), 0 })
+	with_select(function()
+		return 2
+	end, function()
+		press_normal 'x'
+	end)
+	wait_until('unstaged glob discarded', function()
+		return find_section_file_line(gbuf, 'unstaged', 'a[1].txt') == nil
+	end)
+	assert(read_bytes(glob_repo .. '/a[1].txt') == 'bracket\n', 'a[1].txt must be reverted')
+	assert(read_bytes(glob_repo .. '/a1.txt') == 'one EDITED\n', 'a1.txt must not be reverted by glob')
+
+	-- Same check for staged discard (`git checkout HEAD`).
+	write_bytes(glob_repo .. '/a[1].txt', 'bracket STAGED\n')
+	git(glob_repo, 'add', '--', 'a[1].txt')
+	status.refresh(glob_repo)
+	wait_until('staged glob visible', function()
+		return find_section_file_line(gbuf, 'staged', 'a[1].txt') ~= nil
+	end)
+	api.nvim_win_set_cursor(0, { assert(find_section_file_line(gbuf, 'staged', 'a[1].txt')), 0 })
+	with_select(function()
+		return 2
+	end, function()
+		press_normal 'x'
+	end)
+	wait_until('staged glob discarded', function()
+		return find_section_file_line(gbuf, 'staged', 'a[1].txt') == nil
+	end)
+	assert(read_bytes(glob_repo .. '/a[1].txt') == 'bracket\n', 'staged a[1].txt must be reverted')
+	assert(read_bytes(glob_repo .. '/a1.txt') == 'one EDITED\n', 'a1.txt must stay edited after staged glob discard')
+
+	-- (b), (c), (d) Multi-hunk partial u, partial staged x, cursor fallback, and bad visual mix.
+	local p_repo = temp .. '/partial_adv'
+	vim.fn.mkdir(p_repo, 'p')
+	git(p_repo, 'init', '-b', 'main')
+	local pbase = {}
+	for i = 1, 24 do
+		pbase[i] = ('L%02d'):format(i)
+	end
+	write_bytes(p_repo .. '/multi.txt', table.concat(pbase, '\n') .. '\n')
+	git(p_repo, 'add', 'multi.txt')
+	git(p_repo, 'commit', '-m', 'multi base')
+	-- Make hunk 1 larger than hunk 2 so staging hunk 1 from a late diff_line tests shifted hunk ID fallback.
+	local pmod = vim.deepcopy(pbase)
+	pmod[1] = 'L01 A'
+	pmod[2] = 'L02 A'
+	pmod[3] = 'L03 A'
+	pmod[4] = 'L04 A'
+	pmod[24] = 'L24 B'
+	write_bytes(p_repo .. '/multi.txt', table.concat(pmod, '\n') .. '\n')
+
+	local pbuf, pst = open_status(p_repo)
+	expand_file(pbuf, pst, 'unstaged', 'multi.txt')
+	local last_h1_line = assert(find_diff_line(pbuf, 'unstaged', 'multi.txt', '+', 'L04 A'))
+	-- Select hunk 1 header? No, single-line Normal `s` on the diff line inside hunk 1.
+	api.nvim_win_set_cursor(0, { last_h1_line, 0 })
+	press_normal 's'
+	wait_until('hunk 1 staged from diff_line', function()
+		return git_show_index(p_repo, 'multi.txt'):find('L04 A', 1, true) ~= nil
+			and find_section_file_line(pbuf, 'staged', 'multi.txt') ~= nil
+	end)
+	local pnode = panel.node_at(pbuf)
+	assert(
+		pnode and pnode.kind == 'hunk' and pnode.path == 'multi.txt' and pnode.hunk_index == 1,
+		('expected cursor on shifted hunk 1 of multi.txt, got %s'):format(vim.inspect(pnode and pnode.id))
+	)
+
+	-- Stage remaining hunk so both hunks are in Staged changes.
+	press_normal 's'
+	wait_until('both hunks staged', function()
+		return find_section_file_line(pbuf, 'unstaged', 'multi.txt') == nil
+			and find_section_file_line(pbuf, 'staged', 'multi.txt') ~= nil
+	end)
+	expand_file(pbuf, pst, 'staged', 'multi.txt')
+
+	-- (d) Visual selection combining staged diff lines with Recent commits heading is refused.
+	local s_h1 = assert(find_diff_line(pbuf, 'staged', 'multi.txt', '+', 'L01 A'))
+	local recent_hdr = assert(find_section_heading_line(pbuf, 'recent'))
+	clear_notifications()
+	press_visual(s_h1, recent_hdr, 'u')
+	assert(has_notification 'Incompatible selection', 'diff + non-worktree section must be refused')
+	assert(git_show_index(p_repo, 'multi.txt'):find('L01 A', 1, true) ~= nil)
+
+	-- (b) Partial visual `u` unstages only selected staged line(s).
+	local s_l01_m = assert(find_diff_line(pbuf, 'staged', 'multi.txt', '-', 'L01'))
+	local s_l01_p = assert(find_diff_line(pbuf, 'staged', 'multi.txt', '+', 'L01 A'))
+	press_visual(s_l01_m, s_l01_p, 'u')
+	wait_until('single staged line unstaged via visual u', function()
+		local idx = git_show_index(p_repo, 'multi.txt')
+		return idx:find('^L01\n') ~= nil and idx:find('L02 A', 1, true) ~= nil
+	end)
+
+	-- Partial `x` on staged hunk 2 discards it from index and worktree (preserving non-overlapping unstaged L01 A and staged L02 A..L04 A).
+	wait_until('staged diff refreshed after visual u', function()
+		return find_diff_line(pbuf, 'staged', 'multi.txt', '+', 'L01 A') == nil
+			and find_hunk_line(pbuf, 'staged', 'multi.txt', 2) ~= nil
+	end)
+	local s_hk2 = assert(find_hunk_line(pbuf, 'staged', 'multi.txt', 2))
+	api.nvim_win_set_cursor(0, { s_hk2, 0 })
+	with_select(function()
+		return 2
+	end, function()
+		press_normal 'x'
+	end)
+	wait_until('staged hunk 2 discarded', function()
+		local idx = git_show_index(p_repo, 'multi.txt')
+		local wt = read_bytes(p_repo .. '/multi.txt')
+		return idx:find('L24 B', 1, true) == nil
+			and idx:find('L24\n', 1, true) ~= nil
+			and wt:find('L24 B', 1, true) == nil
+			and find_hunk_line(pbuf, 'staged', 'multi.txt', 2) == nil
+	end)
+	local p_wt = read_bytes(p_repo .. '/multi.txt')
+	assert(p_wt:find('L24\n', 1, true) ~= nil and p_wt:find('L24 B', 1, true) == nil, 'staged hunk 2 must be reverted in worktree')
+	assert(p_wt:find('^L01 A\n') ~= nil and p_wt:find('L02 A\n', 1, true) ~= nil, 'other edits must be preserved')
+
+	-- Partial `u` on remaining staged hunk 1 header unstages it.
+	local s_hk1 = assert(find_hunk_line(pbuf, 'staged', 'multi.txt', 1))
+	api.nvim_win_set_cursor(0, { s_hk1, 0 })
+	press_normal 'u'
+	wait_until('staged hunk 1 unstaged', function()
+		return find_section_file_line(pbuf, 'staged', 'multi.txt') == nil
+	end)
+	assert(git_show_index(p_repo, 'multi.txt'):find('L02\n', 1, true) ~= nil)
+	assert(read_bytes(p_repo .. '/multi.txt'):find('^L01 A\n') ~= nil)
+
+	-- (e) Staged rename overwriting an existing tracked file (`git mv -f a.txt b.txt`).
+	local r_repo = temp .. '/ren_overwrite'
+	vim.fn.mkdir(r_repo, 'p')
+	git(r_repo, 'init', '-b', 'main')
+	write_bytes(r_repo .. '/a.txt', 'original A\n')
+	write_bytes(r_repo .. '/b.txt', 'original B\n')
+	git(r_repo, 'add', 'a.txt', 'b.txt')
+	git(r_repo, 'commit', '-m', 'ren base')
+	git(r_repo, 'mv', '-f', 'a.txt', 'b.txt')
+
+	local rbuf = open_status(r_repo)
+	local ren_line = assert(find_node_line(rbuf, function(n)
+		return n.kind == 'file' and n.section_id == 'staged' and n.status == 'renamed' and n.path == 'b.txt'
+	end))
+	api.nvim_win_set_cursor(0, { ren_line, 0 })
+	with_select(function()
+		return 2
+	end, function()
+		press_normal 'x'
+	end)
+	wait_until('overwritten staged rename discarded', function()
+		return find_section_file_line(rbuf, 'staged', 'b.txt') == nil
+			and find_section_file_line(rbuf, 'staged', 'a.txt') == nil
+	end)
+	assert(read_bytes(r_repo .. '/a.txt') == 'original A\n', 'a.txt must be restored')
+	assert(read_bytes(r_repo .. '/b.txt') == 'original B\n', 'overwritten b.txt must be restored, not deleted')
+
+	-- (f) Partial action with modified Neovim buffer refreshes instead of applying stale patch.
+	local dirty_repo = temp .. '/dirty_partial'
+	vim.fn.mkdir(dirty_repo, 'p')
+	git(dirty_repo, 'init', '-b', 'main')
+	write_bytes(dirty_repo .. '/d.txt', 'd1\nd2\nd3\n')
+	git(dirty_repo, 'add', 'd.txt')
+	git(dirty_repo, 'commit', '-m', 'dirty base')
+	write_bytes(dirty_repo .. '/d.txt', 'd1\nd2 DISK\nd3\n')
+
+	local dbuf, dst = open_status(dirty_repo)
+	expand_file(dbuf, dst, 'unstaged', 'd.txt')
+	local d_fbuf = vim.fn.bufadd(dirty_repo .. '/d.txt')
+	vim.fn.bufload(d_fbuf)
+	api.nvim_buf_set_lines(d_fbuf, 1, 2, false, { 'd2 BUFFER_SAVED' })
+	assert(vim.bo[d_fbuf].modified == true)
+	api.nvim_set_current_buf(dbuf)
+	api.nvim_win_set_cursor(0, { assert(find_hunk_line(dbuf, 'unstaged', 'd.txt', 1)), 0 })
+	clear_notifications()
+	with_select(function()
+		return 2 -- Save and continue
+	end, function(seen)
+		press_normal 's'
+		assert(#seen == 1 and seen[1].prompt:find('modified buffer', 1, true))
+	end)
+	wait_until('dirty partial saved and refreshed without staging stale patch', function()
+		local text = table.concat(api.nvim_buf_get_lines(dbuf, 0, -1, false), '\n')
+		return not vim.bo[d_fbuf].modified
+			and has_notification 'retry on the updated diff'
+			and text:find('+d2 BUFFER_SAVED', 1, true) ~= nil
+	end)
+	assert(git_show_index(dirty_repo, 'd.txt') == 'd1\nd2\nd3\n', 'stale pre-save patch must not be staged')
+
+	-- (g) <S-Tab> level 4 expansion watches expanded files via fs_event.
+	local s_tab_repo = temp .. '/stab_watch'
+	vim.fn.mkdir(s_tab_repo, 'p')
+	git(s_tab_repo, 'init', '-b', 'main')
+	write_bytes(s_tab_repo .. '/t.txt', 't1\nt2\nt3\n')
+	git(s_tab_repo, 'add', 't.txt')
+	git(s_tab_repo, 'commit', '-m', 'stab base')
+	write_bytes(s_tab_repo .. '/t.txt', 't1\nt2 INIT\nt3\n')
+
+	local stbuf, stst = open_status(s_tab_repo)
+	press_normal '<S-Tab>' -- level 3
+	wait_until('S-Tab level 3 loaded diff', function()
+		return stst.diff_cache['unstaged:t.txt'] ~= nil
+	end)
+	press_normal '<S-Tab>' -- level 4 (unfolded)
+	wait_until('S-Tab level 4 visible', function()
+		local text = table.concat(api.nvim_buf_get_lines(stbuf, 0, -1, false), '\n')
+		return text:find('+t2 INIT', 1, true) ~= nil
+	end)
+	write_bytes(s_tab_repo .. '/t.txt', 't1\nt2 STAB_LIVE\nt3\n')
+	wait_until('S-Tab expanded file auto-refreshed', function()
+		local text = table.concat(api.nvim_buf_get_lines(stbuf, 0, -1, false), '\n')
+		return text:find('+t2 STAB_LIVE', 1, true) ~= nil
+	end)
+	api.nvim_buf_delete(stbuf, { force = true })
 end, debug.traceback)
 
 vim.notify = orig_notify

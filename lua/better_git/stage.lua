@@ -20,6 +20,13 @@ local function refresh_status(st)
 	require('better_git.status').refresh(st.root)
 end
 
+local function emit_changed(root)
+	api.nvim_exec_autocmds('User', {
+		pattern = 'BetterGitChanged',
+		data = { repo = path_lib.normalize(root) },
+	})
+end
+
 local function section_items(st, sec_id)
 	local data = st.data or {}
 	if sec_id == 'untracked' then
@@ -32,13 +39,21 @@ local function section_items(st, sec_id)
 	return {}
 end
 
-local function find_item(st, sec_id, rel_path)
+local function find_item(st, sec_id, rel_path, status, old_path)
 	local items = section_items(st, sec_id)
+	local fallback
 	for i = 1, #items do
-		if items[i].path == rel_path then
-			return items[i]
+		local it = items[i]
+		if it.path == rel_path then
+			if not status or (it.status == status and (old_path == nil or it.old_path == old_path)) then
+				return it
+			end
+			if not fallback then
+				fallback = it
+			end
 		end
 	end
+	return fallback
 end
 
 local function is_in_section(st, sec_id, rel_path)
@@ -190,7 +205,7 @@ local function check_unsaved_buffers(root, rel_paths, on_ready)
 		end
 	end
 	if #dirty == 0 then
-		on_ready()
+		on_ready(false)
 		return
 	end
 	local prompt
@@ -200,15 +215,29 @@ local function check_unsaved_buffers(root, rel_paths, on_ready)
 		prompt = ('Save %d modified buffers before continuing?'):format(#dirty)
 	end
 	prompt_select(prompt, 'Save and continue', function()
+		local failed = {}
 		for i = 1, #dirty do
 			local buf = dirty[i]
 			if api.nvim_buf_is_valid(buf) then
-				api.nvim_buf_call(buf, function()
-					vim.cmd 'silent! update'
+				pcall(api.nvim_buf_call, buf, function()
+					vim.cmd 'silent update'
 				end)
+				if vim.bo[buf].modified then
+					failed[#failed + 1] = dirty_names[i]
+				end
 			end
 		end
-		on_ready()
+		if #failed > 0 then
+			local msg
+			if #failed == 1 then
+				msg = ('Failed to save modified buffer: %s'):format(path_lib.display(failed[1]))
+			else
+				msg = ('Failed to save %d modified buffers'):format(#failed)
+			end
+			notify(msg, vim.log.levels.ERROR)
+			return
+		end
+		on_ready(true)
 	end)
 end
 
@@ -256,18 +285,30 @@ local function build_cursor_fallback(st, target)
 		local dkey = target.diff_key
 		local diff = st.diff_cache and st.diff_cache[dkey]
 		local hunks = diff and diff.hunks or {}
-		local last_h = target.hunk_index or 1
+		local first_h = target.hunk_index
+		local last_h = target.hunk_index
 		if target.selected_lines then
 			for h_idx in pairs(target.selected_lines) do
-				if h_idx > last_h then
+				if not first_h or h_idx < first_h then
+					first_h = h_idx
+				end
+				if not last_h or h_idx > last_h then
 					last_h = h_idx
 				end
 			end
 		end
+		first_h = first_h or 1
+		last_h = last_h or first_h
+		-- Hunk node IDs are 1-based positional; when `first_h` disappears,
+		-- the next surviving hunk shifts down to `first_h`.
+		ids[#ids + 1] = ('hunk:%s:%d'):format(dkey, first_h)
+		if last_h ~= first_h then
+			ids[#ids + 1] = ('hunk:%s:%d'):format(dkey, last_h)
+		end
 		for h_idx = last_h + 1, #hunks do
 			ids[#ids + 1] = ('hunk:%s:%d'):format(dkey, h_idx)
 		end
-		for h_idx = 1, math.min(last_h - 1, #hunks) do
+		for h_idx = 1, math.min(first_h - 1, #hunks) do
 			ids[#ids + 1] = ('hunk:%s:%d'):format(dkey, h_idx)
 		end
 		local items = section_items(st, sec_id)
@@ -396,7 +437,7 @@ local function resolve_target(st, action, l1, l2, is_visual)
 			if action == 'unstage' and node.section_id ~= 'staged' then
 				return nil, 'Not staged'
 			end
-			local item = find_item(st, node.section_id, node.path)
+			local item = find_item(st, node.section_id, node.path, node.status, node.old_path)
 			if not item then
 				return nil, 'Item is no longer present; refresh status'
 			end
@@ -421,7 +462,7 @@ local function resolve_target(st, action, l1, l2, is_visual)
 			if action == 'unstage' and node.section_id ~= 'staged' then
 				return nil, 'Not staged'
 			end
-			local item = find_item(st, node.section_id, node.path)
+			local item = find_item(st, node.section_id, node.path, node.status, node.old_path)
 			local dkey = node.diff_key or (node.section_id .. ':' .. node.path)
 			local diff = st.diff_cache and st.diff_cache[dkey]
 			local reason = whole_file_reason(diff, item)
@@ -459,6 +500,7 @@ local function resolve_target(st, action, l1, l2, is_visual)
 	local staged_items = {}
 	local all_files = {}
 	local has_staged, has_unstaged, has_untracked = false, false, false
+	local crossed_sections = {}
 	local bad_section = false
 
 	for l = l1, l2 do
@@ -494,10 +536,10 @@ local function resolve_target(st, action, l1, l2, is_visual)
 				if not is_worktree_section(node.section_id) then
 					bad_section = true
 				else
-					local key = node.section_id .. ':' .. node.path
+					local key = node.section_id .. ':' .. (node.status or '') .. ':' .. (node.old_path or '') .. ':' .. node.path
 					if not files_seen[key] then
 						files_seen[key] = true
-						local item = find_item(st, node.section_id, node.path)
+						local item = find_item(st, node.section_id, node.path, node.status, node.old_path)
 						if item then
 							local tagged = vim.tbl_extend('force', {}, item, { section_id = node.section_id })
 							all_files[#all_files + 1] = tagged
@@ -517,6 +559,15 @@ local function resolve_target(st, action, l1, l2, is_visual)
 			elseif node.kind == 'section' then
 				if not is_worktree_section(node.section_id) then
 					bad_section = true
+				else
+					crossed_sections[node.section_id] = true
+					if node.section_id == 'untracked' then
+						has_untracked = true
+					elseif node.section_id == 'unstaged' then
+						has_unstaged = true
+					elseif node.section_id == 'staged' then
+						has_staged = true
+					end
 				end
 			else
 				bad_section = true
@@ -526,6 +577,14 @@ local function resolve_target(st, action, l1, l2, is_visual)
 
 	-- Single-file partial line selection (even across multiple hunks).
 	if has_diff and single_file_diff and not (has_non_diff and #all_files > 1) then
+		if bad_section then
+			return nil, 'Incompatible selection'
+		end
+		for sec_id in pairs(crossed_sections) do
+			if sec_id ~= diff_sec then
+				return nil, 'Incompatible selection spanning multiple sections'
+			end
+		end
 		if has_non_diff and #all_files == 1 then
 			if all_files[1].section_id ~= diff_sec or all_files[1].path ~= diff_path then
 				return nil, 'Incompatible selection spanning multiple files'
@@ -656,6 +715,36 @@ local function unstage_paths_cli(st, paths, label, action_name, opts, on_done)
 	)
 end
 
+local function checkout_paths_cli(st, ref, paths, label, action_name, opts, on_done)
+	if #paths == 0 then
+		if on_done then
+			on_done(true)
+		end
+		return
+	end
+	-- Use `git --literal-pathspecs checkout [ref] --pathspec-from-file=- --pathspec-file-nul`
+	-- so glob metacharacters, `-`-prefixed paths, huge path lists, `.gitattributes`
+	-- filters, and CRLF handling match Git faithfully without reverting unrelated files.
+	local argv = { 'git', '--literal-pathspecs', 'checkout' }
+	if ref and ref ~= '' then
+		argv[#argv + 1] = ref
+	end
+	argv[#argv + 1] = '--pathspec-from-file=-'
+	argv[#argv + 1] = '--pathspec-file-nul'
+	run_cli_action(
+		st,
+		argv,
+		{
+			stdin = encode_pathspecs(paths),
+			text = false,
+			label = label,
+			notify = opts and opts.notify,
+		},
+		action_name,
+		on_done
+	)
+end
+
 local function apply_patch_cli(st, argv, patch_bytes, label, action_name, opts, on_done)
 	-- Use git apply via argv+stdin (text = false) so .gitattributes filters,
 	-- exact CRLF bytes, and Git patch semantics match the user's Git install.
@@ -667,7 +756,9 @@ local function apply_patch_cli(st, argv, patch_bytes, label, action_name, opts, 
 	}, function(res)
 		if not res.ok then
 			notify(process.format_error(action_name, res), vim.log.levels.ERROR)
-			refresh_status(st)
+			if opts and opts.notify == false then
+				refresh_status(st)
+			end
 		end
 		if on_done then
 			on_done(res.ok, res)
@@ -675,7 +766,8 @@ local function apply_patch_cli(st, argv, patch_bytes, label, action_name, opts, 
 	end)
 end
 
-local function apply_discard_staged_mixed(st, path, patch_bytes, label, on_done)
+local function apply_discard_staged_mixed(st, patch_bytes, label, opts, on_done)
+	local should_notify = not opts or opts.notify ~= false
 	-- git apply --index rejects files whose worktree differs from the index.
 	-- Pre-check both index and worktree before mutating either so overlapping
 	-- unstaged edits fail cleanly with zero partial corruption.
@@ -686,7 +778,9 @@ local function apply_discard_staged_mixed(st, path, patch_bytes, label, on_done)
 		function(chk_idx)
 			if not chk_idx.ok then
 				notify(process.format_error('Discard staged', chk_idx), vim.log.levels.ERROR)
-				refresh_status(st)
+				if should_notify then
+					refresh_status(st)
+				end
 				on_done(false)
 				return
 			end
@@ -697,31 +791,34 @@ local function apply_discard_staged_mixed(st, path, patch_bytes, label, on_done)
 				function(chk_wt)
 					if not chk_wt.ok then
 						notify(process.format_error('Discard staged', chk_wt), vim.log.levels.ERROR)
-						refresh_status(st)
+						if should_notify then
+							refresh_status(st)
+						end
 						on_done(false)
 						return
 					end
-					apply_patch_cli(
-						st,
+					process.run_cli(
+						st.root,
 						{ 'git', 'apply', '--reverse', '--cached', '--unidiff-zero', '-' },
-						patch_bytes,
-						label .. ' (index)',
-						'Discard staged',
-						{ notify = false },
-						function(ok_idx)
-							if not ok_idx then
+						{ stdin = patch_bytes, text = false, label = label .. ' (index)', notify = false },
+						function(res_idx)
+							if not res_idx.ok then
+								notify(process.format_error('Discard staged', res_idx), vim.log.levels.ERROR)
+								if should_notify then
+									refresh_status(st)
+								end
 								on_done(false)
 								return
 							end
-							apply_patch_cli(
-								st,
+							process.run_cli(
+								st.root,
 								{ 'git', 'apply', '--reverse', '--unidiff-zero', '-' },
-								patch_bytes,
-								label .. ' (worktree)',
-								'Discard staged',
-								{ notify = true },
-								function(ok_wt)
-									on_done(ok_wt)
+								{ stdin = patch_bytes, text = false, label = label .. ' (worktree)', notify = should_notify },
+								function(res_wt)
+									if not res_wt.ok then
+										notify(process.format_error('Discard staged', res_wt), vim.log.levels.ERROR)
+									end
+									on_done(res_wt.ok)
 								end
 							)
 						end
@@ -801,7 +898,7 @@ local function execute_partial(st, action, target)
 				end
 			end
 			if has_unstaged then
-				apply_discard_staged_mixed(st, target.path, patch_bytes, label, done)
+				apply_discard_staged_mixed(st, patch_bytes, label, { notify = true }, done)
 			else
 				apply_patch_cli(
 					st,
@@ -816,7 +913,12 @@ local function execute_partial(st, action, target)
 		end
 	end
 
-	check_unsaved_buffers(st.root, { target.path }, function()
+	check_unsaved_buffers(st.root, { target.path }, function(saved_any)
+		if saved_any and direction ~= 'unstage' then
+			refresh_status(st)
+			notify('Saved modified buffer; status refreshed — retry on the updated diff', vim.log.levels.INFO)
+			return
+		end
 		if action == 'discard' then
 			local n = patch.count_selected_changes(diff, patch_opts)
 			local prompt = ('Discard %d changed line(s) in %s?'):format(n, path_lib.display(target.path))
@@ -827,9 +929,17 @@ local function execute_partial(st, action, target)
 	end)
 end
 
-local function delete_untracked_items(st, items, on_done)
+local function delete_untracked_items(st, items, opts, on_done)
+	if type(opts) == 'function' then
+		on_done = opts
+		opts = {}
+	end
+	opts = opts or {}
+	local should_notify = opts.notify ~= false
 	if #items == 0 then
-		on_done(true)
+		if on_done then
+			on_done(true)
+		end
 		return
 	end
 	local start_ns = vim.uv.hrtime()
@@ -849,29 +959,47 @@ local function delete_untracked_items(st, items, on_done)
 	local label = 'delete untracked ' .. file_label(items)
 	if #errors > 0 then
 		local err = 'failed to delete: ' .. table.concat(errors, ', ')
-		process.record_native(st.root, label, { ok = false, duration_ms = duration_ms, error = err })
+		process.record_native(st.root, label, {
+			ok = false,
+			duration_ms = duration_ms,
+			error = err,
+			notify = should_notify,
+		})
 		notify(process.format_error('Discard', { error = err }), vim.log.levels.ERROR)
-		on_done(false)
+		if on_done then
+			on_done(false)
+		end
 		return
 	end
 	process.record_native(st.root, label, {
 		ok = true,
 		duration_ms = duration_ms,
 		output = 'deleted ' .. table.concat(deleted, ', '),
+		notify = should_notify,
 	})
 	reload_buffers(st.root, deleted)
-	on_done(true)
+	if on_done then
+		on_done(true)
+	end
 end
 
-local function discard_unstaged_items(st, items, on_done)
+local function discard_unstaged_items(st, items, opts, on_done)
+	if type(opts) == 'function' then
+		on_done = opts
+		opts = {}
+	end
+	opts = opts or {}
+	local should_notify = opts.notify ~= false
 	if #items == 0 then
-		on_done(true)
+		if on_done then
+			on_done(true)
+		end
 		return
 	end
 	local normal_paths = {}
 	local conflict_paths = {}
 	local reload_paths = {}
-	local extra_remove = {}
+	local extra_items = {}
 	for i = 1, #items do
 		local it = items[i]
 		reload_paths[#reload_paths + 1] = it.path
@@ -880,7 +1008,7 @@ local function discard_unstaged_items(st, items, on_done)
 		elseif it.status == 'renamed' and it.old_path and it.old_path ~= '' then
 			normal_paths[#normal_paths + 1] = it.old_path
 			reload_paths[#reload_paths + 1] = it.old_path
-			extra_remove[#extra_remove + 1] = it.path
+			extra_items[#extra_items + 1] = { path = it.path }
 		else
 			normal_paths[#normal_paths + 1] = it.path
 		end
@@ -888,12 +1016,26 @@ local function discard_unstaged_items(st, items, on_done)
 
 	local function finish(ok)
 		if ok then
-			for i = 1, #extra_remove do
-				vim.fn.delete(st.root .. '/' .. extra_remove[i], 'rf')
+			if #extra_items > 0 then
+				delete_untracked_items(st, extra_items, { notify = false }, function(ok_del)
+					reload_buffers(st.root, reload_paths)
+					if should_notify then
+						emit_changed(st.root)
+					end
+					if on_done then
+						on_done(ok_del)
+					end
+				end)
+				return
 			end
 			reload_buffers(st.root, reload_paths)
 		end
-		on_done(ok)
+		if should_notify then
+			emit_changed(st.root)
+		end
+		if on_done then
+			on_done(ok)
+		end
 	end
 
 	local function run_conflicts()
@@ -901,10 +1043,10 @@ local function discard_unstaged_items(st, items, on_done)
 			finish(true)
 			return
 		end
-		-- Use git checkout -m via argv so conflict stages are restored cleanly
-		-- matching Git's native index/worktree handling.
-		local argv = build_args_with_paths({ 'git', 'checkout', '-m' }, conflict_paths)
-		process.run_cli(st.root, argv, {}, function(res)
+		-- Use git --literal-pathspecs checkout -m via argv so conflict stages
+		-- are restored cleanly matching Git's native index/worktree handling.
+		local argv = build_args_with_paths({ 'git', '--literal-pathspecs', 'checkout', '-m' }, conflict_paths)
+		process.run_cli(st.root, argv, { notify = false }, function(res)
 			if not res.ok then
 				notify(process.format_error('Discard conflict', res), vim.log.levels.ERROR)
 			end
@@ -916,12 +1058,8 @@ local function discard_unstaged_items(st, items, on_done)
 		run_conflicts()
 		return
 	end
-	-- Use git checkout via argv so .gitattributes filters, CRLF conversion, and
-	-- worktree checkout match the user's Git installation.
-	local argv = build_args_with_paths({ 'git', 'checkout' }, normal_paths)
-	process.run_cli(st.root, argv, {}, function(res)
-		if not res.ok then
-			notify(process.format_error('Discard', res), vim.log.levels.ERROR)
+	checkout_paths_cli(st, nil, normal_paths, 'git checkout ' .. file_label(items), 'Discard', { notify = false }, function(ok)
+		if not ok then
 			finish(false)
 			return
 		end
@@ -937,8 +1075,10 @@ local function discard_staged_items(st, items, on_done)
 	local mixed = {}
 	local new_items = {}
 	local renamed_items = {}
+	local head_items = {}
 	local head_paths = {}
 	local reload_paths = {}
+	local mutated = false
 
 	for i = 1, #items do
 		local it = items[i]
@@ -953,14 +1093,16 @@ local function discard_staged_items(st, items, on_done)
 		elseif it.status == 'renamed' and it.old_path and it.old_path ~= '' then
 			renamed_items[#renamed_items + 1] = it
 		else
+			head_items[#head_items + 1] = it
 			head_paths[#head_paths + 1] = it.path
 		end
 	end
 
 	local function finish(ok)
-		if ok then
+		if ok or mutated then
 			reload_buffers(st.root, reload_paths)
 		end
+		emit_changed(st.root)
 		on_done(ok)
 	end
 
@@ -987,10 +1129,13 @@ local function discard_staged_items(st, items, on_done)
 				end
 				apply_discard_staged_mixed(
 					st,
-					it.path,
 					patch_bytes,
 					'git apply (discard_staged) ' .. it.path,
-					function()
+					{ notify = false },
+					function(ok_mix)
+						if ok_mix then
+							mutated = true
+						end
 						step_mixed(idx + 1)
 					end
 				)
@@ -1009,7 +1154,8 @@ local function discard_staged_items(st, items, on_done)
 				finish(false)
 				return
 			end
-			delete_untracked_items(st, new_items, function(ok_del)
+			mutated = true
+			delete_untracked_items(st, new_items, { notify = false }, function(ok_del)
 				if not ok_del then
 					finish(false)
 					return
@@ -1030,46 +1176,116 @@ local function discard_staged_items(st, items, on_done)
 			old_paths[#old_paths + 1] = renamed_items[i].old_path
 			new_paths[#new_paths + 1] = renamed_items[i].path
 		end
-		-- Use git checkout HEAD -- to restore renamed source files with exact
-		-- Git filters and modes before removing the destination paths.
-		local argv = build_args_with_paths({ 'git', 'checkout', 'HEAD' }, old_paths)
-		process.run_cli(st.root, argv, { notify = false }, function(res)
-			if not res.ok then
-				notify(process.format_error('Discard rename', res), vim.log.levels.ERROR)
-				finish(false)
-				return
-			end
-			unstage_paths_cli(st, new_paths, 'git reset rename target(s)', 'Discard rename', { notify = false }, function(ok)
-				if not ok then
+		checkout_paths_cli(
+			st,
+			'HEAD',
+			old_paths,
+			'git checkout HEAD (rename source)',
+			'Discard rename',
+			{ notify = false },
+			function(ok_src)
+				if not ok_src then
 					finish(false)
 					return
 				end
-				delete_untracked_items(st, renamed_items, function(ok_del)
-					if not ok_del then
+				mutated = true
+				unstage_paths_cli(st, new_paths, 'git reset rename target(s)', 'Discard rename', { notify = false }, function(ok)
+					if not ok then
 						finish(false)
 						return
 					end
-					step_new()
+					-- Check which rename destinations remain tracked in the index
+					-- (e.g. `git mv -f a b` over an existing tracked file) so we
+					-- restore them from HEAD instead of deleting them.
+					local ls_argv = build_args_with_paths({ 'git', '--literal-pathspecs', 'ls-files', '-z' }, new_paths)
+					vim.system(
+						ls_argv,
+						{ cwd = st.root, text = false },
+						vim.schedule_wrap(function(ls_res)
+							if ls_res.code ~= 0 then
+								notify(process.format_error('Discard rename', ls_res), vim.log.levels.ERROR)
+								finish(false)
+								return
+							end
+							local tracked_set = {}
+							local stdout = ls_res.stdout or ''
+							if stdout ~= '' then
+								local parts = vim.split(stdout, '\0', { plain = true })
+								for i = 1, #parts do
+									if parts[i] ~= '' then
+										tracked_set[parts[i]] = true
+									end
+								end
+							end
+							local tracked_new = {}
+							local untracked_new = {}
+							for i = 1, #renamed_items do
+								local it = renamed_items[i]
+								if tracked_set[it.path] then
+									tracked_new[#tracked_new + 1] = it.path
+								else
+									untracked_new[#untracked_new + 1] = it
+								end
+							end
+							local function after_restore()
+								if #untracked_new == 0 then
+									step_new()
+									return
+								end
+								delete_untracked_items(st, untracked_new, { notify = false }, function(ok_del)
+									if not ok_del then
+										finish(false)
+										return
+									end
+									step_new()
+								end)
+							end
+							if #tracked_new == 0 then
+								after_restore()
+								return
+							end
+							checkout_paths_cli(
+								st,
+								nil,
+								tracked_new,
+								'git checkout (restore overwritten rename target)',
+								'Discard rename',
+								{ notify = false },
+								function(ok_rest)
+									if not ok_rest then
+										finish(false)
+										return
+									end
+									after_restore()
+								end
+							)
+						end)
+					)
 				end)
-			end)
-		end)
+			end
+		)
 	end
 
 	if #head_paths == 0 then
 		step_renamed()
 		return
 	end
-	-- Use git checkout HEAD -- so restoring index+worktree matches Git filters,
-	-- modes, and CRLF rules.
-	local argv = build_args_with_paths({ 'git', 'checkout', 'HEAD' }, head_paths)
-	process.run_cli(st.root, argv, {}, function(res)
-		if not res.ok then
-			notify(process.format_error('Discard staged', res), vim.log.levels.ERROR)
-			finish(false)
-			return
+	checkout_paths_cli(
+		st,
+		'HEAD',
+		head_paths,
+		'git checkout HEAD ' .. file_label(head_items),
+		'Discard staged',
+		{ notify = false },
+		function(ok)
+			if not ok then
+				finish(false)
+				return
+			end
+			mutated = true
+			step_renamed()
 		end
-		step_renamed()
-	end)
+	)
 end
 
 local function execute_files(st, action, target)
@@ -1117,9 +1333,21 @@ local function execute_files(st, action, target)
 				discard_staged_items(st, target.staged_items, function() end)
 				return
 			end
-			discard_unstaged_items(st, target.unstaged_items or {}, function()
-				delete_untracked_items(st, target.untracked_items or {}, function() end)
-			end)
+			local has_unstaged = #(target.unstaged_items or {}) > 0
+			local has_untracked = #(target.untracked_items or {}) > 0
+			if has_unstaged and has_untracked then
+				discard_unstaged_items(st, target.unstaged_items, { notify = false }, function(ok)
+					if not ok then
+						emit_changed(st.root)
+						return
+					end
+					delete_untracked_items(st, target.untracked_items, {}, function() end)
+				end)
+			elseif has_unstaged then
+				discard_unstaged_items(st, target.unstaged_items, {}, function() end)
+			else
+				delete_untracked_items(st, target.untracked_items or {}, {}, function() end)
+			end
 		end)
 	end)
 end

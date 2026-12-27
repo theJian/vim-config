@@ -1,6 +1,6 @@
 -- Status cockpit buffer (`bettergit://<repo>/Status`).
--- Stage 1 is read-only: repository discovery, headers, sections, inline diffs,
--- navigation, visiting, process log access, help popup, and auto-refresh.
+-- Repository discovery, headers, sections, inline diffs, staging/unstaging/discarding,
+-- navigation, visiting, process log access, help popup, and live auto-refresh.
 local M = {}
 
 local api = vim.api
@@ -243,6 +243,19 @@ local function stat_sig(full_path)
 	end
 	local mtime = st.mtime or {}
 	return ('%d:%d:%d:%d'):format(mtime.sec or 0, mtime.nsec or 0, st.size or 0, st.ino or 0)
+end
+
+local function snapshot_watcher_sigs(st)
+	if not st.watchers then
+		return
+	end
+	for dir, entry in pairs(st.watchers) do
+		if entry.names and entry.sigs then
+			for name in pairs(entry.names) do
+				entry.sigs[name] = stat_sig(dir .. '/' .. name)
+			end
+		end
+	end
 end
 
 local function sync_watchers(st)
@@ -961,9 +974,11 @@ local function cycle_visibility(st)
 		end
 	end
 	if #pending_items == 0 then
+		sync_watchers(st)
 		apply_visibility(st, next_level)
 		return
 	end
+	sync_watchers(st)
 	local remaining = #pending_items
 	for _, req in ipairs(pending_items) do
 		fetch_diff(st, req.sec_id, req.item, function()
@@ -1136,6 +1151,7 @@ function M.refresh(root, opts)
 		return
 	end
 	cancel_refresh_timer(key)
+	snapshot_watcher_sigs(st)
 	st.generation = (st.generation or 0) + 1
 	local gen = st.generation
 	local snap = panel.snapshot_state(st.buf)
