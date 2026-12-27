@@ -153,8 +153,7 @@ Neovim highlight groups and refresh on `ColorScheme`:
   (`Normal`), `BetterGitDiffMeta` (`Comment`).
 - Process and menus: `BetterGitProcessOk` (`DiagnosticOk`),
   `BetterGitProcessError` (`DiagnosticError`), `BetterGitProcessPending`
-  (`DiagnosticWarn`), `BetterGitHelpKey` (`Special`), `BetterGitHelpGroup`
-  (`Title`), `BetterGitMenuTitle` (`Title`), `BetterGitMenuRepo`
+  (`DiagnosticWarn`), `BetterGitMenuTitle` (`Title`), `BetterGitMenuRepo`
   (`Identifier`), `BetterGitMenuBranch` (`Constant`), `BetterGitMenuGroup`
   (`Title`), `BetterGitMenuKey` (`Special`), `BetterGitMenuSwitchOn`
   (`DiagnosticOk`), `BetterGitMenuSwitchOff` (`Comment`),
@@ -175,8 +174,9 @@ Dispatch menu. Its first group, `This buffer`, lists every buffer-local key
 registered for the active view; following groups list every registered menu
 prefix. Pressing a key runs the exact same action as pressing it in the source
 buffer, and selecting a menu prefix opens that submenu so `<BS>` returns to
-`?`. Bare `q` closes `?`; selecting the `q` row with arrows and `<CR>` runs
-the source buffer's `q` action.
+`?`. Bare `q` closes `?` and bare `<CR>` activates the focused menu item;
+selecting the `q` or `<CR>` row with arrows and pressing `<CR>` runs the
+source buffer's `q` or `<CR>` action.
 
 Run menu (`!`) and Output buffer ~
 

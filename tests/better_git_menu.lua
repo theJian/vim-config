@@ -1135,8 +1135,10 @@ local function test_run_menu()
 		'cancelling ! t prompt must reopen ! Run menu'
 	)
 
-	-- `! t` opens a bottom terminal split (never a new tab) running in repo root.
+	-- `! t` opens a bottom terminal split (never a new tab) running in repo root,
+	-- splits multi-flag shellcmdflag, and emits BetterGitChanged on exit.
 	local orig_jobstart = vim.fn.jobstart
+	local orig_shellcmdflag = vim.o.shellcmdflag
 	local job_argv, job_opts
 	vim.fn.jobstart = function(argv, opts)
 		job_argv, job_opts = argv, opts
@@ -1145,17 +1147,55 @@ local function test_run_menu()
 	menu.close(true)
 	local wins_before = #vim.api.nvim_list_wins()
 	local ts = menu.open('run', { repo = repo, source_win = origin_win })
+	vim.o.shellcmdflag = '-l -c'
 	vim.ui.input = function(_, cb)
 		cb 'echo hi'
 	end
 	map_by_lhs(ts.buf).t.callback()
-	assert(job_argv and job_argv[3] == 'echo hi')
+	assert(
+		vim.deep_equal(job_argv, { vim.o.shell, '-l', '-c', 'echo hi' }),
+		'shellcmdflag must be split into separate argv flags: ' .. vim.inspect(job_argv)
+	)
 	assert(job_opts and job_opts.cwd == canon and job_opts.term == true)
 	assert(#vim.api.nvim_list_tabpages() == tabs_before, 'terminal must never open a new tab')
 	assert(#vim.api.nvim_list_wins() == wins_before + 1)
+	local changed_before = #changed
+	assert(type(job_opts.on_exit) == 'function', 'terminal job must attach on_exit')
+	job_opts.on_exit()
+	assert(
+		vim.wait(1000, function()
+			return #changed == changed_before + 1 and changed[#changed] == canon
+		end),
+		'terminal on_exit must emit User BetterGitChanged'
+	)
 	vim.cmd 'stopinsert'
 	vim.api.nvim_win_close(0, true)
 
+	-- Empty repo passes cwd = nil in run_terminal and errors cleanly in run_git.
+	run.run_terminal('', 'echo no-repo')
+	assert(job_opts and job_opts.cwd == nil, 'empty repo must pass cwd = nil')
+	vim.cmd 'stopinsert'
+	vim.api.nvim_win_close(0, true)
+	local no_repo_err
+	run.run_git('', 'status', {
+		on_error = function(e)
+			no_repo_err = e
+		end,
+	})
+	assert(no_repo_err == 'no_repo', 'run_git with empty repo must fail cleanly')
+
+	-- Wiping the Output buffer cleans up state cleanly; recreating works.
+	vim.api.nvim_buf_delete(out_buf, { force = true })
+	local out_buf2 = run.show_output(canon, 'git status', { 'recreated' }, { ok = true, code = 0 })
+	assert(vim.api.nvim_buf_is_valid(out_buf2) and out_buf2 ~= out_buf)
+	assert(table.concat(vim.api.nvim_buf_get_lines(out_buf2, 0, -1, false), '\n'):find('recreated', 1, true))
+	vim.api.nvim_buf_delete(out_buf2, { force = true })
+
+	-- Unused help highlights removed along with help.lua.
+	local hl_groups = require('better_git.highlights').groups
+	assert(hl_groups.BetterGitHelpKey == nil and hl_groups.BetterGitHelpGroup == nil)
+
+	vim.o.shellcmdflag = orig_shellcmdflag
 	vim.fn.jobstart = orig_jobstart
 	vim.api.nvim_del_augroup_by_id(aug)
 	vim.notify = orig_notify

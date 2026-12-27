@@ -231,6 +231,17 @@ function M.show_output(repo, title, output_lines, opts)
 			view = 'bettergitoutput',
 			repo = key,
 		})
+
+		api.nvim_create_autocmd('BufWipeout', {
+			buffer = buf,
+			once = true,
+			callback = function()
+				if output_buffers[key] == buf then
+					output_buffers[key] = nil
+					output_docs[key] = nil
+				end
+			end,
+		})
 	end
 
 	panel.display(buf, { vertical = opts.vertical, horizontal = opts.horizontal })
@@ -259,6 +270,13 @@ end
 function M.run_git(repo, cmdline, opts)
 	opts = opts or {}
 	local key = normalize_repo(repo)
+	if key == '' then
+		vim.notify('No repository found for git command', vim.log.levels.WARN)
+		if opts.on_error then
+			opts.on_error 'no_repo'
+		end
+		return
+	end
 	local parsed, err = M.split_argv(cmdline)
 	if not parsed then
 		vim.notify('Invalid git command: ' .. err, vim.log.levels.WARN)
@@ -315,9 +333,28 @@ function M.run_terminal(repo, cmdline)
 	vim.cmd.enew()
 	local buf = api.nvim_get_current_buf()
 	local win = api.nvim_get_current_win()
-	vim.b[buf].better_git_repo = key
+	vim.b[buf].better_git_repo = key ~= '' and key or nil
 	vim.bo[buf].buflisted = false
-	vim.fn.jobstart({ vim.o.shell, vim.o.shellcmdflag, cmdline }, { cwd = key, term = true })
+	local argv = { vim.o.shell }
+	local flags = vim.split(vim.o.shellcmdflag or '', '%s+', { trimempty = true })
+	for i = 1, #flags do
+		argv[#argv + 1] = flags[i]
+	end
+	argv[#argv + 1] = cmdline
+	vim.fn.jobstart(argv, {
+		cwd = key ~= '' and key or nil,
+		term = true,
+		on_exit = function()
+			if key ~= '' then
+				vim.schedule(function()
+					api.nvim_exec_autocmds('User', {
+						pattern = 'BetterGitChanged',
+						data = { repo = key },
+					})
+				end)
+			end
+		end,
+	})
 	if api.nvim_get_current_buf() == buf then
 		pcall(vim.cmd.startinsert)
 	end
