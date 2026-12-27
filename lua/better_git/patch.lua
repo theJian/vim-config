@@ -246,26 +246,27 @@ function M.build(diff, opts)
 	local new_path = diff.path
 	local old_path = (diff.old_path and diff.old_path ~= '') and diff.old_path or new_path
 	local is_rename = diff.status == 'renamed' and old_path ~= new_path
+	local has_mode_change = diff.old_mode
+		and diff.new_mode
+		and diff.old_mode ~= 0
+		and diff.new_mode ~= 0
+		and diff.old_mode ~= diff.new_mode
 
 	if #hunks == 0 then
-		if is_rename and full_file then
+		if opts.whole_file and (is_rename or has_mode_change) then
 			local a_ref = header_path('a', old_path)
 			local b_ref = header_path('b', new_path)
 			local out = {
 				('diff --git %s %s\n'):format(a_ref, b_ref),
 			}
-			if
-				diff.old_mode
-				and diff.new_mode
-				and diff.old_mode ~= 0
-				and diff.new_mode ~= 0
-				and diff.old_mode ~= diff.new_mode
-			then
+			if has_mode_change then
 				out[#out + 1] = ('old mode %s\n'):format(format_mode(diff.old_mode))
 				out[#out + 1] = ('new mode %s\n'):format(format_mode(diff.new_mode))
 			end
-			out[#out + 1] = ('rename from %s\n'):format(quote_path(old_path))
-			out[#out + 1] = ('rename to %s\n'):format(quote_path(new_path))
+			if is_rename then
+				out[#out + 1] = ('rename from %s\n'):format(quote_path(old_path))
+				out[#out + 1] = ('rename to %s\n'):format(quote_path(new_path))
+			end
 			return table.concat(out), nil
 		end
 		return nil, 'No textual hunks available'
@@ -367,17 +368,11 @@ function M.build(diff, opts)
 	local b_ref = header_path('b', new_path)
 	out[#out + 1] = ('diff --git %s %s\n'):format(a_ref, b_ref)
 
+	if has_mode_change and opts.whole_file and not emit_new_header and not emit_del_header then
+		out[#out + 1] = ('old mode %s\n'):format(format_mode(diff.old_mode))
+		out[#out + 1] = ('new mode %s\n'):format(format_mode(diff.new_mode))
+	end
 	if emit_rename_header then
-		if
-			diff.old_mode
-			and diff.new_mode
-			and diff.old_mode ~= 0
-			and diff.new_mode ~= 0
-			and diff.old_mode ~= diff.new_mode
-		then
-			out[#out + 1] = ('old mode %s\n'):format(format_mode(diff.old_mode))
-			out[#out + 1] = ('new mode %s\n'):format(format_mode(diff.new_mode))
-		end
 		out[#out + 1] = ('rename from %s\n'):format(quote_path(old_path))
 		out[#out + 1] = ('rename to %s\n'):format(quote_path(new_path))
 	end

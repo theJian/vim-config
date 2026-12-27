@@ -611,6 +611,59 @@ local ok, err = xpcall(function()
 	assert(d_ts.truncated == true, 'expected truncated staged diff')
 	local p_ts1, e_ts1 = patch.build(d_ts, { direction = 'discard_staged', whole_file = true })
 	assert(p_ts1 == nil and e_ts1 and e_ts1:find('truncated', 1, true))
+
+	-- 12. Mode-only changes and modified files with mode changes.
+	local mode_repo = temp .. '/mode_repo'
+	vim.fn.mkdir(mode_repo, 'p')
+	git(mode_repo, 'init', '-b', 'main')
+	local sh_base = '#!/bin/sh\necho 1\necho 2\necho 3\necho 4\necho 5\necho 6\necho 7\necho 8\n'
+	write_bytes(mode_repo .. '/s.sh', sh_base)
+	git(mode_repo, 'add', 's.sh')
+	git(mode_repo, 'commit', '-m', 'base')
+
+	-- Mode-only staged change + unstaged text edit.
+	assert(vim.uv.fs_chmod(mode_repo .. '/s.sh', tonumber('755', 8)))
+	git(mode_repo, 'add', 's.sh')
+	local sh_unstaged = '#!/bin/sh\necho 1\necho 2\necho 3\necho 4\necho 5\necho 6\necho 7\necho 8 UNSTAGED\n'
+	write_bytes(mode_repo .. '/s.sh', sh_unstaged)
+	local d_mo = fetch_diff(mode_repo, { path = 's.sh', staged = true })
+	assert(d_mo.mode_only == true and #d_mo.hunks == 0)
+	local p_mo_h, e_mo_h = patch.build(d_mo, { direction = 'discard_staged', hunk_index = 1 })
+	assert(p_mo_h == nil and e_mo_h == 'No textual hunks available')
+	local p_mo, e_mo = patch.build(d_mo, { direction = 'discard_staged', whole_file = true })
+	assert(not e_mo and p_mo:find('old mode 100644\nnew mode 100755\n', 1, true))
+	apply_patch(mode_repo, p_mo, { '--reverse', '--cached', '--check' })
+	apply_patch(mode_repo, p_mo, { '--reverse', '--check' })
+	apply_patch(mode_repo, p_mo, { '--reverse', '--cached' })
+	apply_patch(mode_repo, p_mo, { '--reverse' })
+	assert(git(mode_repo, 'ls-files', '-s', 's.sh'):find('^100644 '))
+	local st_mo = assert(vim.uv.fs_stat(mode_repo .. '/s.sh'))
+	assert(bit.band(st_mo.mode, tonumber('111', 8)) == 0, 'worktree file must be non-executable')
+	assert(read_bytes(mode_repo .. '/s.sh') == sh_unstaged)
+
+	-- Modified file + chmod + non-overlapping unstaged edit.
+	git(mode_repo, 'reset', '-q', '--hard', 'HEAD')
+	assert(vim.uv.fs_chmod(mode_repo .. '/s.sh', tonumber('755', 8)))
+	local sh_staged = '#!/bin/sh\necho 1 STAGED\necho 2\necho 3\necho 4\necho 5\necho 6\necho 7\necho 8\n'
+	write_bytes(mode_repo .. '/s.sh', sh_staged)
+	git(mode_repo, 'add', 's.sh')
+	local sh_both = '#!/bin/sh\necho 1 STAGED\necho 2\necho 3\necho 4\necho 5\necho 6\necho 7\necho 8 UNSTAGED\n'
+	write_bytes(mode_repo .. '/s.sh', sh_both)
+	local d_mc = fetch_diff(mode_repo, { path = 's.sh', staged = true })
+	assert(#d_mc.hunks == 1 and d_mc.old_mode == tonumber('100644', 8) and d_mc.new_mode == tonumber('100755', 8))
+	local p_mc_part, e_mc_part = patch.build(d_mc, { direction = 'discard_staged', hunk_index = 1 })
+	assert(not e_mc_part and not p_mc_part:find('old mode', 1, true))
+	local p_mc, e_mc = patch.build(d_mc, { direction = 'discard_staged', whole_file = true })
+	assert(not e_mc and p_mc:find('old mode 100644\nnew mode 100755\n', 1, true))
+	apply_patch(mode_repo, p_mc, { '--reverse', '--cached', '--check' })
+	apply_patch(mode_repo, p_mc, { '--reverse', '--check' })
+	apply_patch(mode_repo, p_mc, { '--reverse', '--cached' })
+	apply_patch(mode_repo, p_mc, { '--reverse' })
+	assert(git(mode_repo, 'ls-files', '-s', 's.sh'):find('^100644 '))
+	local st_mc = assert(vim.uv.fs_stat(mode_repo .. '/s.sh'))
+	assert(bit.band(st_mc.mode, tonumber('111', 8)) == 0, 'worktree file must be non-executable')
+	assert(git_show_index(mode_repo, 's.sh') == sh_base)
+	assert(read_bytes(mode_repo .. '/s.sh') == sh_unstaged)
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')
