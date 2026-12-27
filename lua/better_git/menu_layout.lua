@@ -195,7 +195,7 @@ local function build_title_line(model, usable_width)
 		hint = clean(hint)
 	end
 
-	if hint ~= '' and usable_width > dw(line) + 3 + dw(hint) then
+	if hint ~= '' and usable_width >= dw(line) + 3 + dw(hint) then
 		local pad = string.rep(' ', math.max(3, usable_width - dw(line) - dw(hint)))
 		local hstart = #line + #pad
 		line = line .. pad .. hint

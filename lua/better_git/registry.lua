@@ -20,6 +20,30 @@ local function is_nonempty_string(v)
 	return type(v) == 'string' and v ~= ''
 end
 
+local reserved_menu_keys = {
+	[vim.keycode '<Esc>'] = true,
+	[vim.keycode 'q'] = true,
+	[vim.keycode '<BS>'] = true,
+	[vim.keycode '<Up>'] = true,
+	[vim.keycode '<Down>'] = true,
+	[vim.keycode '<Left>'] = true,
+	[vim.keycode '<Right>'] = true,
+	[vim.keycode '<CR>'] = true,
+}
+
+local reserved_arg_menu_keys = {
+	[vim.keycode '<C-s>'] = true,
+	[vim.keycode '<C-r>'] = true,
+}
+
+local function check_menu_control_key(key, has_args)
+	local raw = vim.keycode(key)
+	assert(not reserved_menu_keys[raw], 'refusing to bind reserved menu control key: ' .. key)
+	if has_args then
+		assert(not reserved_arg_menu_keys[raw], 'refusing to bind reserved menu control key: ' .. key)
+	end
+end
+
 local function validate_arguments(spec)
 	local args = spec.arguments
 	if args == nil then
@@ -45,6 +69,7 @@ local function validate_arguments(spec)
 			'menu argument label is required: ' .. arg.key
 		)
 		local id = arg.id or arg.key
+		check_menu_control_key(arg.key, true)
 		assert(not seen_keys[arg.key], 'duplicate menu argument key: ' .. arg.key)
 		assert(not seen_ids[id], 'duplicate menu argument id: ' .. id)
 		seen_keys[arg.key] = true
@@ -59,6 +84,7 @@ local function validate_groups(spec, arg_keys)
 		return
 	end
 	assert(type(groups) == 'table', 'menu groups must be a list: ' .. spec.id)
+	local has_args = spec.arguments ~= nil and #spec.arguments > 0
 	local seen_keys = {}
 	for k in pairs(arg_keys or {}) do
 		seen_keys[k] = true
@@ -73,6 +99,7 @@ local function validate_groups(spec, arg_keys)
 			local item = items[j]
 			assert(type(item) == 'table', 'menu item must be a table: ' .. group.title)
 			assert(is_nonempty_string(item.key), 'menu item key must be non-empty: ' .. group.title)
+			check_menu_control_key(item.key, has_args)
 			assert(not seen_keys[item.key], 'duplicate menu item key: ' .. item.key)
 			seen_keys[item.key] = true
 			assert(

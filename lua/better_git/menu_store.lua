@@ -177,9 +177,8 @@ end
 ---@param arg_defs table[]?
 ---@return boolean|string|nil
 function M.get(repo, menu_id, arg_id, arg_defs)
-	local resolved = M.resolve(repo, menu_id, arg_defs)
-	if resolved[arg_id] ~= nil then
-		return resolved[arg_id]
+	if arg_defs ~= nil then
+		return M.resolve(repo, menu_id, arg_defs)[arg_id]
 	end
 	local repo_key = normalize_repo(repo)
 	local sess = session[repo_key] and session[repo_key][menu_id] or nil
@@ -188,6 +187,13 @@ function M.get(repo, menu_id, arg_id, arg_defs)
 			return nil
 		end
 		return sess[arg_id]
+	end
+	local saved = saved_menu(repo_key, menu_id)
+	if saved and saved[arg_id] ~= nil then
+		if type(saved[arg_id]) == 'boolean' then
+			return saved[arg_id]
+		end
+		return normalize_option_value(saved[arg_id])
 	end
 	return nil
 end

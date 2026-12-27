@@ -100,6 +100,8 @@ local function test_menu_store()
 	menu_store.clear_session()
 	assert(menu_store.get(repo_a, 'demo', 'sign', defs) == nil, 'cleared option default must survive reload')
 	assert(menu_store.get(repo_a, 'demo', 'force', defs) == true, 'mutating returned entry must not affect saved default')
+	assert(menu_store.get(repo_a, 'demo', 'force') == true, 'argless get must fall back to saved disk defaults')
+	assert(menu_store.get(repo_a, 'demo', 'sign') == nil, 'argless get must treat saved empty option as nil')
 
 	-- External session write to menu_defaults.json is preserved on save_defaults and reset.
 	local repo_c = temp .. '/repo_c'
@@ -163,6 +165,42 @@ local function test_registry()
 			},
 		})
 	)
+	for _, reserved_key in ipairs { 'q', '<CR>', '<Esc>', '<BS>', '<Up>', '<Down>', '<Left>', '<Right>' } do
+		assert(
+			not pcall(registry.define_menu, {
+				id = 'reserved-item',
+				prefix = 'r',
+				title = 'Reserved',
+				desc = 'Reserved menu key',
+				groups = { { title = 'G1', items = { { key = reserved_key, label = 'Bad', run = function() end } } } },
+			}),
+			'define_menu must reject reserved control key: ' .. reserved_key
+		)
+	end
+	for _, arg_key in ipairs { '<C-s>', '<C-r>' } do
+		assert(
+			not pcall(registry.define_menu, {
+				id = 'reserved-arg-ctrl',
+				prefix = 'r',
+				title = 'Reserved ctrl',
+				desc = 'Reserved when args present',
+				arguments = { { key = '-f', kind = 'switch', label = 'Force' } },
+				groups = { { title = 'G1', items = { { key = arg_key, label = 'Bad', run = function() end } } } },
+			}),
+			'define_menu must reject reserved arg control key: ' .. arg_key
+		)
+	end
+	assert(
+		pcall(registry.define_menu, {
+			id = 'no-args-ctrl',
+			prefix = 'r',
+			title = 'No args ctrl',
+			desc = 'Allowed without args',
+			groups = { { title = 'G1', items = { { key = '<C-s>', label = 'Action', run = function() end } } } },
+		}),
+		'<C-s> should be allowed when menu defines no arguments'
+	)
+	registry.clear_menus_for_test()
 	assert(
 		not pcall(registry.define_menu, {
 			id = 'bad-arg',
@@ -427,6 +465,12 @@ local function test_layout()
 	for _, hl in ipairs(bare_ellipsis.highlights) do
 		assert(hl[1] ~= 0, 'bare ellipsis must not emit title highlight: ' .. vim.inspect(hl))
 	end
+
+	-- Exact 3-column gap keeps the title hint instead of dropping it by off-by-one.
+	local hint = '<Esc>/q close'
+	local exact_w = vim.fn.strdisplaywidth 'Commit' + 3 + vim.fn.strdisplaywidth(hint)
+	local exact = menu_layout.render({ title = 'Commit' }, exact_w)
+	assert(exact.lines[1] == 'Commit   ' .. hint, 'exact-fit hint dropped: ' .. vim.inspect(exact.lines[1]))
 end
 
 local ok, err = xpcall(function()
