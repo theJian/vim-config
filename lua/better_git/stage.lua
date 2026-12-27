@@ -27,16 +27,13 @@ local function emit_changed(root)
 	})
 end
 
+local WORKTREE_SECTIONS = { untracked = true, unstaged = true, staged = true }
+
 local function section_items(st, sec_id)
-	local data = st.data or {}
-	if sec_id == 'untracked' then
-		return data.untracked or {}
-	elseif sec_id == 'unstaged' then
-		return data.unstaged or {}
-	elseif sec_id == 'staged' then
-		return data.staged or {}
+	if not WORKTREE_SECTIONS[sec_id] then
+		return {}
 	end
-	return {}
+	return (st.data and st.data[sec_id]) or {}
 end
 
 local function find_item(st, sec_id, rel_path, status, old_path)
@@ -61,7 +58,7 @@ local function is_in_section(st, sec_id, rel_path)
 end
 
 local function is_worktree_section(sec_id)
-	return sec_id == 'untracked' or sec_id == 'unstaged' or sec_id == 'staged'
+	return WORKTREE_SECTIONS[sec_id] == true
 end
 
 local function whole_file_reason(diff, item)
