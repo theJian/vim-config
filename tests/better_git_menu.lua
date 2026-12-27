@@ -4,6 +4,7 @@
 --   nvim --headless -u NONE -i NONE -l tests/better_git_menu.lua
 vim.opt.rtp:prepend(vim.fn.getcwd())
 
+local menu_layout = require 'better_git.menu_layout'
 local menu_store = require 'better_git.menu_store'
 local registry = require 'better_git.registry'
 
@@ -219,9 +220,119 @@ local function test_registry()
 	registry.clear_menus_for_test()
 end
 
+local function test_layout()
+	local highlights = require 'better_git.highlights'
+	highlights.ensure()
+	for _, group in ipairs {
+		'BetterGitMenuTitle',
+		'BetterGitMenuRepo',
+		'BetterGitMenuBranch',
+		'BetterGitMenuGroup',
+		'BetterGitMenuKey',
+		'BetterGitMenuSwitchOn',
+		'BetterGitMenuSwitchOff',
+		'BetterGitMenuOptionValue',
+		'BetterGitMenuDisabled',
+		'BetterGitMenuReason',
+		'BetterGitMenuHint',
+		'BetterGitMenuCursor',
+	} do
+		assert(vim.fn.hlexists(group) == 1, 'missing highlight group: ' .. group)
+	end
+
+	local model = {
+		title = 'Commit',
+		repo = 'vim-config',
+		branch = 'main',
+		has_args = true,
+		arguments = {
+			{ key = '-a', kind = 'switch', label = 'Stage all modified', value = true },
+			{ key = '-s', kind = 'switch', label = 'Add Signed-off-by', value = false },
+			{ key = '=A', kind = 'option', label = 'Author', value = 'Ada' },
+		},
+		groups = {
+			{
+				title = 'Create',
+				items = {
+					{ key = 'c', label = 'Commit changes' },
+					{ key = '日本語', label = 'Unicode action ✓' },
+				},
+			},
+			{
+				title = 'Edit HEAD',
+				items = {
+					{ key = 'e', label = 'Extend HEAD' },
+					{ key = 'r', label = 'Reword HEAD', disabled = true, reason = 'no commits yet' },
+				},
+			},
+		},
+	}
+
+	-- Wide window flows groups into multiple columns with Arguments first.
+	local wide = menu_layout.render(model, 120)
+	assert(wide.columns_used >= 2, 'wide layout should use multiple columns: ' .. wide.columns_used)
+	local wide_text = table.concat(wide.lines, '\n')
+	assert(wide.lines[1]:find('Commit', 1, true))
+	assert(wide.lines[1]:find('vim-config', 1, true))
+	assert(wide.lines[1]:find('(main)', 1, true))
+	assert(wide_text:find('Arguments', 1, true))
+	assert(wide_text:find('[x] Stage all modified', 1, true))
+	assert(wide_text:find('[ ] Add Signed-off-by', 1, true))
+	assert(wide_text:find('Ada', 1, true))
+	assert(wide_text:find('Reword HEAD (no commits yet)', 1, true))
+	assert(#wide.items == 7)
+	assert(wide.height == #wide.lines)
+
+	-- Unicode key alignment: display width of `  日本語  ` matches `  c       `.
+	local c_item, uni_item
+	for _, entry in ipairs(wide.items) do
+		if entry.item.key == 'c' then
+			c_item = entry
+		elseif entry.item.key == '日本語' then
+			uni_item = entry
+		end
+	end
+	assert(c_item and uni_item)
+	local c_line = wide.lines[c_item.row + 1]
+	local uni_line = wide.lines[uni_item.row + 1]
+	local c_lbl_col = vim.fn.strdisplaywidth(c_line:sub(1, c_line:find('Commit changes', 1, true) - 1))
+	local uni_lbl_col = vim.fn.strdisplaywidth(uni_line:sub(1, uni_line:find('Unicode action', 1, true) - 1))
+	assert(c_lbl_col == uni_lbl_col, ('unicode alignment mismatch: %d vs %d'):format(c_lbl_col, uni_lbl_col))
+
+	-- Disabled highlight applied cleanly.
+	local saw_disabled, saw_reason = false, false
+	for _, hl in ipairs(wide.highlights) do
+		if hl[4] == 'BetterGitMenuDisabled' then
+			saw_disabled = true
+		elseif hl[4] == 'BetterGitMenuReason' then
+			saw_reason = true
+		end
+		local line = wide.lines[hl[1] + 1]
+		assert(line and hl[2] >= 0 and hl[3] <= #line and hl[3] > hl[2], 'highlight out of bounds')
+	end
+	assert(saw_disabled and saw_reason)
+
+	-- Narrow window stacks groups into a single column.
+	local narrow = menu_layout.render(model, 36)
+	assert(narrow.columns_used == 1, 'narrow layout should stack groups vertically')
+	local p_args = table.concat(narrow.lines, '\n'):find('Arguments', 1, true)
+	local p_create = table.concat(narrow.lines, '\n'):find('Create', 1, true)
+	local p_edit = table.concat(narrow.lines, '\n'):find('Edit HEAD', 1, true)
+	assert(p_args < p_create and p_create < p_edit, 'Arguments must appear before action groups')
+
+	-- Tiny window clamps cleanly with valid extmark ranges.
+	local tiny = menu_layout.render(model, 12)
+	assert(tiny.height == #tiny.lines and vim.fn.strdisplaywidth(tiny.lines[1]) <= 12)
+	for _, hl in ipairs(tiny.highlights) do
+		local line = tiny.lines[hl[1] + 1]
+		assert(line and hl[2] >= 0 and hl[3] <= #line and hl[3] > hl[2])
+	end
+end
+
 local ok, err = xpcall(function()
 	test_menu_store()
 	test_registry()
+	test_layout()
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')

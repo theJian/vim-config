@@ -39,6 +39,18 @@ local links = {
 	BetterGitProcessPending = 'DiagnosticWarn',
 	BetterGitHelpKey = 'Special',
 	BetterGitHelpGroup = 'Title',
+	BetterGitMenuTitle = 'Title',
+	BetterGitMenuRepo = 'Identifier',
+	BetterGitMenuBranch = 'Constant',
+	BetterGitMenuGroup = 'Title',
+	BetterGitMenuKey = 'Special',
+	BetterGitMenuSwitchOn = 'DiagnosticOk',
+	BetterGitMenuSwitchOff = 'Comment',
+	BetterGitMenuOptionValue = 'String',
+	BetterGitMenuDisabled = 'Comment',
+	BetterGitMenuReason = 'DiagnosticWarn',
+	BetterGitMenuHint = 'Comment',
+	BetterGitMenuCursor = 'Visual',
 }
 
 local initialized = false
