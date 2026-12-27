@@ -4,6 +4,7 @@
 --   nvim --headless -u NONE -i NONE -l tests/better_git_menu.lua
 vim.opt.rtp:prepend(vim.fn.getcwd())
 
+local dispatch = require 'better_git.dispatch'
 local menu = require 'better_git.menu'
 local menu_layout = require 'better_git.menu_layout'
 local menu_store = require 'better_git.menu_store'
@@ -804,12 +805,161 @@ local function test_menu_interactions()
 	registry.clear_menus_for_test()
 end
 
+local function test_dispatch_and_edge_cases()
+	registry.clear_menus_for_test()
+	menu_store.clear_session()
+
+	local repo = temp .. '/dispatch_repo'
+	vim.fn.mkdir(repo, 'p')
+	local src_buf = vim.api.nvim_create_buf(false, true)
+	vim.b[src_buf].better_git_repo = repo
+	local src_win = vim.api.nvim_get_current_win()
+	vim.api.nvim_win_set_buf(src_win, src_buf)
+
+	local calls = {}
+	local notifications = {}
+	local orig_notify = vim.notify
+	vim.notify = function(msg, level)
+		notifications[#notifications + 1] = { msg = msg, level = level }
+	end
+
+	registry.define_menu {
+		id = 'demo_menu',
+		prefix = 'c',
+		title = 'Commit',
+		desc = 'Commit changes',
+		group = 'Actions',
+		groups = {
+			{
+				title = 'Create',
+				items = {
+					{
+						key = 'c',
+						label = 'Commit staged',
+						run = function()
+							calls[#calls + 1] = 'commit'
+						end,
+					},
+				},
+			},
+		},
+	}
+
+	registry.bind_buffer(src_buf, {
+		{
+			lhs = 'gr',
+			rhs = function()
+				calls[#calls + 1] = 'gr'
+			end,
+			desc = 'Refresh buffer',
+			group = 'Actions',
+			nowait = true,
+		},
+		{
+			lhs = '<S-Tab>',
+			rhs = function()
+				calls[#calls + 1] = 'stab'
+			end,
+			desc = 'Cycle visibility',
+			group = 'Folding',
+		},
+		{
+			lhs = 'q',
+			rhs = function()
+				calls[#calls + 1] = 'buf_q'
+			end,
+			desc = 'Close source buffer',
+			group = 'General',
+		},
+	}, { view = 'testbuf', repo = repo })
+
+	-- `?` lists "This buffer" first, then menu prefix groups.
+	local ds = dispatch.open(src_buf, { source_win = src_win, repo_data = { head = { kind = 'branch', name = 'main' } } })
+	local dtext = table.concat(vim.api.nvim_buf_get_lines(ds.buf, 0, -1, false), '\n')
+	local p_this = dtext:find('This buffer', 1, true)
+	local p_actions = dtext:find('Actions', 1, true)
+	assert(p_this and p_actions and p_this < p_actions, 'This buffer must come before menu prefix groups')
+	assert(dtext:find('Refresh buffer', 1, true))
+	assert(dtext:find('Cycle visibility', 1, true))
+	assert(dtext:find('Close source buffer', 1, true))
+	assert(dtext:find('Commit changes', 1, true))
+
+	-- Self-prefix `?` is a no-op; pressing buffer key executes the exact rhs.
+	local dmaps = map_by_lhs(ds.buf)
+	assert(dmaps['?'])
+	dmaps['?'].callback()
+	assert(menu.active() == ds)
+	find_map(dmaps, '<S-Tab>').callback()
+	assert(menu.active() == nil and calls[1] == 'stab')
+
+	-- Pressing a menu prefix inside `?` opens it as a submenu; <BS> returns to `?`.
+	ds = dispatch.open(src_buf, { source_win = src_win, repo_data = { head = { kind = 'branch', name = 'main' } } })
+	dmaps = map_by_lhs(ds.buf)
+	dmaps.c.callback()
+	local sub = menu.active()
+	assert(sub and sub.spec.id == 'demo_menu')
+	find_map(map_by_lhs(sub.buf), '<BS>').callback()
+	assert(menu.active() and menu.active().spec.id == 'dispatch')
+	menu.close(true)
+
+	-- Selecting the `q` row via arrows + <CR> invokes the source buffer's `q` rhs.
+	ds = dispatch.open(src_buf, { source_win = src_win, repo_data = { head = { kind = 'branch', name = 'main' } } })
+	local found_q = false
+	for _ = 1, #ds.layout.items do
+		if ds.layout.items[ds.focus_index].item.key == 'q' then
+			found_q = true
+			break
+		end
+		find_map(map_by_lhs(ds.buf), '<Down>').callback()
+	end
+	assert(found_q, 'q row should be reachable with <Down> in This buffer')
+	find_map(map_by_lhs(ds.buf), '<CR>').callback()
+	assert(calls[#calls] == 'buf_q', 'arrow+<CR> on q row should run source buffer q action')
+
+	-- Rapid consecutive opens cleanly replace the first menu without leaving stale windows.
+	local wins_before = #vim.api.nvim_list_wins()
+	local m1 = menu.open('demo_menu', { source_buf = src_buf, source_win = src_win, repo = repo })
+	local m2 = dispatch.open(src_buf, { source_win = src_win, repo = repo })
+	assert(not vim.api.nvim_buf_is_valid(m1.buf))
+	assert(menu.active() == m2)
+	assert(#vim.api.nvim_list_wins() == wins_before + 1)
+
+	-- Very small editor window clamps cleanly without throwing.
+	local orig_lines, orig_cols = vim.o.lines, vim.o.columns
+	vim.o.lines = 6
+	vim.o.columns = 20
+	local ok_small = pcall(menu.rerender)
+	assert(ok_small, 'tiny window rerender must not throw')
+	vim.o.lines = orig_lines
+	vim.o.columns = orig_cols
+
+	-- Wiping the source buffer while a menu is open does not throw on redraw, action, or close.
+	vim.api.nvim_buf_delete(src_buf, { force = true })
+	assert(pcall(menu.rerender))
+	notifications = {}
+	assert(pcall(function()
+		map_by_lhs(m2.buf).gr.callback()
+	end))
+	assert(#notifications > 0 and notifications[#notifications].msg:find('no longer open', 1, true))
+	assert(menu.active() == nil)
+
+	-- Also verify explicit close after source buffer wipeout.
+	local m3 = menu.open('demo_menu', { repo = repo })
+	assert(pcall(menu.close, true))
+	assert(menu.active() == nil and not vim.api.nvim_buf_is_valid(m3.buf))
+
+	vim.notify = orig_notify
+	menu_store.clear_session()
+	registry.clear_menus_for_test()
+end
+
 local ok, err = xpcall(function()
 	test_menu_store()
 	test_registry()
 	test_layout()
 	test_menu_window()
 	test_menu_interactions()
+	test_dispatch_and_edge_cases()
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')

@@ -94,17 +94,37 @@ local function copy_stack(stack)
 	return out
 end
 
+local function cached_target(source_buf)
+	if not source_buf or not api.nvim_buf_is_valid(source_buf) then
+		return nil
+	end
+	local panel_mod = package.loaded['lib.panel']
+	if panel_mod and type(panel_mod.node_at) == 'function' then
+		local ok, node = pcall(panel_mod.node_at, source_buf)
+		if ok then
+			return node
+		end
+	end
+	return nil
+end
+
 local function build_ctx(session)
 	local spec = session.spec
 	local arg_defs = spec.arguments or {}
 	local resolved_args = menu_store.resolve(session.repo, spec.id, arg_defs)
 	local cli_args = menu_store.to_cli_args(session.repo, spec.id, arg_defs)
+	local live_source_buf = session.source_buf and api.nvim_buf_is_valid(session.source_buf) and session.source_buf or nil
+	local live_source_win = session.source_win and api.nvim_win_is_valid(session.source_win) and session.source_win or nil
+	local target = session.target
+	if target == nil and live_source_buf then
+		target = cached_target(live_source_buf)
+	end
 	local saved_opts = {
 		source_buf = session.source_buf,
 		source_win = session.source_win,
 		repo = session.repo,
 		repo_data = session.repo_data,
-		target = session.target,
+		target = target,
 		context = session.context,
 		stack = copy_stack(session.stack),
 		focus_index = session.focus_index,
@@ -119,9 +139,9 @@ local function build_ctx(session)
 		repo_data = session.repo_data,
 		args = resolved_args,
 		cli_args = cli_args,
-		source_buf = session.source_buf and api.nvim_buf_is_valid(session.source_buf) and session.source_buf or nil,
-		source_win = session.source_win and api.nvim_win_is_valid(session.source_win) and session.source_win or nil,
-		target = session.target,
+		source_buf = live_source_buf,
+		source_win = live_source_win,
+		target = target,
 		context = session.context,
 		reopen = reopen,
 	}
