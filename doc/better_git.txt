@@ -5,7 +5,8 @@ BETTER GIT					*better-start-nvim-better-git*
 Better Git (`lua/better_git/`, `:BetterGit`) is a first-party Git client with
 no third-party Neovim plugin dependencies. It provides the lazy-loaded entry
 point, read-only Status buffer, inline structured diffs backed by Rust/`git2`,
-per-repository Process log (`$`), and registry-driven `?` help popup.
+per-repository Process log (`$`), declarative transient menus with `?`
+dispatch, and the `!` Run menu with a reusable Output scratch buffer.
 
 Part of |better-start-nvim|.
 
@@ -13,6 +14,7 @@ CONTENTS
 
     Commands and entry		|better-start-nvim-better-git-commands|
     Interaction contract	|better-start-nvim-better-git-contract|
+    Transient menus & dispatch	|better-start-nvim-better-git-menus|
     Status buffer		|better-start-nvim-better-git-status|
     Process log			|better-start-nvim-better-git-process|
     Verification		|better-start-nvim-better-git-verification|
@@ -78,16 +80,49 @@ Common keys in every Better Git buffer ~
 - `q`		Close the buffer and return to where the user came from.
 - `gr`		Refresh immediately (mapped with `nowait` so global `gr*` maps
 		do not delay it).
-- `?`		Open help popup listing all mappings of the current buffer.
+- `?`		Open the interactive dispatch menu listing this buffer's keys
+		and all registered menu prefixes.
+- `!`		Open the Run menu (`r` git command, `t` shell terminal split).
 - `$`		Open the per-repository Process log.
 - `yy`		Copy the value at point (path, full hash, or ref name).
 
 Native keys deliberately re-purposed ~
 
 Safe because Better Git buffers are read-only:
-`$ ? o O q s u S U x`
+`$ ? ! o O q s u S U x`
 
 No other native key may be re-purposed without updating this contract.
+
+Transient menus ~
+
+Transient menus open in a bottom split (`bettergitmenu`, unlisted, read-only,
+`buftype=nofile`, `bufhidden=wipe`, `nowrap`, `swapfile=false`,
+`undofile=false`) sized to their content and never open a new tabpage.
+
+- Arguments group renders first when a menu defines arguments, followed by
+  action groups flowing into columns on wide windows and stacking on narrow
+  windows.
+- Switches use a `-` prefix (e.g. `-f`, `-n`) and display `[x]` / `[ ]`.
+  Pressing a switch toggles it in place and keeps the menu open.
+- Options use a `=` prefix (e.g. `=a`) and show their current value (or
+  `(unset)`). Pressing an option prompts with a short single-line input
+  (empty clears), redraws in place, and keeps the menu open.
+- Arguments persist per repository for the session. `<C-s>` saves the current
+  menu's arguments as that repository's defaults in
+  `stdpath('state')/better_git/menu_defaults.json`. `<C-r>` resets them to
+  built-in defaults and removes the saved override for that menu/repository.
+- Enabled actions close the menu before running. If an action cancels a
+  prompt (`ctx.input` / `ctx.select`), the same menu reopens with the same
+  arguments and stack.
+- Unavailable actions stay visible and dimmed with a short reason; pressing
+  one notifies the reason and keeps the menu open without failing.
+- `<Esc>` and `q` close the menu and restore focus. `<BS>` returns to the
+  parent menu when nested (no-op at top level). Arrow keys move focus across
+  interactive rows and `<CR>` activates the focused item.
+- Pressing a menu's own prefix key inside that open menu is a safe no-op.
+- Menu mappings are buffer-local with `desc`, use `nowait` unless another key
+  in the same menu extends that prefix, and never leak outside the menu
+  buffer.
 
 Confirmation policy ~
 
@@ -116,10 +151,64 @@ Neovim highlight groups and refresh on `ColorScheme`:
 - Diffs: `BetterGitDiffHunkHeader` (`DiffText`), `BetterGitDiffAdd`
   (`DiffAdd`), `BetterGitDiffDelete` (`DiffDelete`), `BetterGitDiffContext`
   (`Normal`), `BetterGitDiffMeta` (`Comment`).
-- Process and help: `BetterGitProcessOk` (`DiagnosticOk`),
+- Process and menus: `BetterGitProcessOk` (`DiagnosticOk`),
   `BetterGitProcessError` (`DiagnosticError`), `BetterGitProcessPending`
   (`DiagnosticWarn`), `BetterGitHelpKey` (`Special`), `BetterGitHelpGroup`
-  (`Title`).
+  (`Title`), `BetterGitMenuTitle` (`Title`), `BetterGitMenuRepo`
+  (`Identifier`), `BetterGitMenuBranch` (`Constant`), `BetterGitMenuGroup`
+  (`Title`), `BetterGitMenuKey` (`Special`), `BetterGitMenuSwitchOn`
+  (`DiagnosticOk`), `BetterGitMenuSwitchOff` (`Comment`),
+  `BetterGitMenuOptionValue` (`String`), `BetterGitMenuDisabled` (`Comment`),
+  `BetterGitMenuReason` (`DiagnosticWarn`), `BetterGitMenuHint` (`Comment`),
+  `BetterGitMenuCursor` (`Visual`).
+
+==============================================================================
+TRANSIENT MENUS AND DISPATCH		    *better-start-nvim-better-git-menus*
+
+Better Git's menus, buffer key bindings, and dispatch help are generated from
+a single declarative registry (`lua/better_git/registry.lua`).
+
+Dispatch (`?`) ~
+
+Press `?` in any Better Git buffer (Status, Process, or Output) to open the
+Dispatch menu. Its first group, `This buffer`, lists every buffer-local key
+registered for the active view; following groups list every registered menu
+prefix. Pressing a key runs the exact same action as pressing it in the source
+buffer, and selecting a menu prefix opens that submenu so `<BS>` returns to
+`?`. Bare `q` closes `?`; selecting the `q` row with arrows and `<CR>` runs
+the source buffer's `q` action.
+
+Run menu (`!`) and Output buffer ~
+
+Press `!` in any Better Git buffer to open the `Run` menu:
+
+- `r`	Run an arbitrary `git` command line in the repository root. Arguments
+	are split safely in Lua (single/double quotes and backslash escapes,
+	no shell) and executed asynchronously as `git --no-pager <args>` via
+	argv lists. Output opens in a reusable read-only scratch buffer
+	(`bettergit://<repo>/Output`, filetype `bettergitoutput`, supporting
+	`q`, `yy`, `gr`, `$`, `?`, and `!`) and is recorded in `$` with
+	`User BetterGitChanged`. Unclosed quotes or cancellation reopen `!`.
+- `t`	Run a shell command in the repository root inside a bottom terminal
+	split (never a new tab). Cancelling the prompt reopens `!`.
+
+Non-blocking live context ~
+
+Opening a menu never runs Git synchronously on the UI thread. Titles and live
+labels render immediately from cached repository state and update
+asynchronously in place via `ffi.git.head` when uncached. Stale updates are
+discarded if the menu is closed or replaced.
+
+Declarative API ~
+
+Feature modules register menus with `require('better_git.registry').define_menu`
+and view-buffer actions with `require('better_git.registry').bind_buffer`.
+Menus declare `id`, `prefix`, `title`, `desc`, optional `group`, `arguments`
+(`switch` with `-` keys, `option` with `=` keys), and `groups` whose items
+support static or live `label` functions, `enabled(ctx)` predicates returning
+`false, reason`, `target` hints, `submenu`, and `run(ctx)`. Actions receive
+`ctx.input`, `ctx.select`, and `ctx.reopen` helpers so prompt cancellation
+reopens the originating menu with identical arguments and stack.
 
 ==============================================================================
 STATUS BUFFER				*better-start-nvim-better-git-status*
@@ -242,6 +331,7 @@ Run from the repository root after `cargo build --release`:
     nvim --headless -u NONE -i NONE -l tests/better_git_process.lua
     nvim --headless -u NONE -i NONE -l tests/better_git_patch.lua
     nvim --headless -u NONE -i NONE -l tests/better_git_staging.lua
+    nvim --headless -u NONE -i NONE -l tests/better_git_menu.lua
     nvim --headless -u NONE -i NONE -l tests/better_git.lua
     nvim --headless -u NONE -i NONE -l tests/better_statusline.lua
     nvim --headless -u NONE -i NONE -c 'helptags doc' -c 'qa'
