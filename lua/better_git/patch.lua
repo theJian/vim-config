@@ -50,12 +50,7 @@ local function quote_path(p)
 end
 
 local function header_path(prefix, p)
-	local full = prefix .. '/' .. p
-	local quoted = quote_path(full)
-	if quoted:sub(1, 1) == '"' then
-		return quoted
-	end
-	return full
+	return quote_path(prefix .. '/' .. p)
 end
 
 local function emit_line(out, origin, line)

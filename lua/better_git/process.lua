@@ -155,6 +155,7 @@ end
 ---@param res { code?: integer, stderr?: string, stdout?: string, error?: string }
 ---@return string
 function M.format_error(action, res)
+	res = res or {}
 	local detail
 	local chunks = { res.stderr, res.error, res.stdout }
 	for i = 1, 3 do
