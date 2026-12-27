@@ -328,30 +328,20 @@ function M.build(diff, opts)
 				old_start = 1
 				new_start = 0
 				new_count = 0
+			-- Unified diffs store a 0-line range at `anchor - 1` (the preceding
+			-- line, or 0 before line 1). Normalize the input hunk start to a
+			-- 1-based anchor position before shifting by `cum_delta`, then
+			-- convert back to unified-diff coordinates for the output counts.
 			elseif reverse then
-				new_start = hunk.new_start or 1
-				if new_count == 0 then
-					new_start = math.max(0, (hunk.new_start or 1) - 1)
-				end
-				old_start = new_start - cum_delta
-				if old_count == 0 and new_start > 0 then
-					old_start = math.max(0, old_start - 1)
-				end
-				if old_count > 0 and old_start == 0 then
-					old_start = 1
-				end
+				local new_pos = (hunk.new_lines == 0) and ((hunk.new_start or 0) + 1) or (hunk.new_start or 1)
+				local old_pos = new_pos - cum_delta
+				new_start = (new_count == 0) and math.max(0, new_pos - 1) or new_pos
+				old_start = (old_count == 0) and math.max(0, old_pos - 1) or old_pos
 			else
-				old_start = hunk.old_start or 1
-				if old_count == 0 then
-					old_start = math.max(0, hunk.old_start or 0)
-				end
-				new_start = old_start + cum_delta
-				if new_count == 0 and old_start > 0 then
-					new_start = math.max(0, new_start - 1)
-				end
-				if new_count > 0 and new_start == 0 then
-					new_start = 1
-				end
+				local old_pos = (hunk.old_lines == 0) and ((hunk.old_start or 0) + 1) or (hunk.old_start or 1)
+				local new_pos = old_pos + cum_delta
+				old_start = (old_count == 0) and math.max(0, old_pos - 1) or old_pos
+				new_start = (new_count == 0) and math.max(0, new_pos - 1) or new_pos
 			end
 
 			cum_delta = cum_delta + (new_count - old_count)

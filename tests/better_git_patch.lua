@@ -440,6 +440,139 @@ local ok, err = xpcall(function()
 	assert(not up_e and not p_up:find('new file mode', 1, true))
 	apply_patch(new_repo, p_up, { '--reverse' })
 	assert(read_bytes(new_repo .. '/untr_part.txt') == 'u1\nu3\n')
+
+	-- 10. context_lines = 0 pure insertions and pure deletions (exact line positions).
+	local z0 = temp .. '/zero_ctx'
+	vim.fn.mkdir(z0, 'p')
+	git(z0, 'init', '-b', 'main')
+	local z0_base = 'L1\nL2\nL3\nL4\nL5\n'
+	write_bytes(z0 .. '/f.txt', z0_base)
+	git(z0, 'add', 'f.txt')
+	git(z0, 'commit', '-m', 'base')
+
+	local function reset_z0()
+		git(z0, 'reset', '-q', '--hard', 'HEAD')
+	end
+
+	-- Pure insertion in middle (+X after L2).
+	local ins_mid = 'L1\nL2\nX\nL3\nL4\nL5\n'
+	write_bytes(z0 .. '/f.txt', ins_mid)
+	local d_im = fetch_diff(z0, { path = 'f.txt', context_lines = 0 })
+	local p_im_s = assert(patch.build(d_im, { direction = 'stage', hunk_index = 1 }))
+	apply_patch(z0, p_im_s, { '--cached' })
+	assert(git_show_index(z0, 'f.txt') == ins_mid, 'ins_mid stage mismatch')
+	local ds_im = fetch_diff(z0, { path = 'f.txt', staged = true, context_lines = 0 })
+	local p_im_u = assert(patch.build(ds_im, { direction = 'unstage', hunk_index = 1 }))
+	apply_patch(z0, p_im_u, { '--cached', '--reverse' })
+	assert(git_show_index(z0, 'f.txt') == z0_base, 'ins_mid unstage mismatch')
+	local p_im_d = assert(patch.build(d_im, { direction = 'discard_unstaged', hunk_index = 1 }))
+	apply_patch(z0, p_im_d, { '--reverse' })
+	assert(read_bytes(z0 .. '/f.txt') == z0_base, 'ins_mid discard mismatch')
+
+	-- Pure insertion at line 1 (+X0 before L1).
+	reset_z0()
+	local ins_top = 'X0\nL1\nL2\nL3\nL4\nL5\n'
+	write_bytes(z0 .. '/f.txt', ins_top)
+	local d_it = fetch_diff(z0, { path = 'f.txt', context_lines = 0 })
+	apply_patch(z0, assert(patch.build(d_it, { direction = 'stage', hunk_index = 1 })), { '--cached' })
+	assert(git_show_index(z0, 'f.txt') == ins_top, 'ins_top stage mismatch')
+	local ds_it = fetch_diff(z0, { path = 'f.txt', staged = true, context_lines = 0 })
+	apply_patch(z0, assert(patch.build(ds_it, { direction = 'unstage', hunk_index = 1 })), { '--cached', '--reverse' })
+	assert(git_show_index(z0, 'f.txt') == z0_base, 'ins_top unstage mismatch')
+	apply_patch(z0, assert(patch.build(d_it, { direction = 'discard_unstaged', hunk_index = 1 })), { '--reverse' })
+	assert(read_bytes(z0 .. '/f.txt') == z0_base, 'ins_top discard mismatch')
+
+	-- Pure deletion in middle (-L3).
+	reset_z0()
+	local del_mid = 'L1\nL2\nL4\nL5\n'
+	write_bytes(z0 .. '/f.txt', del_mid)
+	local d_dm = fetch_diff(z0, { path = 'f.txt', context_lines = 0 })
+	apply_patch(z0, assert(patch.build(d_dm, { direction = 'stage', hunk_index = 1 })), { '--cached' })
+	assert(git_show_index(z0, 'f.txt') == del_mid, 'del_mid stage mismatch')
+	local ds_dm = fetch_diff(z0, { path = 'f.txt', staged = true, context_lines = 0 })
+	apply_patch(z0, assert(patch.build(ds_dm, { direction = 'unstage', hunk_index = 1 })), { '--cached', '--reverse' })
+	assert(git_show_index(z0, 'f.txt') == z0_base, 'del_mid unstage mismatch')
+	apply_patch(z0, assert(patch.build(d_dm, { direction = 'discard_unstaged', hunk_index = 1 })), { '--reverse' })
+	assert(read_bytes(z0 .. '/f.txt') == z0_base, 'del_mid discard mismatch')
+
+	-- Pure deletion at line 1 (-L1).
+	reset_z0()
+	local del_top = 'L2\nL3\nL4\nL5\n'
+	write_bytes(z0 .. '/f.txt', del_top)
+	local d_dt = fetch_diff(z0, { path = 'f.txt', context_lines = 0 })
+	apply_patch(z0, assert(patch.build(d_dt, { direction = 'stage', hunk_index = 1 })), { '--cached' })
+	assert(git_show_index(z0, 'f.txt') == del_top, 'del_top stage mismatch')
+	local ds_dt = fetch_diff(z0, { path = 'f.txt', staged = true, context_lines = 0 })
+	apply_patch(z0, assert(patch.build(ds_dt, { direction = 'unstage', hunk_index = 1 })), { '--cached', '--reverse' })
+	assert(git_show_index(z0, 'f.txt') == z0_base, 'del_top unstage mismatch')
+	apply_patch(z0, assert(patch.build(d_dt, { direction = 'discard_unstaged', hunk_index = 1 })), { '--reverse' })
+	assert(read_bytes(z0 .. '/f.txt') == z0_base, 'del_top discard mismatch')
+
+	-- Multi-hunk pure insertions (+X1 after L1, +X2 after L4).
+	reset_z0()
+	local ins2 = 'L1\nX1\nL2\nL3\nL4\nX2\nL5\n'
+	write_bytes(z0 .. '/f.txt', ins2)
+	local d_i2 = fetch_diff(z0, { path = 'f.txt', context_lines = 0 })
+	assert(#d_i2.hunks == 2)
+	apply_patch(z0, assert(patch.build(d_i2, { direction = 'stage', whole_file = true })), { '--cached' })
+	assert(git_show_index(z0, 'f.txt') == ins2, 'ins2 full stage mismatch')
+	local ds_i2 = fetch_diff(z0, { path = 'f.txt', staged = true, context_lines = 0 })
+	apply_patch(z0, assert(patch.build(ds_i2, { direction = 'unstage', whole_file = true })), { '--cached', '--reverse' })
+	assert(git_show_index(z0, 'f.txt') == z0_base, 'ins2 full unstage mismatch')
+	apply_patch(z0, assert(patch.build(d_i2, { direction = 'stage', hunk_index = 2 })), { '--cached' })
+	assert(git_show_index(z0, 'f.txt') == 'L1\nL2\nL3\nL4\nX2\nL5\n', 'ins2 hunk 2 stage mismatch')
+
+	-- Multi-hunk pure deletions (-L2 and -L4).
+	reset_z0()
+	write_bytes(z0 .. '/f.txt', 'L1\nL3\nL5\n')
+	local d_d2 = fetch_diff(z0, { path = 'f.txt', context_lines = 0 })
+	assert(#d_d2.hunks == 2)
+	apply_patch(z0, assert(patch.build(d_d2, { direction = 'discard_unstaged', whole_file = true })), { '--reverse' })
+	assert(read_bytes(z0 .. '/f.txt') == z0_base, 'del2 full discard mismatch')
+
+	-- Mixed multi-hunk (+X0 at line 1 and -L4): reverse unstage hunk 2 only.
+	reset_z0()
+	write_bytes(z0 .. '/f.txt', 'X0\nL1\nL2\nL3\nL5\n')
+	git(z0, 'add', 'f.txt')
+	local ds_mix = fetch_diff(z0, { path = 'f.txt', staged = true, context_lines = 0 })
+	assert(#ds_mix.hunks == 2)
+	apply_patch(z0, assert(patch.build(ds_mix, { direction = 'unstage', hunk_index = 2 })), { '--cached', '--reverse' })
+	assert(git_show_index(z0, 'f.txt') == 'X0\nL1\nL2\nL3\nL4\nL5\n', 'mixed hunk 2 unstage mismatch')
+
+	-- Mixed replacement hunk (-L2, +X) narrowed to a single selected line at ctx=0.
+	reset_z0()
+	write_bytes(z0 .. '/f.txt', 'L1\nX\nL3\nL4\nL5\n')
+	local d_rep = fetch_diff(z0, { path = 'f.txt', context_lines = 0 })
+	local del_idx, add_idx
+	for i, dl in ipairs(d_rep.hunks[1].lines) do
+		if dl.origin == '-' then
+			del_idx = i
+		elseif dl.origin == '+' then
+			add_idx = i
+		end
+	end
+	assert(del_idx and add_idx)
+	apply_patch(
+		z0,
+		assert(patch.build(d_rep, { direction = 'stage', selected_lines = { [1] = { [del_idx] = true } } })),
+		{ '--cached' }
+	)
+	assert(git_show_index(z0, 'f.txt') == 'L1\nL3\nL4\nL5\n', 'narrowed del stage mismatch')
+	git(z0, 'add', 'f.txt')
+	local ds_rep = fetch_diff(z0, { path = 'f.txt', staged = true, context_lines = 0 })
+	local sadd_idx
+	for i, dl in ipairs(ds_rep.hunks[1].lines) do
+		if dl.origin == '+' then
+			sadd_idx = i
+		end
+	end
+	assert(sadd_idx)
+	apply_patch(
+		z0,
+		assert(patch.build(ds_rep, { direction = 'unstage', selected_lines = { [1] = { [sadd_idx] = true } } })),
+		{ '--cached', '--reverse' }
+	)
+	assert(git_show_index(z0, 'f.txt') == 'L1\nL3\nL4\nL5\n', 'narrowed add unstage mismatch')
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')
