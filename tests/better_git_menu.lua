@@ -8,7 +8,9 @@ local dispatch = require 'better_git.dispatch'
 local menu = require 'better_git.menu'
 local menu_layout = require 'better_git.menu_layout'
 local menu_store = require 'better_git.menu_store'
+local process = require 'better_git.process'
 local registry = require 'better_git.registry'
+local run = require 'better_git.run'
 
 local temp = vim.fn.tempname()
 vim.fn.mkdir(temp, 'p')
@@ -1023,6 +1025,144 @@ local function test_dispatch_and_edge_cases()
 	registry.clear_menus_for_test()
 end
 
+local function test_run_menu()
+	registry.clear_menus_for_test()
+	run.ensure()
+
+	-- Safe Lua argv splitting (quotes, escapes, empty quoted args, error cases).
+	assert(vim.deep_equal(run.split_argv 'status --short', { 'status', '--short' }))
+	assert(vim.deep_equal(run.split_argv [[log -n 1 --format="%s %an"]], { 'log', '-n', '1', '--format=%s %an' }))
+	assert(vim.deep_equal(run.split_argv [[commit -m 'it is '\''quoted'\''']], { 'commit', '-m', "it is 'quoted'" }))
+	assert(vim.deep_equal(run.split_argv [[echo a\ b "c\"d" '']], { 'echo', 'a b', 'c"d', '' }))
+	local bad1, err1 = run.split_argv "log 'unclosed"
+	assert(bad1 == nil and err1 and err1:find('single quote', 1, true))
+	local bad2, err2 = run.split_argv 'log "unclosed'
+	assert(bad2 == nil and err2 and err2:find('double quote', 1, true))
+	local bad3, err3 = run.split_argv 'log trailing\\'
+	assert(bad3 == nil and err3 and err3:find('backslash', 1, true))
+
+	local repo, git = make_temp_repo('run_repo', 'main')
+	vim.fn.writefile({ 'hello world' }, repo .. '/file.txt')
+	git('add', '.')
+	git('commit', '-m', 'first commit')
+	local canon = require('lib.path').normalize(repo)
+
+	local changed = {}
+	local aug = vim.api.nvim_create_augroup('TestRunMenuChanged', { clear = true })
+	vim.api.nvim_create_autocmd('User', {
+		group = aug,
+		pattern = 'BetterGitChanged',
+		callback = function(ev)
+			changed[#changed + 1] = ev.data and ev.data.repo
+		end,
+	})
+
+	local notifications = {}
+	local orig_notify = vim.notify
+	local orig_input = vim.ui.input
+	vim.notify = function(msg, level)
+		notifications[#notifications + 1] = { msg = msg, level = level }
+	end
+
+	local tabs_before = #vim.api.nvim_list_tabpages()
+	local origin_win = vim.api.nvim_get_current_win()
+
+	-- `! r` runs git asynchronously, records in $, emits BetterGitChanged, opens Output buffer.
+	vim.ui.input = function(_, cb)
+		cb 'git log -n 1 --format=%s'
+	end
+	local rs = menu.open('run', { repo = repo, source_win = origin_win })
+	local rmaps = map_by_lhs(rs.buf)
+	assert(rmaps['!'], 'self-prefix ! must be mapped')
+	rmaps['!'].callback()
+	assert(menu.active() == rs)
+	rmaps.r.callback()
+
+	local out_buf = vim.fn.bufnr('bettergit://' .. canon .. '/Output')
+	assert(
+		vim.wait(5000, function()
+			out_buf = vim.fn.bufnr('bettergit://' .. canon .. '/Output')
+			if out_buf == -1 or not vim.api.nvim_buf_is_valid(out_buf) then
+				return false
+			end
+			local txt = table.concat(vim.api.nvim_buf_get_lines(out_buf, 0, -1, false), '\n')
+			return txt:find('first commit', 1, true) ~= nil
+		end),
+		'expected Output buffer with git log result'
+	)
+	assert(vim.bo[out_buf].filetype == 'bettergitoutput')
+	assert(not vim.bo[out_buf].modifiable)
+	assert(not vim.bo[out_buf].buflisted)
+	assert(#changed >= 1)
+	assert(#process.entries(canon) >= 1 and process.entries(canon)[1].label:find('log -n 1', 1, true))
+	assert(#vim.api.nvim_list_tabpages() == tabs_before)
+	local omaps = map_by_lhs(out_buf)
+	assert(omaps.q and omaps['?'] and omaps['$'] and omaps['!'])
+
+	-- Unclosed quote notifies error and reopens `!`.
+	vim.ui.input = function(_, cb)
+		cb "log 'unclosed"
+	end
+	rs = menu.open('run', { repo = repo, source_win = origin_win })
+	notifications = {}
+	map_by_lhs(rs.buf).r.callback()
+	assert(
+		vim.wait(1000, function()
+			return menu.active() ~= nil and menu.active().spec.id == 'run'
+		end),
+		'unclosed quote must reopen ! Run menu'
+	)
+	assert(#notifications > 0 and notifications[#notifications].msg:find('single quote', 1, true))
+
+	-- Cancelling `! r` prompt reopens `!`.
+	vim.ui.input = function(_, cb)
+		cb(nil)
+	end
+	map_by_lhs(menu.active().buf).r.callback()
+	assert(
+		vim.wait(1000, function()
+			return menu.active() ~= nil and menu.active().spec.id == 'run'
+		end),
+		'cancelling ! r prompt must reopen ! Run menu'
+	)
+
+	-- Cancelling `! t` prompt reopens `!`.
+	map_by_lhs(menu.active().buf).t.callback()
+	assert(
+		vim.wait(1000, function()
+			return menu.active() ~= nil and menu.active().spec.id == 'run'
+		end),
+		'cancelling ! t prompt must reopen ! Run menu'
+	)
+
+	-- `! t` opens a bottom terminal split (never a new tab) running in repo root.
+	local orig_jobstart = vim.fn.jobstart
+	local job_argv, job_opts
+	vim.fn.jobstart = function(argv, opts)
+		job_argv, job_opts = argv, opts
+		return 1
+	end
+	menu.close(true)
+	local wins_before = #vim.api.nvim_list_wins()
+	local ts = menu.open('run', { repo = repo, source_win = origin_win })
+	vim.ui.input = function(_, cb)
+		cb 'echo hi'
+	end
+	map_by_lhs(ts.buf).t.callback()
+	assert(job_argv and job_argv[3] == 'echo hi')
+	assert(job_opts and job_opts.cwd == canon and job_opts.term == true)
+	assert(#vim.api.nvim_list_tabpages() == tabs_before, 'terminal must never open a new tab')
+	assert(#vim.api.nvim_list_wins() == wins_before + 1)
+	vim.cmd 'stopinsert'
+	vim.api.nvim_win_close(0, true)
+
+	vim.fn.jobstart = orig_jobstart
+	vim.api.nvim_del_augroup_by_id(aug)
+	vim.notify = orig_notify
+	vim.ui.input = orig_input
+	registry.clear_menus_for_test()
+end
+
 local ok, err = xpcall(function()
 	test_menu_store()
 	test_registry()
@@ -1030,6 +1170,7 @@ local ok, err = xpcall(function()
 	test_menu_window()
 	test_menu_interactions()
 	test_dispatch_and_edge_cases()
+	test_run_menu()
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')
