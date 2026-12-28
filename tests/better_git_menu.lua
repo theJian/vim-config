@@ -5,10 +5,36 @@
 vim.opt.rtp:prepend(vim.fn.getcwd())
 
 local menu_store = require 'better_git.menu_store'
+local process = require 'better_git.process'
 local registry = require 'better_git.registry'
+local run = require 'better_git.run'
 
 local temp = vim.fn.tempname()
 vim.fn.mkdir(temp, 'p')
+
+local function make_temp_repo(name, branch)
+	local dir = temp .. '/' .. name
+	vim.fn.mkdir(dir, 'p')
+	local function git(...)
+		local argv = { 'git', '-C', dir, '-c', 'commit.gpgsign=false' }
+		vim.list_extend(argv, { ... })
+		local res = vim.system(argv, {
+			text = true,
+			env = {
+				GIT_CONFIG_GLOBAL = '/dev/null',
+				GIT_CONFIG_SYSTEM = '/dev/null',
+				GIT_AUTHOR_NAME = 'Test',
+				GIT_AUTHOR_EMAIL = 'test@example.com',
+				GIT_COMMITTER_NAME = 'Test',
+				GIT_COMMITTER_EMAIL = 'test@example.com',
+			},
+		}):wait()
+		assert(res.code == 0, 'git failed: ' .. (res.stderr or ''))
+		return vim.trim(res.stdout or '')
+	end
+	git('init', '-b', branch or 'main')
+	return dir, git
+end
 
 local function test_menu_store()
 	local repo_a = temp .. '/repo_a'
@@ -218,9 +244,103 @@ local function test_registry_and_which_key_menus()
 	registry.clear_menus_for_test()
 end
 
+local function test_run_git()
+	assert(vim.deep_equal(run.split_argv 'status --short', { 'status', '--short' }))
+	assert(vim.deep_equal(run.split_argv [[log -n 1 --format="%s %an"]], { 'log', '-n', '1', '--format=%s %an' }))
+	assert(vim.deep_equal(run.split_argv [[commit -m 'it is '\''quoted'\''']], { 'commit', '-m', "it is 'quoted'" }))
+	assert(vim.deep_equal(run.split_argv [[echo a\ b "c\"d" '']], { 'echo', 'a b', 'c"d', '' }))
+	local bad1, err1 = run.split_argv "log 'unclosed"
+	assert(bad1 == nil and err1 and err1:find('single quote', 1, true))
+	local bad2, err2 = run.split_argv 'log "unclosed'
+	assert(bad2 == nil and err2 and err2:find('double quote', 1, true))
+	local bad3, err3 = run.split_argv 'log trailing\\'
+	assert(bad3 == nil and err3 and err3:find('backslash', 1, true))
+
+	local notifications = {}
+	local orig_notify = vim.notify
+	local orig_input = vim.ui.input
+	vim.notify = function(msg, level)
+		notifications[#notifications + 1] = { msg = msg, level = level }
+	end
+
+	-- Empty repo fails cleanly.
+	local no_repo_err
+	run.run_git('', 'status', {
+		on_error = function(e)
+			no_repo_err = e
+		end,
+	})
+	assert(no_repo_err == 'no_repo')
+
+	local repo, git = make_temp_repo('run_repo', 'main')
+	local canon = require('lib.path').normalize(repo)
+	vim.fn.writefile({ 'hello' }, repo .. '/file.txt')
+	git('add', '.')
+	git('commit', '-m', 'first commit')
+
+	local changed = {}
+	local aug = vim.api.nvim_create_augroup('TestRunGitChanged', { clear = true })
+	vim.api.nvim_create_autocmd('User', {
+		group = aug,
+		pattern = 'BetterGitChanged',
+		callback = function(ev)
+			changed[#changed + 1] = ev.data and ev.data.repo
+		end,
+	})
+
+	local tabs_before = #vim.api.nvim_list_tabpages()
+	local seen_prompt
+	vim.ui.input = function(opts, cb)
+		seen_prompt = opts.prompt
+		cb 'git log -n 1 --format=%s'
+	end
+	run.prompt(repo)
+	assert(seen_prompt and not seen_prompt:find('\n', 1, true))
+
+	local out_buf = vim.fn.bufnr('bettergit://' .. canon .. '/Output')
+	assert(
+		vim.wait(5000, function()
+			out_buf = vim.fn.bufnr('bettergit://' .. canon .. '/Output')
+			if out_buf == -1 or not vim.api.nvim_buf_is_valid(out_buf) then
+				return false
+			end
+			return table.concat(vim.api.nvim_buf_get_lines(out_buf, 0, -1, false), '\n'):find('first commit', 1, true) ~= nil
+		end),
+		'expected Output buffer with git log output'
+	)
+	assert(vim.bo[out_buf].filetype == 'bettergitoutput')
+	assert(not vim.bo[out_buf].modifiable and not vim.bo[out_buf].buflisted)
+	assert(#changed >= 1)
+	assert(#process.entries(canon) >= 1 and process.entries(canon)[1].label:find('log -n 1', 1, true))
+	assert(#vim.api.nvim_list_tabpages() == tabs_before)
+
+	-- Buffer wipeout cleans up state and re-opening recreates cleanly.
+	vim.api.nvim_buf_delete(out_buf, { force = true })
+	local out_buf2 = run.show_output(canon, 'git status', { 'recreated' }, { ok = true, code = 0 })
+	assert(vim.api.nvim_buf_is_valid(out_buf2) and out_buf2 ~= out_buf)
+	assert(table.concat(vim.api.nvim_buf_get_lines(out_buf2, 0, -1, false), '\n'):find('recreated', 1, true))
+	vim.api.nvim_buf_delete(out_buf2, { force = true })
+
+	-- Unclosed quote notifies warning cleanly.
+	notifications = {}
+	local q_err
+	run.run_git(repo, "log 'unclosed", {
+		on_error = function(e)
+			q_err = e
+		end,
+	})
+	assert(q_err and q_err:find('single quote', 1, true))
+	assert(#notifications > 0 and notifications[#notifications].msg:find('single quote', 1, true))
+
+	vim.api.nvim_del_augroup_by_id(aug)
+	vim.notify = orig_notify
+	vim.ui.input = orig_input
+end
+
 local ok, err = xpcall(function()
 	test_menu_store()
 	test_registry_and_which_key_menus()
+	test_run_git()
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')
