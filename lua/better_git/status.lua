@@ -1,15 +1,14 @@
 -- Status cockpit buffer (`bettergit://<repo>/Status`).
 -- Repository discovery, headers, sections, inline diffs, staging/unstaging/discarding,
--- navigation, visiting, process log access, help popup, and live auto-refresh.
+-- navigation, visiting, process log access, dispatch menu, and live auto-refresh.
 local M = {}
 
 local api = vim.api
 local git_ffi = require 'ffi.git'
-local help = require 'better_git.help'
-local keymaps = require 'better_git.keymaps'
 local panel = require 'lib.panel'
 local path_lib = require 'lib.path'
 local process = require 'better_git.process'
+local registry = require 'better_git.registry'
 local stage = require 'better_git.stage'
 local win_lib = require 'lib.win'
 
@@ -1240,7 +1239,7 @@ end
 
 local function install_keymaps(st)
 	local buf = st.buf
-	keymaps.apply(buf, {
+	local entries = {
 		{
 			lhs = '<Tab>',
 			rhs = function()
@@ -1321,49 +1320,12 @@ local function install_keymaps(st)
 			desc = 'Visit in new tab',
 			group = 'Actions',
 		},
-		{
-			lhs = 's',
-			mode = { 'n', 'x' },
-			rhs = function()
-				stage.stage(st)
-			end,
-			desc = 'Stage',
-			group = 'Actions',
-		},
-		{
-			lhs = 'u',
-			mode = { 'n', 'x' },
-			rhs = function()
-				stage.unstage(st)
-			end,
-			desc = 'Unstage',
-			group = 'Actions',
-		},
-		{
-			lhs = 'x',
-			mode = { 'n', 'x' },
-			rhs = function()
-				stage.discard(st)
-			end,
-			desc = 'Discard',
-			group = 'Actions',
-		},
-		{
-			lhs = 'S',
-			rhs = function()
-				stage.stage_all(st)
-			end,
-			desc = 'Stage all',
-			group = 'Actions',
-		},
-		{
-			lhs = 'U',
-			rhs = function()
-				stage.unstage_all(st)
-			end,
-			desc = 'Unstage all',
-			group = 'Actions',
-		},
+	}
+	local stage_entries = stage.actions(st)
+	for i = 1, #stage_entries do
+		entries[#entries + 1] = stage_entries[i]
+	end
+	local trailing = {
 		{
 			lhs = 'gr',
 			rhs = function()
@@ -1390,14 +1352,6 @@ local function install_keymaps(st)
 			group = 'Views',
 		},
 		{
-			lhs = '?',
-			rhs = function()
-				help.open(buf)
-			end,
-			desc = 'Open help popup',
-			group = 'General',
-		},
-		{
 			lhs = 'q',
 			rhs = function()
 				panel.close(buf)
@@ -1405,6 +1359,14 @@ local function install_keymaps(st)
 			desc = 'Close status buffer',
 			group = 'General',
 		},
+	}
+	for i = 1, #trailing do
+		entries[#entries + 1] = trailing[i]
+	end
+	registry.bind_buffer(buf, entries, {
+		view = 'bettergitstatus',
+		repo = st.root,
+		context = st,
 	})
 end
 

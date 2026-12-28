@@ -1423,4 +1423,58 @@ function M.unstage_all(st)
 	end)
 end
 
+---Declarative Status buffer action entries for staging, unstaging, and discarding.
+---@param st table Status state
+---@return table[]
+function M.actions(st)
+	return {
+		{
+			lhs = 's',
+			mode = { 'n', 'x' },
+			rhs = function()
+				M.stage(st)
+			end,
+			desc = 'Stage',
+			group = 'Actions',
+			target = 'item',
+		},
+		{
+			lhs = 'u',
+			mode = { 'n', 'x' },
+			rhs = function()
+				M.unstage(st)
+			end,
+			desc = 'Unstage',
+			group = 'Actions',
+			target = 'item',
+		},
+		{
+			lhs = 'x',
+			mode = { 'n', 'x' },
+			rhs = function()
+				M.discard(st)
+			end,
+			desc = 'Discard',
+			group = 'Actions',
+			target = 'item',
+		},
+		{
+			lhs = 'S',
+			rhs = function()
+				M.stage_all(st)
+			end,
+			desc = 'Stage all',
+			group = 'Actions',
+		},
+		{
+			lhs = 'U',
+			rhs = function()
+				M.unstage_all(st)
+			end,
+			desc = 'Unstage all',
+			group = 'Actions',
+		},
+	}
+end
+
 return M

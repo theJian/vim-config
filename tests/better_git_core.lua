@@ -1,14 +1,14 @@
--- Verify shared Better Git highlights, keymap registry, `?` help popup, and
--- buffer fold/navigation engine.
+-- Verify shared Better Git highlights, keymap/action registry, `?` dispatch
+-- menu via `which_key`, and buffer fold/navigation engine.
 -- Run with:
 --   /usr/local/bin/nvim --headless -u NONE -i NONE -l tests/better_git_core.lua
 vim.opt.rtp:prepend(vim.fn.getcwd())
 
 local api = vim.api
-local help = require 'better_git.help'
 local highlights = require 'better_git.highlights'
 local keymaps = require 'better_git.keymaps'
 local panel = require 'lib.panel'
+local registry = require 'better_git.registry'
 
 local ok, err = xpcall(function()
 	-- 1. Highlights link by default and persist across ColorScheme.
@@ -42,7 +42,7 @@ local ok, err = xpcall(function()
 	end
 
 	local ran = {}
-	keymaps.apply(buf, {
+	registry.bind_buffer(buf, {
 		{
 			lhs = ']]',
 			rhs = function()
@@ -101,14 +101,6 @@ local ok, err = xpcall(function()
 			group = 'Actions',
 		},
 		{
-			lhs = '?',
-			rhs = function()
-				help.open(buf)
-			end,
-			desc = 'Open help popup',
-			group = 'General',
-		},
-		{
 			lhs = 'q',
 			rhs = function()
 				panel.close(buf)
@@ -116,7 +108,7 @@ local ok, err = xpcall(function()
 			desc = 'Close buffer',
 			group = 'General',
 		},
-	})
+	}, { view = 'bettergitstatus', repo = '/tmp/demo' })
 
 	-- Verify gr is mapped with nowait and every registered entry exists in buffer keymap.
 	local maps = {}
@@ -228,15 +220,19 @@ local ok, err = xpcall(function()
 	assert(api.nvim_win_get_cursor(win)[1] == 4)
 	assert(vim.fn.foldclosed(9) == 9)
 
-	-- `?` help popup contains every registered mapping and label.
-	local hwin, hbuf = help.open(buf)
-	assert(hwin and hbuf and api.nvim_win_is_valid(hwin))
-	local htext = table.concat(api.nvim_buf_get_lines(hbuf, 0, -1, false), '\n')
-	for _, entry in ipairs(keymaps.get(buf)) do
-		assert(htext:find(entry.lhs, 1, true), 'help missing key ' .. entry.lhs)
-		assert(htext:find(entry.desc, 1, true), 'help missing desc ' .. entry.desc)
+	-- `?` dispatch menu contains every registered mapping and runs it via which_key.
+	local entry_lhs = {}
+	for _, entry in ipairs(registry.buffer_entries(buf)) do
+		entry_lhs[entry.lhs] = entry
 	end
-	api.nvim_win_close(hwin, true)
+	for _, entry in ipairs(keymaps.get(buf)) do
+		assert(entry_lhs[entry.lhs], 'registry missing key ' .. entry.lhs)
+		assert(entry_lhs[entry.lhs].desc == entry.desc, 'registry desc mismatch for ' .. entry.lhs)
+	end
+	assert(entry_lhs['?'] and entry_lhs['!'])
+	api.nvim_feedkeys(vim.keycode 'gr', 't', false)
+	registry.open_dispatch(buf)
+	assert(#ran == 1 and ran[1] == 'gr', 'dispatch gr must invoke registered handler')
 
 	-- q returns to origin buffer, cursor, and original window options.
 	panel.close(buf)
@@ -255,5 +251,5 @@ if not ok then
 	io.stderr:write(err .. '\n')
 	vim.cmd 'cquit'
 end
-print 'PASS: better_git highlights, registry, help popup, and buffer fold engine'
+print 'PASS: better_git highlights, registry, dispatch menu, and buffer fold engine'
 vim.cmd 'qa!'

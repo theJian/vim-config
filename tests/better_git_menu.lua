@@ -337,10 +337,134 @@ local function test_run_git()
 	vim.ui.input = orig_input
 end
 
+local function test_e2e_views_dispatch()
+	registry.clear_menus_for_test()
+	assert(vim.fn.filereadable 'lua/better_git/help.lua' == 0, 'help.lua must be deleted')
+	local hl_groups = require('better_git.highlights').groups
+	assert(hl_groups.BetterGitHelpKey == nil and hl_groups.BetterGitHelpGroup == nil)
+
+	local repo, git = make_temp_repo('e2e_repo', 'main')
+	local canon = require('lib.path').normalize(repo)
+	vim.fn.writefile({ 'line 1' }, repo .. '/one.txt')
+	git('add', 'one.txt')
+	git('commit', '-m', 'initial')
+	vim.fn.writefile({ 'line 1', 'line 2' }, repo .. '/one.txt')
+	vim.fn.writefile({ 'brand new' }, repo .. '/two.txt')
+
+	local status = require 'better_git.status'
+	local done = false
+	status.open {
+		dir = repo,
+		on_done = function(ok_flag)
+			assert(ok_flag, 'status.open failed')
+			done = true
+		end,
+	}
+	assert(
+		vim.wait(5000, function()
+			return done
+		end),
+		'status.open timed out'
+	)
+
+	local sbuf = vim.api.nvim_get_current_buf()
+	local swin = vim.api.nvim_get_current_win()
+	assert(vim.bo[sbuf].filetype == 'bettergitstatus')
+
+	local function move_to_line_matching(buf, pattern)
+		local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+		for i = 1, #lines do
+			if lines[i]:find(pattern, 1, true) then
+				vim.api.nvim_win_set_cursor(swin, { i, 0 })
+				return
+			end
+		end
+		error('line not found in status buffer: ' .. pattern)
+	end
+
+	local function wait_status_state(pred, state_pred, msg)
+		assert(
+			vim.wait(5000, function()
+				local staged = git('diff', '--cached', '--name-only')
+				local st = status.state(canon)
+				return pred(staged) and st ~= nil and st.data ~= nil and state_pred(st.data)
+			end),
+			msg
+		)
+	end
+
+	-- Every buffer-local key of Status (including `!`) is registered for `?` dispatch.
+	local s_seen = {}
+	for _, entry in ipairs(registry.buffer_entries(sbuf)) do
+		s_seen[entry.lhs] = entry
+	end
+	for _, entry in ipairs(require('better_git.keymaps').get(sbuf)) do
+		assert(s_seen[entry.lhs], 'Status registry missing ' .. entry.lhs)
+	end
+	assert(s_seen['!'] and s_seen['?'])
+
+	-- Triggering `s`, `u`, `S`, `U` through `?` mutates the index identically to direct keys.
+	move_to_line_matching(sbuf, 'one.txt')
+	vim.api.nvim_feedkeys(vim.keycode 's', 't', false)
+	registry.open_dispatch(sbuf)
+	wait_status_state(function(staged)
+		return staged:find('one.txt', 1, true) ~= nil
+	end, function(data)
+		return #(data.staged or {}) == 1
+	end, 'dispatch s should stage one.txt')
+
+	move_to_line_matching(sbuf, 'one.txt')
+	vim.api.nvim_feedkeys(vim.keycode 'u', 't', false)
+	registry.open_dispatch(sbuf)
+	wait_status_state(function(staged)
+		return staged == ''
+	end, function(data)
+		return #(data.staged or {}) == 0
+	end, 'dispatch u should unstage one.txt')
+
+	vim.api.nvim_feedkeys(vim.keycode 'S', 't', false)
+	registry.open_dispatch(sbuf)
+	wait_status_state(function(staged)
+		return staged:find('one.txt', 1, true) ~= nil and staged:find('two.txt', 1, true) ~= nil
+	end, function(data)
+		return #(data.staged or {}) == 2
+	end, 'dispatch S should stage all')
+
+	vim.api.nvim_feedkeys(vim.keycode 'U', 't', false)
+	registry.open_dispatch(sbuf)
+	wait_status_state(function(staged)
+		return staged == ''
+	end, function(data)
+		return #(data.staged or {}) == 0
+	end, 'dispatch U should unstage all')
+
+	-- Process log (`$`) and Output buffer register `?` and `!`.
+	local pbuf = process.open(canon)
+	local p_seen = {}
+	for _, entry in ipairs(registry.buffer_entries(pbuf)) do
+		p_seen[entry.lhs] = entry
+	end
+	for _, entry in ipairs(require('better_git.keymaps').get(pbuf)) do
+		assert(p_seen[entry.lhs], 'Process registry missing ' .. entry.lhs)
+	end
+	assert(p_seen['!'] and p_seen['?'])
+
+	local obuf = run.show_output(canon, 'git status', { 'clean' }, { ok = true, code = 0 })
+	local o_seen = {}
+	for _, entry in ipairs(registry.buffer_entries(obuf)) do
+		o_seen[entry.lhs] = entry
+	end
+	for _, entry in ipairs(require('better_git.keymaps').get(obuf)) do
+		assert(o_seen[entry.lhs], 'Output registry missing ' .. entry.lhs)
+	end
+	assert(o_seen['!'] and o_seen['?'])
+end
+
 local ok, err = xpcall(function()
 	test_menu_store()
 	test_registry_and_which_key_menus()
 	test_run_git()
+	test_e2e_views_dispatch()
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')
