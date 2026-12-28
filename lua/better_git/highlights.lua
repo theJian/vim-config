@@ -37,6 +37,8 @@ local links = {
 	BetterGitProcessOk = 'DiagnosticOk',
 	BetterGitProcessError = 'DiagnosticError',
 	BetterGitProcessPending = 'DiagnosticWarn',
+	BetterGitHelpKey = 'Special',
+	BetterGitHelpGroup = 'Title',
 }
 
 local initialized = false

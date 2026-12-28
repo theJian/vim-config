@@ -1,6 +1,6 @@
 -- Status cockpit buffer (`bettergit://<repo>/Status`).
 -- Repository discovery, headers, sections, inline diffs, staging/unstaging/discarding,
--- navigation, visiting, process log access, dispatch menu, and live auto-refresh.
+-- navigation, visiting, process log access, key help, and live auto-refresh.
 local M = {}
 
 local api = vim.api

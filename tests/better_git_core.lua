@@ -1,5 +1,5 @@
--- Verify shared Better Git highlights, keymap/action registry, `?` dispatch
--- menu via `which_key`, and buffer fold/navigation engine.
+-- Verify shared Better Git highlights, keymap/action registry, `?` help float,
+-- and buffer fold/navigation engine.
 -- Run with:
 --   /usr/local/bin/nvim --headless -u NONE -i NONE -l tests/better_git_core.lua
 vim.opt.rtp:prepend(vim.fn.getcwd())
@@ -220,7 +220,7 @@ local ok, err = xpcall(function()
 	assert(api.nvim_win_get_cursor(win)[1] == 4)
 	assert(vim.fn.foldclosed(9) == 9)
 
-	-- `?` dispatch menu contains every registered mapping and runs it via which_key.
+	-- `?` help float opens centered and lists every registered mapping (including `!` and `?`).
 	local entry_lhs = {}
 	for _, entry in ipairs(registry.buffer_entries(buf)) do
 		entry_lhs[entry.lhs] = entry
@@ -230,9 +230,17 @@ local ok, err = xpcall(function()
 		assert(entry_lhs[entry.lhs].desc == entry.desc, 'registry desc mismatch for ' .. entry.lhs)
 	end
 	assert(entry_lhs['?'] and entry_lhs['!'])
-	api.nvim_feedkeys(vim.keycode 'gr', 't', false)
-	registry.open_dispatch(buf)
-	assert(#ran == 1 and ran[1] == 'gr', 'dispatch gr must invoke registered handler')
+	local hwin, hbuf = require('better_git.help').open(buf)
+	assert(hwin and api.nvim_win_is_valid(hwin))
+	assert(api.nvim_win_get_config(hwin).relative == 'editor')
+	assert(vim.bo[hbuf].filetype == 'bettergithelp')
+	local help_text = table.concat(api.nvim_buf_get_lines(hbuf, 0, -1, false), '\n')
+	for _, entry in ipairs(keymaps.get(buf)) do
+		assert(help_text:find(entry.lhs, 1, true), 'help float missing key ' .. entry.lhs)
+		assert(help_text:find(entry.desc, 1, true), 'help float missing desc ' .. entry.desc)
+	end
+	api.nvim_win_close(hwin, true)
+	assert(api.nvim_get_current_buf() == buf)
 
 	-- q returns to origin buffer, cursor, and original window options.
 	panel.close(buf)
@@ -251,5 +259,5 @@ if not ok then
 	io.stderr:write(err .. '\n')
 	vim.cmd 'cquit'
 end
-print 'PASS: better_git highlights, registry, dispatch menu, and buffer fold engine'
+print 'PASS: better_git highlights, registry, help float, and buffer fold engine'
 vim.cmd 'qa!'

@@ -5,9 +5,9 @@ BETTER GIT					*better-start-nvim-better-git*
 Better Git (`lua/better_git/`, `:BetterGit`) is a first-party Git client with
 no third-party Neovim plugin dependencies. It provides the lazy-loaded entry
 point, read-only Status buffer, inline structured diffs backed by Rust/`git2`,
-per-repository Process log (`$`), declarative menus and `?` dispatch backed by
-|better-start-nvim-which-key|, and a direct `!` git command runner with a
-reusable Output scratch buffer.
+per-repository Process log (`$`), declarative menus backed by
+|better-start-nvim-which-key|, a centered `?` help float, and a direct `!` git
+command runner with a reusable Output scratch buffer.
 
 Part of |better-start-nvim|.
 
@@ -15,7 +15,7 @@ CONTENTS
 
     Commands and entry		|better-start-nvim-better-git-commands|
     Interaction contract	|better-start-nvim-better-git-contract|
-    Menus and dispatch		|better-start-nvim-better-git-menus|
+    Menus and help		|better-start-nvim-better-git-menus|
     Status buffer		|better-start-nvim-better-git-status|
     Process log			|better-start-nvim-better-git-process|
     Verification		|better-start-nvim-better-git-verification|
@@ -81,8 +81,8 @@ Common keys in every Better Git buffer ~
 - `q`		Close the buffer and return to where the user came from.
 - `gr`		Refresh immediately (mapped with `nowait` so global `gr*` maps
 		do not delay it).
-- `?`		Open the `which_key` dispatch menu listing this buffer's keys
-		and registered menu prefixes.
+- `?`		Open centered key help float listing this buffer's keys and
+		registered menus.
 - `!`		Prompt directly for a `git` command in the repository root.
 - `$`		Open the per-repository Process log.
 - `yy`		Copy the value at point (path, full hash, or ref name).
@@ -96,9 +96,10 @@ No other native key may be re-purposed without updating this contract.
 
 Menus and arguments ~
 
-Better Git menus and `?` dispatch render through `which_key.open()` in its
-non-focusable bottom-docked floating window (never creating a split, new
-tabpage, or menu buffer keymaps).
+Better Git transient menus (opened via menu prefix keys) render through
+`which_key.open()` in its non-focusable bottom-docked floating window (never
+creating a split, new tabpage, or menu buffer keymaps). Pressing `?` instead
+opens Better Git's own centered, scrollable help float (`bettergithelp`).
 
 - Arguments render first under `Arguments`, followed by action groups flowing
   into columns on wide windows and stacking on narrow windows.
@@ -144,22 +145,22 @@ Neovim highlight groups and refresh on `ColorScheme`:
 - Process: `BetterGitProcessOk` (`DiagnosticOk`),
   `BetterGitProcessError` (`DiagnosticError`), `BetterGitProcessPending`
   (`DiagnosticWarn`).
+- Help: `BetterGitHelpKey` (`Special`), `BetterGitHelpGroup` (`Title`).
 
 ==============================================================================
-MENUS AND DISPATCH			    *better-start-nvim-better-git-menus*
+MENUS AND HELP				    *better-start-nvim-better-git-menus*
 
-Better Git's menus, buffer key bindings, and `?` dispatch are generated from a
-single declarative registry (`lua/better_git/registry.lua`) and rendered via
-|better-start-nvim-which-key-open()|.
+Better Git's menus, buffer key bindings, and `?` help are generated from a
+single declarative registry (`lua/better_git/registry.lua`). Menu prefixes render
+via |better-start-nvim-which-key-open()|.
 
-Dispatch (`?`) ~
+Key help (`?`) ~
 
-Press `?` in any Better Git buffer (Status, Process, or Output) to open the
-dispatch float. Its first group, `This buffer`, lists every buffer-local key
-registered for the active view; following groups list registered menu
-prefixes. Pressing a key runs the exact same action as pressing it in the
-source buffer, and selecting a menu prefix opens it as a submenu so `<BS>`
-returns to `?`.
+Press `?` in any Better Git buffer (Status, Process, or Output) to open its
+own centered, scrollable floating help window (`bettergithelp`, powered by
+`lua/better_git/help.lua`). It lists the active buffer's keys grouped by
+category (including registered menu prefixes under `Menus`) and closes with
+`q`, `<Esc>`, or `?`.
 
 Run git command (`!`) and Output buffer ~
 

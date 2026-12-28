@@ -1,5 +1,5 @@
--- Declarative registry for Better Git menus, view-buffer actions, and `?`
--- dispatch built on `which_key.open`. Buffer keymaps, `?` dispatch, and
+-- Declarative registry for Better Git menus (`which_key.open`), view-buffer
+-- actions, and `?` help (`better_git.help`). Buffer keymaps, `?` help, and
 -- transient menus share one source of truth so labels and keys cannot drift.
 local M = {}
 
@@ -104,7 +104,7 @@ function M.define_menu(spec)
 	assert(is_nonempty_string(spec.prefix), 'menu prefix must be a non-empty string')
 	assert(is_nonempty_string(spec.title), 'menu title must be a non-empty string')
 	assert(is_nonempty_string(spec.desc), 'menu desc is required: ' .. spec.id)
-	assert(spec.prefix ~= '?', 'refusing to register reserved dispatch prefix: ?')
+	assert(spec.prefix ~= '?', 'refusing to register reserved help prefix: ?')
 	assert(spec.prefix ~= '!', 'refusing to register reserved run prefix: !')
 	assert(not keymaps.never_mapped[spec.prefix], 'refusing to register protected menu prefix: ' .. spec.prefix)
 
@@ -330,107 +330,11 @@ function M.open_menu(id, opts)
 	require('which_key').open(wk_spec)
 end
 
----Open the interactive `?` dispatch menu for `source_buf` via `which_key.open`.
----@param source_buf integer
----@param opts? { repo?: string, repo_data?: table }
-function M.open_dispatch(source_buf, opts)
-	opts = opts or {}
-	local valid_source = source_buf and api.nvim_buf_is_valid(source_buf)
-	local buf_info = valid_source and buffers[source_buf] or nil
-	local repo = opts.repo
-	if (not repo or repo == '') and buf_info then
-		repo = buf_info.repo
-	end
-	if (not repo or repo == '') and valid_source then
-		repo = vim.b[source_buf].better_git_repo
-	end
-	if repo and repo ~= '' then
-		repo = path_lib.normalize(repo)
-	else
-		repo = ''
-	end
-	local repo_data = opts.repo_data or cached_repo_data(repo)
-
-	local buf_items = {}
-	local entries = buf_info and buf_info.entries or {}
-	for i = 1, #entries do
-		local entry = entries[i]
-		if entry.menu_id == nil and entry.lhs ~= '?' then
-			local target_rhs = entry.rhs
-			buf_items[#buf_items + 1] = {
-				key = entry.lhs,
-				label = entry.label or entry.desc,
-				run = function()
-					if not source_buf or not api.nvim_buf_is_valid(source_buf) then
-						vim.notify('Source buffer is no longer open', vim.log.levels.WARN)
-						return
-					end
-					if api.nvim_get_current_buf() ~= source_buf then
-						local win = vim.fn.bufwinid(source_buf)
-						if win ~= -1 and api.nvim_win_is_valid(win) then
-							api.nvim_set_current_win(win)
-						else
-							vim.notify('Source buffer is no longer visible', vim.log.levels.WARN)
-							return
-						end
-					end
-					if type(target_rhs) == 'function' then
-						target_rhs()
-					elseif type(target_rhs) == 'string' then
-						local keys = api.nvim_replace_termcodes(target_rhs, true, false, true)
-						api.nvim_feedkeys(keys, 'm', false)
-					end
-				end,
-			}
-		end
-	end
-
-	local groups = {}
-	if #buf_items > 0 then
-		groups[#groups + 1] = { title = 'This buffer', items = buf_items }
-	end
-
-	local menu_groups = {}
-	local group_order = {}
-	local all_menus = M.list_menus()
-	for i = 1, #all_menus do
-		local spec = all_menus[i]
-		local gname = spec.group or 'Menus'
-		if not menu_groups[gname] then
-			menu_groups[gname] = {}
-			group_order[#group_order + 1] = gname
-		end
-		local list = menu_groups[gname]
-		list[#list + 1] = {
-			key = spec.prefix,
-			label = spec.desc,
-			submenu = function()
-				return to_which_key_spec(spec, {
-					source_buf = source_buf,
-					repo = repo,
-					repo_data = repo_data,
-					context = buf_info and buf_info.context or nil,
-				})
-			end,
-		}
-	end
-	for i = 1, #group_order do
-		local gname = group_order[i]
-		groups[#groups + 1] = { title = gname, items = menu_groups[gname] }
-	end
-
-	require('which_key').open {
-		title = format_title({ title = 'Dispatch' }, repo, repo_data),
-		prefix = '?',
-		groups = groups,
-	}
-end
-
 ---Bind declarative view-buffer actions atomically through `better_git.keymaps.apply`,
----auto-wiring registered menu prefixes, `!` (run git command), and `?` dispatch.
+---auto-wiring registered menu prefixes, `!` (run git command), and `?` help.
 ---@param buf integer
 ---@param entries table[]
----@param opts? { view?: string, repo?: string, context?: table, include_menus?: boolean, include_run?: boolean, include_dispatch?: boolean }
+---@param opts? { view?: string, repo?: string, context?: table, include_menus?: boolean, include_run?: boolean, include_help?: boolean }
 ---@return table[] stored
 function M.bind_buffer(buf, entries, opts)
 	opts = opts or {}
@@ -508,14 +412,15 @@ function M.bind_buffer(buf, entries, opts)
 		}
 	end
 
-	if opts.include_dispatch ~= false and not seen_lhs['?'] then
+	if opts.include_help ~= false and not seen_lhs['?'] then
+		seen_lhs['?'] = true
 		combined[#combined + 1] = {
 			lhs = '?',
 			rhs = function()
-				M.open_dispatch(buf)
+				require('better_git.help').open(buf)
 			end,
 			mode = 'n',
-			desc = 'Open dispatch menu',
+			desc = 'Show key help',
 			group = 'General',
 			nowait = true,
 		}

@@ -1,5 +1,5 @@
 -- Tests for Better Git argument store (`vim.g.better_git_defaults`),
--- declarative registry + `which_key`-backed `?` dispatch, and direct `!` git command.
+-- declarative registry (`which_key` menus + `?` centered help float), and direct `!` git command.
 -- Run with:
 --   nvim --headless -u NONE -i NONE -l tests/better_git_menu.lua
 vim.opt.rtp:prepend(vim.fn.getcwd())
@@ -219,23 +219,45 @@ local function test_registry_and_which_key_menus()
 	registry.open_menu('commit', { source_buf = buf, repo = repo })
 	assert(#ran == 1 and #notifications > 0 and notifications[#notifications].msg:find('no staged changes', 1, true))
 
-	-- Dispatch `?` runs buffer action directly and navigates submenu + `<BS>`.
-	vim.api.nvim_feedkeys(vim.keycode 'gr', 't', false)
-	registry.open_dispatch(buf, { repo = repo })
-	assert(ran[2] == 'gr')
+	-- Submenu navigation with `<BS>` inside a which_key menu.
+	registry.define_menu {
+		id = 'parent_demo',
+		prefix = 'p',
+		title = 'Parent',
+		desc = 'Parent demo menu',
+		order = 20,
+		groups = {
+			{
+				title = 'Sub',
+				items = {
+					{ key = 'c', label = 'Open commit menu', submenu = 'commit' },
+					{
+						key = 'g',
+						label = 'Refresh from parent',
+						run = function()
+							ran[#ran + 1] = 'parent_g'
+						end,
+					},
+				},
+			},
+		},
+	}
+	vim.api.nvim_feedkeys(vim.keycode 'c<BS>g', 't', false)
+	registry.open_menu('parent_demo', { source_buf = buf, repo = repo })
+	assert(ran[2] == 'parent_g')
 
-	vim.api.nvim_feedkeys(vim.keycode 'c<BS>gr', 't', false)
-	registry.open_dispatch(buf, { repo = repo })
-	assert(ran[3] == 'gr')
-
-	-- Dispatch refuses to run against wrong buffer when source_buf is not visible.
-	local other = vim.api.nvim_create_buf(false, true)
-	vim.api.nvim_set_current_buf(other)
-	notifications = {}
-	vim.api.nvim_feedkeys(vim.keycode 'gr', 't', false)
-	registry.open_dispatch(buf, { repo = repo })
-	assert(#notifications > 0 and notifications[#notifications].msg:find('no longer visible', 1, true))
-	vim.api.nvim_buf_delete(other, { force = true })
+	-- `?` opens Better Git's own centered help float (not which_key) listing buffer keys and menus.
+	local help = require 'better_git.help'
+	local hwin, hbuf = help.open(buf)
+	assert(hwin and vim.api.nvim_win_is_valid(hwin))
+	assert(vim.api.nvim_win_get_config(hwin).relative == 'editor')
+	assert(vim.bo[hbuf].filetype == 'bettergithelp')
+	local htext = table.concat(vim.api.nvim_buf_get_lines(hbuf, 0, -1, false), '\n')
+	assert(htext:find('gr', 1, true) and htext:find('Refresh', 1, true))
+	assert(htext:find('!', 1, true) and htext:find('?', 1, true))
+	assert(htext:find('Menus', 1, true) and htext:find('Commit changes', 1, true))
+	vim.api.nvim_win_close(hwin, true)
+	assert(vim.api.nvim_get_current_buf() == buf)
 
 	vim.api.nvim_buf_delete(buf, { force = true })
 	assert(registry.get_buffer(buf) == nil)
@@ -337,11 +359,11 @@ local function test_run_git()
 	vim.ui.input = orig_input
 end
 
-local function test_e2e_views_dispatch()
+local function test_e2e_views_help()
 	registry.clear_menus_for_test()
-	assert(vim.fn.filereadable 'lua/better_git/help.lua' == 0, 'help.lua must be deleted')
+	assert(vim.fn.filereadable 'lua/better_git/help.lua' == 1, 'help.lua must exist')
 	local hl_groups = require('better_git.highlights').groups
-	assert(hl_groups.BetterGitHelpKey == nil and hl_groups.BetterGitHelpGroup == nil)
+	assert(hl_groups.BetterGitHelpKey ~= nil and hl_groups.BetterGitHelpGroup ~= nil)
 
 	local repo, git = make_temp_repo('e2e_repo', 'main')
 	local canon = require('lib.path').normalize(repo)
@@ -393,78 +415,89 @@ local function test_e2e_views_dispatch()
 		)
 	end
 
-	-- Every buffer-local key of Status (including `!`) is registered for `?` dispatch.
+	-- Every buffer-local key of Status (including `!` and `?`) appears in centered help float.
+	local help = require 'better_git.help'
 	local s_seen = {}
 	for _, entry in ipairs(registry.buffer_entries(sbuf)) do
 		s_seen[entry.lhs] = entry
 	end
+	local shwin, shbuf = help.open(sbuf)
+	assert(vim.api.nvim_win_get_config(shwin).relative == 'editor')
+	assert(vim.bo[shbuf].filetype == 'bettergithelp')
+	local shtext = table.concat(vim.api.nvim_buf_get_lines(shbuf, 0, -1, false), '\n')
 	for _, entry in ipairs(require('better_git.keymaps').get(sbuf)) do
 		assert(s_seen[entry.lhs], 'Status registry missing ' .. entry.lhs)
+		assert(shtext:find(entry.lhs, 1, true), 'Status help missing key ' .. entry.lhs)
 	end
 	assert(s_seen['!'] and s_seen['?'])
+	vim.api.nvim_win_close(shwin, true)
 
-	-- Triggering `s`, `u`, `S`, `U` through `?` mutates the index identically to direct keys.
+	-- Registry-bound `s`, `u`, `S`, `U` mutate the index directly in Status.
 	move_to_line_matching(sbuf, 'one.txt')
-	vim.api.nvim_feedkeys(vim.keycode 's', 't', false)
-	registry.open_dispatch(sbuf)
+	vim.api.nvim_feedkeys(vim.keycode 's', 'xt', false)
 	wait_status_state(function(staged)
 		return staged:find('one.txt', 1, true) ~= nil
 	end, function(data)
 		return #(data.staged or {}) == 1
-	end, 'dispatch s should stage one.txt')
+	end, 'status s should stage one.txt')
 
 	move_to_line_matching(sbuf, 'one.txt')
-	vim.api.nvim_feedkeys(vim.keycode 'u', 't', false)
-	registry.open_dispatch(sbuf)
+	vim.api.nvim_feedkeys(vim.keycode 'u', 'xt', false)
 	wait_status_state(function(staged)
 		return staged == ''
 	end, function(data)
 		return #(data.staged or {}) == 0
-	end, 'dispatch u should unstage one.txt')
+	end, 'status u should unstage one.txt')
 
-	vim.api.nvim_feedkeys(vim.keycode 'S', 't', false)
-	registry.open_dispatch(sbuf)
+	vim.api.nvim_feedkeys(vim.keycode 'S', 'xt', false)
 	wait_status_state(function(staged)
 		return staged:find('one.txt', 1, true) ~= nil and staged:find('two.txt', 1, true) ~= nil
 	end, function(data)
 		return #(data.staged or {}) == 2
-	end, 'dispatch S should stage all')
+	end, 'status S should stage all')
 
-	vim.api.nvim_feedkeys(vim.keycode 'U', 't', false)
-	registry.open_dispatch(sbuf)
+	vim.api.nvim_feedkeys(vim.keycode 'U', 'xt', false)
 	wait_status_state(function(staged)
 		return staged == ''
 	end, function(data)
 		return #(data.staged or {}) == 0
-	end, 'dispatch U should unstage all')
+	end, 'status U should unstage all')
 
-	-- Process log (`$`) and Output buffer register `?` and `!`.
+	-- Process log (`$`) and Output buffer list `?` and `!` in their centered help float.
 	local pbuf = process.open(canon)
 	local p_seen = {}
 	for _, entry in ipairs(registry.buffer_entries(pbuf)) do
 		p_seen[entry.lhs] = entry
 	end
+	local phwin, phbuf = help.open(pbuf)
+	local phtext = table.concat(vim.api.nvim_buf_get_lines(phbuf, 0, -1, false), '\n')
 	for _, entry in ipairs(require('better_git.keymaps').get(pbuf)) do
 		assert(p_seen[entry.lhs], 'Process registry missing ' .. entry.lhs)
+		assert(phtext:find(entry.lhs, 1, true), 'Process help missing key ' .. entry.lhs)
 	end
 	assert(p_seen['!'] and p_seen['?'])
+	vim.api.nvim_win_close(phwin, true)
 
 	local obuf = run.show_output(canon, 'git status', { 'clean' }, { ok = true, code = 0 })
 	local o_seen = {}
 	for _, entry in ipairs(registry.buffer_entries(obuf)) do
 		o_seen[entry.lhs] = entry
 	end
+	local ohwin, ohbuf = help.open(obuf)
+	local ohtext = table.concat(vim.api.nvim_buf_get_lines(ohbuf, 0, -1, false), '\n')
 	for _, entry in ipairs(require('better_git.keymaps').get(obuf)) do
 		assert(o_seen[entry.lhs], 'Output registry missing ' .. entry.lhs)
+		assert(ohtext:find(entry.lhs, 1, true), 'Output help missing key ' .. entry.lhs)
 	end
 	assert(o_seen['!'] and o_seen['?'])
+	vim.api.nvim_win_close(ohwin, true)
 end
 
 local ok, err = xpcall(function()
 	test_menu_store()
 	test_registry_and_which_key_menus()
 	test_run_git()
-	test_e2e_views_dispatch()
+	test_e2e_views_help()
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')
