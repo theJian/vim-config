@@ -1382,6 +1382,15 @@ local function install_keymaps(st)
 			group = 'Actions',
 		},
 		{
+			lhs = '!',
+			rhs = function()
+				require('better_git.run').prompt(st.root)
+			end,
+			desc = 'Run git command',
+			group = 'Actions',
+			nowait = true,
+		},
+		{
 			lhs = '$',
 			rhs = function()
 				process.open(st.root)
