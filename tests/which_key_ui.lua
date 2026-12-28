@@ -16,14 +16,32 @@ local function input(keys, wait)
 end
 local function popup()
 	return lua [[
-		for _, win in ipairs(vim.api.nvim_list_wins()) do
-			local buf = vim.api.nvim_win_get_buf(win)
-			if vim.bo[buf].filetype == 'which-key' then
-				return { lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false),
-					config = vim.api.nvim_win_get_config(win), current = win == vim.api.nvim_get_current_win() }
-			end
+		local api = vim.api
+		for _, b in ipairs(api.nvim_list_bufs()) do
+			assert(vim.bo[b].filetype ~= 'which-key', 'unexpected which-key scratch buffer')
 		end
-		return false
+		local ui2 = require('vim._core.ui2')
+		if not (ui2.msg and ui2.cfg.enable and ui2.wins and api.nvim_win_is_valid(ui2.wins.dialog)) then
+			return false
+		end
+		local win, buf = ui2.wins.dialog, ui2.bufs.dialog
+		local cfg = api.nvim_win_get_config(win)
+		if cfg.hide then
+			return false
+		end
+		local ns = api.nvim_get_namespaces()['native-which-key']
+		return {
+			lines = api.nvim_buf_get_lines(buf, 0, -1, false),
+			config = cfg,
+			width = api.nvim_win_get_width(win),
+			height = api.nvim_win_get_height(win),
+			current = win == api.nvim_get_current_win(),
+			wrap = api.nvim_get_option_value('wrap', { win = win, scope = 'local' }),
+			winhighlight = api.nvim_get_option_value('winhighlight', { win = win, scope = 'local' }),
+			marks = ns and api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true }) or {},
+			dialog_on_key = ui2.msg.dialog_on_key,
+			ui2_marks = #api.nvim_buf_get_extmarks(buf, ui2.ns, 0, -1, {}),
+		}
 	]]
 end
 local function has(text)
@@ -44,6 +62,14 @@ local function test(name, run)
 	input '<Esc>'
 	lua [[
 		if package.loaded.which_key then require('which_key').disable() end
+		local ui2 = require('vim._core.ui2')
+		if not ui2.msg or not ui2.cfg.enable then
+			ui2.enable({ enable = true })
+		end
+		ui2.cfg.msg.dialog.height = 0.5
+		vim.o.cmdheight = 1
+		vim.o.laststatus = 3
+		vim.o.lazyredraw = false
 		vim.cmd('silent! only!')
 		vim.cmd.enew({ bang = true })
 		vim.g.hit = nil
@@ -75,21 +101,37 @@ end
 local ok, err = pcall(function()
 	call('nvim_ui_attach', 90, 28, { rgb = true })
 	lua('vim.opt.rtp:prepend(...)', root)
+	lua "require('vim._core.ui2').enable({ enable = true })"
 
 	test('prefix delay, nested groups, count and register preservation', function()
 		lua [[
-			_G.saved_open = vim.api.nvim_open_win
+			local ui2 = require('vim._core.ui2')
+			_G.saved_set_pos = ui2.msg.set_pos
 			vim.g.started_at = vim.uv.hrtime()
-			vim.api.nvim_open_win = function(...)
-				vim.g.opened_after = (vim.uv.hrtime() - vim.g.started_at) / 1e6
-				return saved_open(...)
+			ui2.msg.set_pos = function(tgt, ...)
+				if tgt == 'dialog' and not vim.g.opened_after then
+					vim.g.opened_after = (vim.uv.hrtime() - vim.g.started_at) / 1e6
+				end
+				return saved_set_pos(tgt, ...)
 			end
 		]]
 		input('"a3 ', 120)
-		lua 'vim.api.nvim_open_win = saved_open'
+		lua "require('vim._core.ui2').msg.set_pos = saved_set_pos"
 		assert(lua 'return vim.g.opened_after' >= 60, 'popup appeared before timeout')
 		local p = has 'Projects'
 		assert(not p.current and not p.config.focusable)
+		assert(p.wrap == false, 'dialog wrap should be disabled while open')
+		assert(p.winhighlight:find('Normal:MsgArea', 1, true), p.winhighlight)
+		assert(type(p.config.border) == 'table' and p.config.border[2][2] == 'MsgSeparator', vim.inspect(p.config.border))
+		local has_title, has_special = false, false
+		for _, mark in ipairs(p.marks) do
+			if mark[4].hl_group == 'Title' then
+				has_title = true
+			elseif mark[4].hl_group == 'Special' then
+				has_special = true
+			end
+		end
+		assert(has_title and has_special, vim.inspect(p.marks))
 		input 'p'
 		has '<Space>p — Projects'
 		has 'Project action'
@@ -103,16 +145,32 @@ local ok, err = pcall(function()
 	end)
 
 	test('fast input and ordinary typing perform no popup work or mapping scans', function()
+		lua 'require("vim._core.ui2").check_targets()'
+		vim.wait(30)
 		lua [[
-			vim.g.scans, vim.g.opens = 0, 0
+			local ui2 = require('vim._core.ui2')
+			vim.g.scans, vim.g.opens, vim.g.dialog_pos, vim.g.dialog_writes = 0, 0, 0, 0
 			_G.old_getmaps, _G.old_openwin = vim.api.nvim_get_keymap, vim.api.nvim_open_win
+			_G.old_setpos, _G.old_setlines = ui2.msg.set_pos, vim.api.nvim_buf_set_lines
 			vim.api.nvim_get_keymap = function(...) vim.g.scans = vim.g.scans + 1; return old_getmaps(...) end
 			vim.api.nvim_open_win = function(...) vim.g.opens = vim.g.opens + 1; return old_openwin(...) end
+			ui2.msg.set_pos = function(tgt, ...)
+				if tgt == 'dialog' then vim.g.dialog_pos = vim.g.dialog_pos + 1 end
+				return old_setpos(tgt, ...)
+			end
+			vim.api.nvim_buf_set_lines = function(buf, ...)
+				if buf == ui2.bufs.dialog then vim.g.dialog_writes = vim.g.dialog_writes + 1 end
+				return old_setlines(buf, ...)
+			end
 		]]
 		input(' ppiordinary typing<Esc>', 120)
-		local stats = lua 'return {vim.g.scans, vim.g.opens}'
-		lua 'vim.api.nvim_get_keymap, vim.api.nvim_open_win = old_getmaps, old_openwin'
-		assert(vim.deep_equal(stats, { 0, 0 }), vim.inspect(stats))
+		local stats = lua 'return {vim.g.scans, vim.g.opens, vim.g.dialog_pos, vim.g.dialog_writes}'
+		lua [[
+			local ui2 = require('vim._core.ui2')
+			vim.api.nvim_get_keymap, vim.api.nvim_open_win = old_getmaps, old_openwin
+			ui2.msg.set_pos, vim.api.nvim_buf_set_lines = old_setpos, old_setlines
+		]]
+		assert(vim.deep_equal(stats, { 0, 0, 0, 0 }), vim.inspect(stats))
 	end)
 
 	test('Escape and Ctrl-C close cleanly', function()
@@ -314,7 +372,8 @@ local ok, err = pcall(function()
 			setup_wk({max_height=4})
 		]]
 		input('<F6>', 120)
-		has '[1/'
+		local paged = has '[1/'
+		assert(paged.dialog_on_key == nil and paged.ui2_marks == 0, vim.inspect(paged))
 		input '<C-d>'
 		has '[2/'
 		input '<C-u>'
@@ -322,9 +381,22 @@ local ok, err = pcall(function()
 		call('nvim_ui_try_resize', 35, 12)
 		vim.wait(50)
 		local p = has '[1/'
-		assert(p.config.width <= 35 and p.config.height <= 4)
+		assert(p.width <= 35 and p.height <= 4, vim.inspect { width = p.width, height = p.height })
+		assert(p.dialog_on_key == nil and p.ui2_marks == 0, vim.inspect(p))
+		input '<Esc>'
+		call('nvim_ui_try_resize', 90, 28)
+		vim.wait(50)
+		lua [[
+			require('vim._core.ui2').cfg.msg.dialog.height = 0.25
+			setup_wk({max_height=20})
+		]]
+		input('<F6>', 120)
+		local capped = has '[1/'
+		assert(capped.height <= 7 and capped.dialog_on_key == nil and capped.ui2_marks == 0, vim.inspect(capped))
 		input '<Esc>'
 		lua [[
+			require('vim._core.ui2').cfg.msg.dialog.height = 0.5
+			setup_wk({max_height=4})
 			vim.keymap.set('n','<F6><C-d>','<Cmd>let g:hit="conflict"<CR>',{buffer=true,desc='Mapped paging key'})
 			require('which_key').refresh()
 		]]
@@ -380,20 +452,125 @@ local ok, err = pcall(function()
 
 	test('ui2 and lazy redraw keep hints visible without taking focus', function()
 		lua [[
-			require('vim._core.ui2').enable({})
+			vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'one', 'two', 'three', 'four' })
+			vim.keymap.set('x', '<leader>yy', 'y', { buffer = true, desc = 'Yank selection' })
+			require('which_key').refresh()
+			vim.cmd.split()
 			vim.o.lazyredraw=true
 			vim.o.cmdheight=0
 			vim.o.laststatus=3
 			vim.g.editwin=vim.api.nvim_get_current_win()
+			vim.g.wins_before = {}
+			for _, win in ipairs(vim.api.nvim_list_wins()) do
+				if vim.api.nvim_win_get_config(win).relative == '' then
+					vim.g.wins_before[win] = {
+						height = vim.api.nvim_win_get_height(win),
+						cursor = vim.api.nvim_win_get_cursor(win),
+					}
+				end
+			end
 		]]
-		input(' p', 120)
-		local p = has 'Project action'
+		input('Vj ', 120)
+		local p = has 'mappings'
 		assert(not p.current)
 		assert(lua 'return vim.api.nvim_get_current_win()==vim.g.editwin')
+		assert(lua 'return vim.o.cmdheight == 0')
+		input 'y'
+		has 'Yank selection'
+		local unchanged = lua [[
+			for win, before in pairs(vim.g.wins_before) do
+				if vim.api.nvim_win_get_height(win) ~= before.height
+					or not vim.deep_equal(vim.api.nvim_win_get_cursor(win), before.cursor) then
+					return false
+				end
+			end
+			return vim.api.nvim_get_mode().mode == 'V'
+		]]
+		assert(unchanged, 'editing layout, cursor, or visual mode changed while open')
 		input '<Esc>'
 		assert(not popup())
+		local after_ok = lua [[
+			for win, before in pairs(vim.g.wins_before) do
+				if vim.api.nvim_win_get_height(win) ~= before.height
+					or not vim.deep_equal(vim.api.nvim_win_get_cursor(win), before.cursor) then
+					return false
+				end
+			end
+			return vim.o.cmdheight == 0
+		]]
+		assert(after_ok, 'editing layout, cursor, or cmdheight changed after close')
 		input ' pp'
 		assert(type(lua 'return vim.g.hit') == 'table')
+	end)
+
+	test('dialog cleanup, disable preservation, and native confirm interoperability', function()
+		local function assert_dialog_clean()
+			local state = lua [[
+				local api = vim.api
+				local ui2 = require('vim._core.ui2')
+				local win, buf = ui2.wins.dialog, ui2.bufs.dialog
+				local ns = api.nvim_get_namespaces()['native-which-key']
+				return {
+					win_valid = api.nvim_win_is_valid(win),
+					buf_valid = api.nvim_buf_is_valid(buf),
+					hide = api.nvim_win_get_config(win).hide,
+					wrap = api.nvim_get_option_value('wrap', { win = win, scope = 'local' }),
+					lines = api.nvim_buf_get_lines(buf, 0, -1, false),
+					marks = ns and #api.nvim_buf_get_extmarks(buf, ns, 0, -1, {}) or 0,
+				}
+			]]
+			assert(state.win_valid and state.buf_valid, vim.inspect(state))
+			assert(state.hide == true and state.wrap == true, vim.inspect(state))
+			assert(vim.deep_equal(state.lines, { '' }) and state.marks == 0, vim.inspect(state))
+		end
+
+		input(' p', 120)
+		has 'Project action'
+		input '<Esc>'
+		assert_dialog_clean()
+
+		input(' pp', 120)
+		assert(type(lua 'return vim.g.hit') == 'table')
+		assert_dialog_clean()
+
+		input(' p', 120)
+		has 'Project action'
+		lua "require('which_key').disable()"
+		vim.wait(40)
+		assert_dialog_clean()
+
+		lua [[
+			vim.g.confirm_res = nil
+			vim.schedule(function()
+				vim.g.confirm_res = vim.fn.confirm('Save changes?', '&Yes\n&No')
+			end)
+		]]
+		vim.wait(80)
+		local confirm_state = has 'Save changes?'
+		assert(confirm_state.wrap == true, vim.inspect(confirm_state))
+		input 'y'
+		vim.wait(40)
+		assert(lua 'return vim.g.confirm_res' == 1)
+		assert(not popup())
+	end)
+
+	test('disabled ui2 reports clear error without hanging', function()
+		lua [[
+			require('vim._core.ui2').enable({ enable = false })
+			_G.wk_errors = {}
+			_G.orig_notify = vim.notify
+			vim.notify = function(msg, level)
+				_G.wk_errors[#_G.wk_errors + 1] = { msg = msg, level = level }
+			end
+		]]
+		input(' p', 120)
+		local errors = lua 'return _G.wk_errors'
+		lua 'vim.notify = orig_notify'
+		assert(#errors >= 1, 'expected error notification when ui2 is disabled')
+		assert(errors[1].level == vim.log.levels.ERROR, vim.inspect(errors))
+		assert(errors[1].msg:find('vim._core.ui2', 1, true), vim.inspect(errors))
+		input 'iok<Esc>'
+		assert(lua 'return vim.api.nvim_get_current_line()' == 'ok')
 	end)
 end)
 vim.fn.jobstop(child)
