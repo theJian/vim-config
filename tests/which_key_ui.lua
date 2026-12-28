@@ -395,6 +395,73 @@ local ok, err = pcall(function()
 		input ' pp'
 		assert(type(lua 'return vim.g.hit') == 'table')
 	end)
+
+	test('programmatic grouped menu uses non-focusable float, toggles switches, navigates submenus, and resizes', function()
+		lua [[
+			local wk = require('which_key')
+			vim.g.menu_flag = false
+			vim.g.menu_hit = nil
+			vim.g.editwin = vim.api.nvim_get_current_win()
+			vim.g.tabs_before = #vim.api.nvim_list_tabpages()
+			vim.g.wins_before = #vim.api.nvim_list_wins()
+			wk.register('test_menu', {
+				title = 'Commit',
+				arguments = {
+					{
+						key = '-f',
+						kind = 'switch',
+						label = 'Force',
+						value = function() return vim.g.menu_flag end,
+						on_toggle = function() vim.g.menu_flag = not vim.g.menu_flag end,
+					},
+				},
+				groups = {
+					{
+						title = 'Create',
+						items = {
+							{ key = 'c', label = 'Commit changes', run = function() vim.g.menu_hit = 'commit' end },
+							{
+								key = 's',
+								label = 'Submenu',
+								submenu = {
+									title = 'Sub',
+									groups = {
+										{
+											title = 'Sub',
+											items = {
+												{ key = 'x', label = 'Sub act', run = function() vim.g.menu_hit = 'sub' end },
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+			vim.schedule(function() wk.open('test_menu') end)
+		]]
+		vim.wait(60)
+		local p = has 'Commit'
+		assert(not p.current and not p.config.focusable)
+		assert(lua 'return vim.api.nvim_get_current_win()==vim.g.editwin')
+		assert(lua 'return #vim.api.nvim_list_tabpages()==vim.g.tabs_before')
+		assert(lua 'return #vim.api.nvim_list_wins()==vim.g.wins_before+1')
+		has '[ ] Force'
+		input '-f'
+		has '[x] Force'
+		call('nvim_ui_try_resize', 40, 20)
+		vim.wait(40)
+		has '[x] Force'
+		input 's'
+		has 'Sub act'
+		input '<BS>'
+		has 'Commit changes'
+		input '<Esc>'
+		assert(not popup())
+		call('nvim_ui_try_resize', 90, 28)
+		lua "require('which_key').unregister('test_menu')"
+	end)
 end)
 vim.fn.jobstop(child)
 if not ok then
