@@ -5,7 +5,8 @@ BETTER GIT					*better-start-nvim-better-git*
 Better Git (`lua/better_git/`, `:BetterGit`) is a first-party Git client with
 no third-party Neovim plugin dependencies. It provides the lazy-loaded entry
 point, read-only Status buffer, inline structured diffs backed by Rust/`git2`,
-per-repository Process log (`$`), and registry-driven `?` help popup.
+per-repository Process log (`$`), registry-driven `?` help popup, and a
+direct `!` git command runner with a reusable Output scratch buffer.
 
 Part of |better-start-nvim|.
 
@@ -15,6 +16,7 @@ CONTENTS
     Interaction contract	|better-start-nvim-better-git-contract|
     Status buffer		|better-start-nvim-better-git-status|
     Process log			|better-start-nvim-better-git-process|
+    Run git command (!)		|better-start-nvim-better-git-run|
     Verification		|better-start-nvim-better-git-verification|
 
 ==============================================================================
@@ -79,13 +81,14 @@ Common keys in every Better Git buffer ~
 - `gr`		Refresh immediately (mapped with `nowait` so global `gr*` maps
 		do not delay it).
 - `?`		Open help popup listing all mappings of the current buffer.
+- `!`		Prompt for a `git` command in the repository root.
 - `$`		Open the per-repository Process log.
 - `yy`		Copy the value at point (path, full hash, or ref name).
 
 Native keys deliberately re-purposed ~
 
 Safe because Better Git buffers are read-only:
-`$ ? o O q s u S U x`
+`$ ? ! o O q s u S U x`
 
 No other native key may be re-purposed without updating this contract.
 
@@ -227,6 +230,23 @@ Every completed mutating operation emits `User BetterGitChanged` with
 Status buffers and `better_statusline`.
 
 ==============================================================================
+RUN GIT COMMAND (!)			    *better-start-nvim-better-git-run*
+
+Press `!` in any Better Git buffer (Status, Process, or Output) to prompt
+directly for a `git` command line in the repository root (`Git command: `).
+Arguments are split safely in Lua (single/double quotes and backslash escapes,
+no shell) and run asynchronously as `git --no-pager <args>` via argv lists.
+An optional leading `git` token is stripped automatically.
+
+Output opens in a reusable read-only scratch buffer
+(`bettergit://<repo>/Output`, filetype `bettergitoutput`, supporting `q`,
+`yy`, `gr`, `!`, `$`, and `?`) and is recorded in `$` with
+`User BetterGitChanged`. Unclosed quotes or trailing backslashes warn without
+running anything. Better Git uses native Neovim keymaps discovered
+automatically by |better-start-nvim-which-key| alongside `?` for centered key
+help.
+
+==============================================================================
 VERIFICATION			  *better-start-nvim-better-git-verification*
 
 Run from the repository root after `cargo build --release`:
@@ -242,6 +262,7 @@ Run from the repository root after `cargo build --release`:
     nvim --headless -u NONE -i NONE -l tests/better_git_process.lua
     nvim --headless -u NONE -i NONE -l tests/better_git_patch.lua
     nvim --headless -u NONE -i NONE -l tests/better_git_staging.lua
+    nvim --headless -u NONE -i NONE -l tests/better_git_run.lua
     nvim --headless -u NONE -i NONE -l tests/better_git.lua
     nvim --headless -u NONE -i NONE -l tests/better_statusline.lua
     nvim --headless -u NONE -i NONE -c 'helptags doc' -c 'qa'
