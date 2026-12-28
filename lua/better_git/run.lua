@@ -16,6 +16,8 @@ local process = require 'better_git.process'
 local output_buffers = {}
 ---@type table<string, table>
 local output_docs = {}
+---@type table<string, integer>
+local run_seq = {}
 
 local function normalize_repo(repo)
 	if not repo or repo == '' then
@@ -115,7 +117,10 @@ local function build_output_doc(title, output_lines, opts)
 
 	local status_tag = ''
 	local status_hl = 'BetterGitProcessOk'
-	if opts.code ~= nil then
+	if opts.pending then
+		status_tag = '[running] '
+		status_hl = 'BetterGitProcessPending'
+	elseif opts.code ~= nil then
 		status_tag = ('[exit %d] '):format(opts.code)
 		status_hl = opts.ok and 'BetterGitProcessOk' or 'BetterGitProcessError'
 	end
@@ -142,7 +147,7 @@ local function build_output_doc(title, output_lines, opts)
 
 	lines[2] = ''
 	if not output_lines or #output_lines == 0 then
-		lines[3] = '(no output)'
+		lines[3] = opts.pending and 'Running…' or '(no output)'
 		hls[#hls + 1] = { 2, 0, #lines[3], 'BetterGitMuted' }
 	else
 		for i = 1, #output_lines do
@@ -168,7 +173,7 @@ end
 ---@param repo string
 ---@param title string
 ---@param output_lines string[]
----@param opts? { ok?: boolean, code?: integer, duration_ms?: number, vertical?: boolean, horizontal?: boolean }
+---@param opts? { ok?: boolean, code?: integer, duration_ms?: number, pending?: boolean, display?: boolean, vertical?: boolean, horizontal?: boolean }
 ---@return integer buf
 function M.show_output(repo, title, output_lines, opts)
 	opts = opts or {}
@@ -254,7 +259,11 @@ function M.show_output(repo, title, output_lines, opts)
 		})
 	end
 
-	panel.display(buf, { vertical = opts.vertical, horizontal = opts.horizontal })
+	local cur_win = api.nvim_get_current_win()
+	local is_float = api.nvim_win_get_config(cur_win).relative ~= ''
+	if opts.display ~= false and not is_float then
+		panel.display(buf, { vertical = opts.vertical, horizontal = opts.horizontal })
+	end
 	panel.render(buf, build_output_doc(title, output_lines, opts), {})
 	return buf
 end
@@ -321,13 +330,26 @@ function M.run_git(repo, cmdline, opts)
 	end
 	local display_cmd = process.format_cmd(display_argv)
 
+	run_seq[key] = (run_seq[key] or 0) + 1
+	local seq = run_seq[key]
+	-- Open/reuse Output immediately with a running header so async completion
+	-- updates in-place instead of hijacking whatever window is active later.
+	local buf = M.show_output(key, display_cmd, {}, { pending = true })
+
 	process.run_cli(key, argv, { label = display_cmd }, function(res)
 		local out_lines = split_result_lines(res.stdout, res.stderr)
-		local buf = M.show_output(key, display_cmd, out_lines, {
+		local final_opts = {
 			ok = res.ok,
 			code = res.code,
 			duration_ms = res.duration_ms,
-		})
+		}
+		if run_seq[key] == seq and output_buffers[key] == buf and api.nvim_buf_is_valid(buf) then
+			output_docs[key] = { title = display_cmd, lines = out_lines, opts = final_opts }
+			panel.render(buf, build_output_doc(display_cmd, out_lines, final_opts), {})
+		end
+		if not res.ok and (not api.nvim_buf_is_valid(buf) or vim.fn.bufwinid(buf) == -1) then
+			vim.notify(process.format_error(display_cmd, res), vim.log.levels.WARN)
+		end
 		if opts.on_done then
 			opts.on_done(res, buf)
 		end

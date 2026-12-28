@@ -201,6 +201,59 @@ local function test_run_git_and_views()
 	assert(out_lines2[4] == '\t1\t0\tfile.txt', 'tabs in output must be preserved and CR stripped: ' .. vim.inspect(out_lines2[4]))
 	api.nvim_buf_delete(out_buf2, { force = true })
 
+	-- Output opens immediately in [running] state and does not hijack a code buffer on completion.
+	local code_buf = api.nvim_create_buf(true, false)
+	api.nvim_buf_set_lines(code_buf, 0, -1, false, { 'local x = 1' })
+	local bg_done = false
+	local bg_buf
+	run.run_git(repo, 'log -n 1 --format=%s', {
+		on_done = function(_, buf)
+			bg_buf = buf
+			bg_done = true
+		end,
+	})
+	local running_buf = vim.fn.bufnr('bettergit://' .. canon .. '/Output')
+	assert(running_buf ~= -1 and api.nvim_buf_is_valid(running_buf))
+	local running_header = api.nvim_buf_get_lines(running_buf, 0, 1, false)[1]
+	assert(running_header:find('[running]', 1, true), 'expected [running] header immediately: ' .. vim.inspect(running_header))
+	api.nvim_set_current_buf(code_buf)
+	assert(
+		vim.wait(5000, function()
+			return bg_done
+		end),
+		'background run_git timed out'
+	)
+	assert(api.nvim_get_current_buf() == code_buf, 'async completion must not hijack code buffer')
+	assert(bg_buf == running_buf)
+	local bg_text = table.concat(api.nvim_buf_get_lines(bg_buf, 0, -1, false), '\n')
+	assert(bg_text:find('[exit 0]', 1, true) and bg_text:find('first commit', 1, true))
+
+	-- Opening `?` help float while a command runs (and direct show_output in a float) never hijacks the float.
+	local float_done = false
+	run.run_git(repo, 'log -n 1 --format=%s', {
+		on_done = function()
+			float_done = true
+		end,
+	})
+	local hwin, hbuf = help.open(running_buf)
+	assert(api.nvim_get_current_win() == hwin and vim.bo[hbuf].filetype == 'bettergithelp')
+	assert(
+		vim.wait(5000, function()
+			return float_done
+		end),
+		'float run_git timed out'
+	)
+	assert(api.nvim_get_current_win() == hwin and api.nvim_get_current_buf() == hbuf, 'completion must not hijack float')
+	local float_bg_text = table.concat(api.nvim_buf_get_lines(running_buf, 0, -1, false), '\n')
+	assert(float_bg_text:find('[exit 0]', 1, true) and float_bg_text:find('first commit', 1, true))
+
+	run.show_output(canon, 'git status', { 'float-safe' }, { ok = true, code = 0 })
+	assert(api.nvim_get_current_win() == hwin and api.nvim_get_current_buf() == hbuf, 'show_output must not hijack float')
+	assert(table.concat(api.nvim_buf_get_lines(running_buf, 0, -1, false), '\n'):find('float-safe', 1, true))
+	api.nvim_win_close(hwin, true)
+	api.nvim_buf_delete(running_buf, { force = true })
+	api.nvim_buf_delete(code_buf, { force = true })
+
 	local pbuf = process.open(canon)
 	assert_help_lists_bang(pbuf, 'Process')
 
