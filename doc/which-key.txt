@@ -82,6 +82,41 @@ disable()                              *better-start-nvim-which-key-disable()*
     Cancel the panel and remove owned triggers, autocommands, and scratch
     resources. Preserve mappings that have replaced an owned trigger.
 
+register({id}, {spec})                *better-start-nvim-which-key-register()*
+    Register a reusable programmatic menu spec under {id}. {spec} may be a
+    table or a function returning a table.
+
+unregister({id})                    *better-start-nvim-which-key-unregister()*
+    Remove a programmatic menu spec previously registered under {id}.
+
+get_menu({id})                        *better-start-nvim-which-key-get-menu()*
+    Return the registered menu spec for {id}, or nil.
+
+open({menu}, [{opts}])                    *better-start-nvim-which-key-open()*
+    Open a programmatic grouped/transient menu in the same non-focusable
+    bottom float without creating splits, new tabpages, or buffer keymaps.
+    {menu} may be a registered id, a spec table, or a function returning a
+    spec table. {opts} accepts ctx, stack, and page.
+
+    Menu specs support:
+    - title (string or fun(ctx): string) and optional prefix (safe no-op if
+      pressed at top level when not otherwise bound).
+    - arguments: list rendered first under "Arguments", with kind = 'switch'
+      (displays [x]/[ ], calls on_toggle(ctx), redraws in place) or
+      kind = 'option' (displays current value or "(unset)", closes the float,
+      prompts via single-line vim.ui.input, calls on_set(value, ctx), and
+      reopens the menu).
+    - groups: list of { title, items }, flowing into columns on wide windows
+      and stacking on narrow windows with Unicode display-width alignment.
+      Items support static or live label/desc functions, multi-key chords
+      (e.g. "-f", "gr", "<S-Tab>"), submenu (reopens parent on <BS>), and
+      run(ctx) (closes float first).
+
+    <Esc> and <C-c> cancel any menu, and q cancels at top level when q is not
+    bound as an item. <BS> pops a pending chord token or returns to the parent
+    submenu. <C-d> and <C-u> paginate when multiple pages exist. Fast buffered
+    key chords drain via getcharstr(0) without flashing the float.
+
 Refreshes are coalesced after startup, buffer entry, filetype setup, LSP
 attach/detach, script sourcing, and package changes. Opening a prefix also
 refreshes its index. An open panel keeps its opening snapshot; execution uses
