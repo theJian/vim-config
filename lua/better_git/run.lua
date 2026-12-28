@@ -146,7 +146,7 @@ local function build_output_doc(title, output_lines, opts)
 		hls[#hls + 1] = { 2, 0, #lines[3], 'BetterGitMuted' }
 	else
 		for i = 1, #output_lines do
-			local text = path_lib.display(output_lines[i])
+			local text = (tostring(output_lines[i] or ''):gsub('\r', ''):gsub('\n', '\\n'))
 			local lno = #lines + 1
 			lines[lno] = text
 			nodes[#nodes + 1] = {

@@ -173,10 +173,14 @@ local function test_run_git_and_views()
 	assert_help_lists_bang(out_buf, 'Output')
 
 	-- Buffer wipeout cleans up state and re-opening recreates cleanly.
+	-- Tabs in output lines stay literal while `\r` is stripped (headers keep path_lib.display).
 	api.nvim_buf_delete(out_buf, { force = true })
-	local out_buf2 = run.show_output(canon, 'git status', { 'recreated' }, { ok = true, code = 0 })
+	local out_buf2 = run.show_output(canon, 'git log\t--numstat', { 'recreated', '\t1\t0\tfile.txt\r' }, { ok = true, code = 0 })
 	assert(api.nvim_buf_is_valid(out_buf2) and out_buf2 ~= out_buf)
-	assert(table.concat(api.nvim_buf_get_lines(out_buf2, 0, -1, false), '\n'):find('recreated', 1, true))
+	local out_lines2 = api.nvim_buf_get_lines(out_buf2, 0, -1, false)
+	assert(out_lines2[1]:find('git log\\t--numstat', 1, true), 'title should remain single-line escaped')
+	assert(out_lines2[3] == 'recreated')
+	assert(out_lines2[4] == '\t1\t0\tfile.txt', 'tabs in output must be preserved and CR stripped: ' .. vim.inspect(out_lines2[4]))
 	api.nvim_buf_delete(out_buf2, { force = true })
 
 	local pbuf = process.open(canon)
