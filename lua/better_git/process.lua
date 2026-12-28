@@ -348,6 +348,15 @@ function M.open(repo, opts)
 				group = 'Actions',
 			},
 			{
+				lhs = '!',
+				rhs = function()
+					require('better_git.run').prompt(key)
+				end,
+				desc = 'Run git command',
+				group = 'Actions',
+				nowait = true,
+			},
+			{
 				lhs = '?',
 				rhs = function()
 					help.open(buf)
