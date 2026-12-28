@@ -64,11 +64,22 @@ local function mode()
 end
 
 local function hide()
+	if not state.dialog_open then
+		return
+	end
+	state.dialog_open = false
+	local saved_wrap = state.saved_wrap
+	state.saved_wrap = nil
 	if ui2.bufs and api.nvim_buf_is_valid(ui2.bufs.dialog) then
 		api.nvim_buf_clear_namespace(ui2.bufs.dialog, ns, 0, -1)
 		api.nvim_buf_set_lines(ui2.bufs.dialog, 0, -1, false, {})
 	end
 	if ui2.wins and api.nvim_win_is_valid(ui2.wins.dialog) then
+		if saved_wrap ~= nil then
+			vim._with({ noautocmd = true }, function()
+				api.nvim_set_option_value('wrap', saved_wrap, { win = ui2.wins.dialog, scope = 'local' })
+			end)
+		end
 		api.nvim_win_set_config(ui2.wins.dialog, { hide = true })
 	end
 end
@@ -182,6 +193,7 @@ local function dialog_max_height()
 end
 
 local function render(active, node)
+	assert(ui2.msg and ui2.cfg.enable, "enable require('vim._core.ui2').enable({}) before using which_key")
 	local items = entries(node, active.prefix)
 	local max_lines = math.min(state.opts.max_height, dialog_max_height(), vim.o.lines - math.max(1, vim.o.cmdheight) - 2)
 	if #items == 0 or max_lines < 2 or vim.o.columns < 10 then
@@ -227,6 +239,10 @@ local function render(active, node)
 		lines[#lines + 1] = line
 	end
 	local buf, win = ui2.bufs.dialog, ui2.wins.dialog
+	if not state.dialog_open then
+		state.saved_wrap = api.nvim_get_option_value('wrap', { win = win, scope = 'local' })
+		state.dialog_open = true
+	end
 	-- Disable wrap before set_pos('dialog') so text height counts one row per line.
 	vim._with({ noautocmd = true }, function()
 		api.nvim_set_option_value('wrap', false, { win = win, scope = 'local' })
@@ -282,7 +298,7 @@ function M.refresh()
 		return
 	end
 	local buf = api.nvim_get_current_buf()
-	if buf == state.buf then
+	if ui2.bufs and buf == ui2.bufs.dialog then
 		return
 	end
 	detach(buf)
