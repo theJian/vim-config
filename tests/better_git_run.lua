@@ -66,6 +66,16 @@ local function test_split_argv()
 	assert(bad2 == nil and err2 and err2:find('double quote', 1, true))
 	local bad3, err3 = run.split_argv 'log trailing\\'
 	assert(bad3 == nil and err3 and err3:find('backslash', 1, true))
+
+	-- process.format_cmd quotes empty strings and special chars and round-trips through split_argv.
+	local sample = { 'git', 'commit', '-m', 'fix bug', '--grep', '', 'a"b', "c'd", 'e\\f', '$x', '`y`' }
+	local formatted = process.format_cmd(sample)
+	assert(formatted:find('"fix bug"', 1, true), formatted)
+	assert(formatted:find("''", 1, true), formatted)
+	-- Note: `$x` and `` `y` `` have no whitespace/quotes/backslash so format_cmd leaves them unquoted.
+	assert(vim.deep_equal(run.split_argv(formatted), sample), formatted)
+	local with_space_special = { 'git', 'echo', 'a $b `c` "d" \\e' }
+	assert(vim.deep_equal(run.split_argv(process.format_cmd(with_space_special)), with_space_special))
 end
 
 local function test_run_git_and_views()
@@ -154,11 +164,14 @@ local function test_run_git_and_views()
 	assert(#process.entries(canon) >= 1 and process.entries(canon)[1].label:find('log -n 1', 1, true))
 	assert(#api.nvim_list_tabpages() == tabs_before)
 
-	-- Re-running reuses the same Output buffer.
+	-- Re-running reuses the same Output buffer and preserves quoting / empty args in header, $, and yy.
 	local done_second = false
-	run.run_git(repo, 'status --short', {
+	local expected_cmd = [[git log -n 1 --grep '' "--format=%h %s"]]
+	local quoted_buf
+	run.run_git(repo, [[log -n 1 --grep '' --format="%h %s"]], {
 		on_done = function(_, buf)
 			assert(buf == out_buf, 'Output buffer should be reused')
+			quoted_buf = buf
 			done_second = true
 		end,
 	})
@@ -168,6 +181,11 @@ local function test_run_git_and_views()
 		end),
 		'second run_git timed out'
 	)
+	local qheader = api.nvim_buf_get_lines(quoted_buf, 0, 1, false)[1]
+	assert(qheader:find(expected_cmd, 1, true), 'unexpected Output header: ' .. vim.inspect(qheader))
+	assert(process.entries(canon)[1].label == expected_cmd, 'unexpected Process label: ' .. vim.inspect(process.entries(canon)[1].label))
+	api.nvim_win_set_cursor(0, { 1, 0 })
+	assert(require('lib.panel').copy_at_point(quoted_buf) == expected_cmd)
 
 	-- Help lists `!` and `?` in Output, Process, and Status buffers.
 	assert_help_lists_bang(out_buf, 'Output')

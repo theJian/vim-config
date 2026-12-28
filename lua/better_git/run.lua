@@ -314,10 +314,12 @@ function M.run_git(repo, cmdline, opts)
 	end
 
 	local argv = { 'git', '--no-pager' }
+	local display_argv = { 'git' }
 	for i = 1, #parsed do
 		argv[#argv + 1] = parsed[i]
+		display_argv[#display_argv + 1] = parsed[i]
 	end
-	local display_cmd = 'git ' .. table.concat(parsed, ' ')
+	local display_cmd = process.format_cmd(display_argv)
 
 	process.run_cli(key, argv, { label = display_cmd }, function(res)
 		local out_lines = split_result_lines(res.stdout, res.stderr)

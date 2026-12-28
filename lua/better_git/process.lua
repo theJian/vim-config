@@ -36,11 +36,20 @@ local function emit_changed(repo)
 	})
 end
 
-local function format_cmd(argv)
+---Format an argv list into a readable, re-runnable command string.
+---Quotes empty strings as `''` and arguments containing whitespace, quotes,
+---or backslashes so `run.split_argv` and POSIX shells round-trip them cleanly.
+---@param argv string[]
+---@return string
+function M.format_cmd(argv)
 	local parts = {}
-	for _, arg in ipairs(argv) do
-		if arg:find('[%s"\']') then
-			parts[#parts + 1] = ('%q'):format(arg)
+	for i = 1, #argv do
+		local arg = argv[i]
+		if arg == '' then
+			parts[#parts + 1] = "''"
+		elseif arg:find('[%s"\'\\]') then
+			local escaped = arg:gsub('[\\"$`]', '\\%0')
+			parts[#parts + 1] = '"' .. escaped .. '"'
 		else
 			parts[#parts + 1] = arg
 		end
@@ -196,7 +205,7 @@ function M.run_cli(repo, argv, opts, cb)
 	local entry = {
 		id = next_id,
 		kind = 'cli',
-		label = opts.label or format_cmd(argv),
+		label = opts.label or M.format_cmd(argv),
 		pending = true,
 		ok = false,
 		code = nil,
