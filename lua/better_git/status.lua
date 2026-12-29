@@ -1206,7 +1206,17 @@ function M.refresh(root, opts)
 				return
 			end
 			local render_snap = not first_render and snap or nil
-			if render_snap and st.pending_cursor_fallback then
+			if st.pending_cursor_top then
+				st.pending_cursor_top = nil
+				if render_snap then
+					render_snap.cursor_id = nil
+					render_snap.cursor_fallback_ids = nil
+					render_snap.cursor_line = 1
+					render_snap.cursor_col = 0
+				else
+					render_snap = { cursor_line = 1, cursor_col = 0, folded_ids = {} }
+				end
+			elseif render_snap and st.pending_cursor_fallback then
 				render_snap.cursor_fallback_ids = st.pending_cursor_fallback
 				st.pending_cursor_fallback = nil
 			end
@@ -1365,6 +1375,54 @@ local function install_keymaps(st)
 			group = 'Actions',
 		},
 		{
+			lhs = 'cc',
+			rhs = function()
+				require('better_git.commit').commit(st)
+			end,
+			desc = 'Commit',
+			group = 'Commit',
+		},
+		{
+			lhs = 'ce',
+			rhs = function()
+				require('better_git.commit').extend(st)
+			end,
+			desc = 'Extend HEAD',
+			group = 'Commit',
+		},
+		{
+			lhs = 'ca',
+			rhs = function()
+				require('better_git.commit').amend(st)
+			end,
+			desc = 'Amend HEAD',
+			group = 'Commit',
+		},
+		{
+			lhs = 'cw',
+			rhs = function()
+				require('better_git.commit').reword(st)
+			end,
+			desc = 'Reword HEAD',
+			group = 'Commit',
+		},
+		{
+			lhs = 'cf',
+			rhs = function()
+				require('better_git.commit').fixup(st)
+			end,
+			desc = 'Fixup commit',
+			group = 'Commit',
+		},
+		{
+			lhs = 'cs',
+			rhs = function()
+				require('better_git.commit').squash(st)
+			end,
+			desc = 'Squash commit',
+			group = 'Commit',
+		},
+		{
 			lhs = 'gr',
 			rhs = function()
 				M.refresh(st.root)
@@ -1444,7 +1502,17 @@ local function open_for_root(root, opts)
 			st.pending_cursor_fallback = ids
 		end
 		repos[root] = st
+		vim.b[buf].which_key_allow_unsafe = { 'c', 'd', 'r' }
+		vim.b[buf].which_key_groups = { c = 'Commit' }
 		install_keymaps(st)
+		local wk = package.loaded.which_key
+		if wk and type(wk.refresh) == 'function' then
+			vim.schedule(function()
+				if api.nvim_buf_is_valid(buf) and api.nvim_get_current_buf() == buf then
+					wk.refresh()
+				end
+			end)
+		end
 		api.nvim_create_autocmd('BufWipeout', {
 			buffer = buf,
 			once = true,
@@ -1511,6 +1579,15 @@ end
 ---@return table?
 function M.state(root)
 	return repos[normalize_dir(root)]
+end
+
+---Reset the Status cursor to line 1 on the next refresh (e.g. after committing).
+---@param root string
+function M.request_cursor_top(root)
+	local st = repos[normalize_dir(root)]
+	if st then
+		st.pending_cursor_top = true
+	end
 end
 
 return M

@@ -7,6 +7,7 @@ local group_order = {
 	'Navigation',
 	'Folding',
 	'Actions',
+	'Commit',
 	'Views',
 	'General',
 }
