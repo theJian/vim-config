@@ -167,6 +167,23 @@ diff_file({dir}, {req}, {callback})	  *better-start-nvim-ffi.git.diff_file()*
     `untracked = true` and `staged = false`, regular text files return a
     synthetic `+` hunk (`@@ -0,0 +1,N @@`).
 
+config({dir}, {keys}, {callback})	      *better-start-nvim-ffi.git.config()*
+    Reads repository configuration values for the listed string keys
+    (non-empty, without NUL or newline characters). Returns a map from key
+    name to string value; absent keys are omitted so Lua receives `nil`.
+
+repo_state({dir}, {callback})		  *better-start-nvim-ffi.git.repo_state()*
+    Returns `{ state, merge_head, merge_msg }` describing the repository's
+    current operation state (`"clean"`, `"merge"`, `"revert"`, `"rebase"`,
+    `"rebase_interactive"`, `"rebase_merge"`, etc.), whether `MERGE_HEAD`
+    exists, and the raw `MERGE_MSG` contents when present.
+
+commit_messages({dir}, {opts?}, {callback})
+				     *better-start-nvim-ffi.git.commit_messages()*
+    Walks commits reachable from `HEAD` up to `opts.limit` (default 50).
+    Returns `{ oid, short_oid, subject, message }` entries containing full
+    raw commit messages. Unborn repositories return an empty list.
+
 ==============================================================================
 BOUNDARY AND INTEGRATION		      *better-start-nvim-ffi-boundary*
 
@@ -298,6 +315,32 @@ Encodes a structured single-file diff map using literal path matching
 `untracked != 0`). `old_path` may be NULL or empty. `max_bytes == 0` selects
 the default 256 KiB bound. Includes per-line `eol`, file modes, and
 `is_symlink`/`is_dir`/`mode_only`/`untracked` flags.
+
+ffi_git_config()			       *better-start-nvim-ffi_git_config()*
+>c
+    int32_t ffi_git_config(const char *path, const char *keys, FfiBuf *out);
+<
+Reads newline-separated UTF-8 configuration `keys` from a snapshot of the
+repository's Git config and encodes a MessagePack map omitting absent keys.
+Return codes and ownership follow `ffi_git_discover`.
+
+ffi_git_repo_state()			   *better-start-nvim-ffi_git_repo_state()*
+>c
+    int32_t ffi_git_repo_state(const char *path, FfiBuf *out);
+<
+Encodes `{ state, merge_head, [merge_msg] }` describing `git2::RepositoryState`,
+`MERGE_HEAD` presence, and optional raw `MERGE_MSG` bytes. Return codes and
+ownership follow `ffi_git_discover`.
+
+ffi_git_commit_messages()	      *better-start-nvim-ffi_git_commit_messages()*
+>c
+    int32_t ffi_git_commit_messages(const char *path, size_t limit,
+                                    FfiBuf *out);
+<
+Walks commits reachable from `HEAD` up to `limit` (default 50 when 0) and
+encodes an array of `{ oid, short_oid, subject, message }` maps. Unborn
+repositories yield an empty array. Return codes and ownership follow
+`ffi_git_discover`.
 
 ==============================================================================
 STATUSLINE INTEGRATION			    *better-start-nvim-ffi-statusline*

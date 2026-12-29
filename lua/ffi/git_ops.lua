@@ -36,6 +36,9 @@ local cdef = [[
 		size_t max_bytes,
 		FfiBuf *out
 	);
+	int32_t ffi_git_config(const char *path, const char *keys, FfiBuf *out);
+	int32_t ffi_git_repo_state(const char *path, FfiBuf *out);
+	int32_t ffi_git_commit_messages(const char *path, size_t limit, FfiBuf *out);
 ]]
 
 local required_symbols = {
@@ -46,6 +49,9 @@ local required_symbols = {
 	'ffi_git_stashes',
 	'ffi_git_revwalk',
 	'ffi_git_diff_file',
+	'ffi_git_config',
+	'ffi_git_repo_state',
+	'ffi_git_commit_messages',
 }
 
 local library_path, load_error, native_lib
@@ -97,6 +103,12 @@ local function worker(lib_path, decls, kind, dir, encoded_args)
 			rc = lib.ffi_git_stashes(dir, out)
 		elseif kind == 'revwalk' then
 			rc = lib.ffi_git_revwalk(dir, args.include, args.exclude, args.limit, out)
+		elseif kind == 'config' then
+			rc = lib.ffi_git_config(dir, args.keys, out)
+		elseif kind == 'repo_state' then
+			rc = lib.ffi_git_repo_state(dir, out)
+		elseif kind == 'commit_messages' then
+			rc = lib.ffi_git_commit_messages(dir, args.limit, out)
 		else
 			rc = lib.ffi_git_diff_file(
 				dir,
@@ -233,6 +245,34 @@ function M.diff_file(dir, req, callback)
 		context_lines = math.floor(context_lines),
 		max_bytes = max_bytes,
 	}, callback)
+end
+
+function M.config(dir, keys, callback)
+	assert(type(keys) == 'table' and vim.islist(keys), 'keys must be a list of strings')
+	local cleaned = {}
+	for i = 1, #keys do
+		local key = keys[i]
+		assert(
+			type(key) == 'string' and key ~= '' and not key:find('\0', 1, true) and not key:find('\n', 1, true),
+			'config keys must be non-empty strings without NUL or newline'
+		)
+		cleaned[#cleaned + 1] = key
+	end
+	return enqueue('config', dir, { keys = table.concat(cleaned, '\n') }, callback)
+end
+
+function M.repo_state(dir, callback)
+	return enqueue('repo_state', dir, nil, callback)
+end
+
+function M.commit_messages(dir, opts, callback)
+	if type(opts) == 'function' then
+		callback = opts
+		opts = {}
+	end
+	opts = opts or {}
+	local limit = tonumber(opts.limit) or 0
+	return enqueue('commit_messages', dir, { limit = math.max(0, math.floor(limit)) }, callback)
 end
 
 return M

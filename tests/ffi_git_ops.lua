@@ -374,6 +374,66 @@ local ok, err = xpcall(function()
 	lib.ffi_git_free(empty)
 	assert(lib.ffi_git_discover(nil, empty) == -1)
 	assert(empty[0].ptr == nil and tonumber(empty[0].len) == 0)
+
+	-- 11. config, repo_state, and commit_messages.
+	local meta_repo = temp .. '/meta_repo'
+	vim.fn.mkdir(meta_repo, 'p')
+	git(meta_repo, 'init', '-b', 'main')
+
+	-- Unborn repo yields empty commit_messages and clean state.
+	local empty_msgs, em_err = await_call(git_ffi.commit_messages, meta_repo)
+	assert(not em_err and #empty_msgs == 0, 'unborn repo must return empty commit_messages')
+	local clean_state, cs_err = await_call(git_ffi.repo_state, meta_repo)
+	assert(not cs_err and clean_state.state == 'clean' and clean_state.merge_head == false and clean_state.merge_msg == nil)
+
+	-- Config reads present keys and omits missing keys.
+	git(meta_repo, 'config', 'core.commentChar', ';')
+	git(meta_repo, 'config', 'commit.verbose', 'true')
+	git(meta_repo, 'config', 'user.name', 'Jane Dev')
+	local cfg, cfg_err = await_call(git_ffi.config, meta_repo, {
+		'core.commentChar',
+		'commit.verbose',
+		'user.name',
+		'does.not.exist',
+	})
+	assert(not cfg_err, cfg_err)
+	assert(cfg['core.commentChar'] == ';')
+	assert(cfg['commit.verbose'] == 'true')
+	assert(cfg['user.name'] == 'Jane Dev')
+	assert(cfg['does.not.exist'] == nil)
+	assert(not pcall(git_ffi.config, meta_repo, { 'bad\nkey' }, function() end))
+	assert(not pcall(git_ffi.config, meta_repo, { 'bad\0key' }, function() end))
+
+	-- Multi-line commit messages and limit.
+	write_bytes(meta_repo .. '/a.txt', 'base\n')
+	git(meta_repo, 'add', 'a.txt')
+	git(meta_repo, 'commit', '-m', 'first subject', '-m', 'first body line')
+	write_bytes(meta_repo .. '/a.txt', 'second\n')
+	git(meta_repo, 'add', 'a.txt')
+	git(meta_repo, 'commit', '-m', 'second subject', '-m', 'second body line\n\nSigned-off-by: Jane Dev <j@e.com>')
+
+	local msgs, msgs_err = await_call(git_ffi.commit_messages, meta_repo, { limit = 1 })
+	assert(not msgs_err and #msgs == 1)
+	assert(msgs[1].subject == 'second subject')
+	assert(msgs[1].message:find('second body line', 1, true))
+	assert(msgs[1].message:find('Signed-off-by: Jane Dev <j@e.com>', 1, true))
+	assert(#msgs[1].oid == 40 and #msgs[1].short_oid >= 7)
+
+	local all_msgs, all_err = await_call(git_ffi.commit_messages, meta_repo)
+	assert(not all_err and #all_msgs == 2 and all_msgs[2].subject == 'first subject')
+
+	-- Active merge reports state == 'merge', merge_head == true, and merge_msg.
+	git(meta_repo, 'checkout', '-b', 'side', 'HEAD~1')
+	write_bytes(meta_repo .. '/a.txt', 'side change\n')
+	git(meta_repo, 'add', 'a.txt')
+	git(meta_repo, 'commit', '-m', 'side commit')
+	git(meta_repo, 'checkout', 'main')
+	local mres = vim.system({ 'git', '-C', meta_repo, 'merge', 'side' }, { text = true }):wait()
+	assert(mres.code ~= 0)
+	local mstate, ms_err = await_call(git_ffi.repo_state, meta_repo)
+	assert(not ms_err and mstate.state == 'merge' and mstate.merge_head == true)
+	assert(type(mstate.merge_msg) == 'string' and mstate.merge_msg:find("Merge branch 'side'", 1, true))
+	git(meta_repo, 'merge', '--abort')
 end, debug.traceback)
 
 vim.fn.delete(temp, 'rf')
@@ -381,5 +441,5 @@ if not ok then
 	io.stderr:write(err .. '\n')
 	vim.cmd 'cquit'
 end
-print 'PASS: ffi.git structured primitives (discover, head, changes, stashes, revwalk, diff_file)'
+print 'PASS: ffi.git structured primitives (discover, head, changes, stashes, revwalk, diff_file, config, repo_state, commit_messages)'
 vim.cmd 'qa!'

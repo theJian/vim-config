@@ -191,4 +191,35 @@ function M.diff_file(dir, req, callback)
 	return require('ffi.git_ops').diff_file(dir, req, callback)
 end
 
+---Fetch Git configuration values for the listed `keys` asynchronously.
+---Absent keys are omitted so Lua receives `nil`.
+---@param dir string Directory path.
+---@param keys string[] Configuration key names (e.g. `{ 'core.commentChar' }`).
+---@param callback fun(values?: table<string, string>, error?: string)
+---@return boolean queued
+---@return string? error
+function M.config(dir, keys, callback)
+	return require('ffi.git_ops').config(dir, keys, callback)
+end
+
+---Fetch repository operation state, `MERGE_HEAD` presence, and optional `MERGE_MSG`.
+---@param dir string Directory path.
+---@param callback fun(state?: { state: string, merge_head: boolean, merge_msg?: string }, error?: string)
+---@return boolean queued
+---@return string? error
+function M.repo_state(dir, callback)
+	return require('ffi.git_ops').repo_state(dir, callback)
+end
+
+---Walk recent commits reachable from `HEAD` with full commit messages.
+---Unborn repositories return an empty list.
+---@param dir string Directory path.
+---@param opts? { limit?: integer }|fun(entries?: table[], error?: string)
+---@param callback? fun(entries?: table[], error?: string)
+---@return boolean queued
+---@return string? error
+function M.commit_messages(dir, opts, callback)
+	return require('ffi.git_ops').commit_messages(dir, opts, callback)
+end
+
 return M
