@@ -7,7 +7,8 @@
 //! too small, `-3` on a caught Rust panic). `ffi_git_branch` and
 //! `ffi_git_status` write into caller-owned buffers. Structured queries
 //! (`ffi_git_discover`, `ffi_git_head`, `ffi_git_changes`, `ffi_git_stashes`,
-//! `ffi_git_revwalk`, and `ffi_git_diff_file`) write a Rust-allocated
+//! `ffi_git_revwalk`, `ffi_git_diff_file`, `ffi_git_config`,
+//! `ffi_git_repo_state`, and `ffi_git_commit_messages`) write a Rust-allocated
 //! MessagePack byte slice descriptor into a caller-provided `FfiBuf *out`,
 //! decoded with `vim.mpack.decode` and released with `ffi_git_free`.
 //!
@@ -386,6 +387,88 @@ pub unsafe extern "C" fn ffi_git_diff_file(
             max_bytes,
         )
         .ok()
+    });
+    unsafe { finish_buf(result, out) }
+}
+
+/// Queries Git configuration values for the newline-separated `keys` list and
+/// writes a MessagePack map (omitting absent keys) into `out`. Return codes and
+/// ownership follow `ffi_git_discover`.
+///
+/// # Safety
+/// `path` must point to a readable NUL-terminated filesystem path.
+/// `keys` must point to a readable NUL-terminated UTF-8 string.
+/// `out` and ownership follow `ffi_git_discover`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ffi_git_config(
+    path: *const c_char,
+    keys: *const c_char,
+    out: *mut FfiBuf,
+) -> i32 {
+    if out.is_null() {
+        return LOOKUP_FAILED;
+    }
+    if path.is_null() || keys.is_null() {
+        unsafe { out.write(FfiBuf::EMPTY) };
+        return LOOKUP_FAILED;
+    }
+    let result = catch_unwind(|| {
+        let path = unsafe { CStr::from_ptr(path) };
+        let path = filesystem_path(path).ok()?;
+        let keys_str = unsafe { CStr::from_ptr(keys) }.to_str().ok()?;
+        let key_list: Vec<&str> = keys_str.lines().filter(|s| !s.trim().is_empty()).collect();
+        git::config(path, &key_list).ok()
+    });
+    unsafe { finish_buf(result, out) }
+}
+
+/// Queries the repository operation state, `MERGE_HEAD` presence, and optional
+/// `MERGE_MSG` bytes as MessagePack into `out`. Return codes and ownership
+/// follow `ffi_git_discover`.
+///
+/// # Safety
+/// `path`, `out`, and ownership follow `ffi_git_discover`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ffi_git_repo_state(path: *const c_char, out: *mut FfiBuf) -> i32 {
+    if out.is_null() {
+        return LOOKUP_FAILED;
+    }
+    if path.is_null() {
+        unsafe { out.write(FfiBuf::EMPTY) };
+        return LOOKUP_FAILED;
+    }
+    let result = catch_unwind(|| {
+        let path = unsafe { CStr::from_ptr(path) };
+        let path = filesystem_path(path).ok()?;
+        git::repo_state(path).ok()
+    });
+    unsafe { finish_buf(result, out) }
+}
+
+/// Walks recent commits reachable from `HEAD` up to `limit` (default 50 when 0)
+/// and writes MessagePack `{ oid, short_oid, subject, message }` entries into
+/// `out`. Unborn repositories yield an empty array. Return codes and ownership
+/// follow `ffi_git_discover`.
+///
+/// # Safety
+/// `path`, `out`, and ownership follow `ffi_git_discover`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ffi_git_commit_messages(
+    path: *const c_char,
+    limit: usize,
+    out: *mut FfiBuf,
+) -> i32 {
+    if out.is_null() {
+        return LOOKUP_FAILED;
+    }
+    if path.is_null() {
+        unsafe { out.write(FfiBuf::EMPTY) };
+        return LOOKUP_FAILED;
+    }
+    let result = catch_unwind(|| {
+        let path = unsafe { CStr::from_ptr(path) };
+        let path = filesystem_path(path).ok()?;
+        git::commit_messages(path, limit).ok()
     });
     unsafe { finish_buf(result, out) }
 }
