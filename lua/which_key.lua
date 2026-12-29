@@ -6,14 +6,16 @@
 -- lua/keymaps.lua and their defining modules; native mapping timeouts control
 -- the hint delay configured in lua/options.lua.
 --
--- A trigger shows a panel without taking focus and reads continuation keys.
--- Completed input returns to native mapping resolution with its trigger detached
--- to prevent recursion. SafeState restores triggers after resolution finishes;
--- context changes cancel an open panel.
+-- A trigger renders hints in ui2's dialog window without taking focus and
+-- reads continuation keys. Completed input returns to native mapping
+-- resolution with its trigger detached to prevent recursion. SafeState
+-- restores triggers after resolution finishes; context changes cancel an open
+-- panel.
 --
 -- show(prefix) handles a prefix explicitly, refresh() rediscovers mappings, and
 -- disable() releases owned resources. See :help better-start-nvim-which-key for
 -- options, trigger exclusions, and input semantics.
+local ui2 = require 'vim._core.ui2'
 local M = {}
 local api, fn = vim.api, vim.fn
 local defaults = {
@@ -62,10 +64,24 @@ local function mode()
 end
 
 local function hide()
-	if state.win and api.nvim_win_is_valid(state.win) then
-		api.nvim_win_close(state.win, true)
+	if not state.dialog_open then
+		return
 	end
-	state.win = nil
+	state.dialog_open = false
+	local saved_wrap = state.saved_wrap
+	state.saved_wrap = nil
+	if ui2.bufs and api.nvim_buf_is_valid(ui2.bufs.dialog) then
+		api.nvim_buf_clear_namespace(ui2.bufs.dialog, ns, 0, -1)
+		api.nvim_buf_set_lines(ui2.bufs.dialog, 0, -1, false, {})
+	end
+	if ui2.wins and api.nvim_win_is_valid(ui2.wins.dialog) then
+		if saved_wrap ~= nil then
+			vim._with({ noautocmd = true }, function()
+				api.nvim_set_option_value('wrap', saved_wrap, { win = ui2.wins.dialog, scope = 'local' })
+			end)
+		end
+		api.nvim_win_set_config(ui2.wins.dialog, { hide = true })
+	end
 end
 
 local function cancel()
@@ -170,17 +186,26 @@ local function fit(text, width)
 	return fn.strcharpart(text, 0, lo) .. '…'
 end
 
+local function dialog_max_height()
+	local dialog = ui2.cfg.msg and ui2.cfg.msg.dialog
+	local height = dialog and dialog.height or 0.5
+	return height < 1 and math.ceil(vim.o.lines * height) or math.floor(height)
+end
+
 local function render(active, node)
+	assert(ui2.msg and ui2.cfg.enable, "enable require('vim._core.ui2').enable({}) before using which_key")
 	local items = entries(node, active.prefix)
-	if #items == 0 or vim.o.lines < 5 or vim.o.columns < 10 then
+	local max_lines = math.min(state.opts.max_height, dialog_max_height(), vim.o.lines - math.max(1, vim.o.cmdheight) - 2)
+	if #items == 0 or max_lines < 2 or vim.o.columns < 10 then
 		hide()
 		return
 	end
-	local width = math.max(1, vim.o.columns - 2)
+	ui2.check_targets()
+	local width = math.max(1, vim.o.columns)
 	local cols = math.max(1, math.floor(width / state.opts.min_column_width))
 	cols = math.min(cols, #items)
 	local cell = math.floor(width / cols)
-	local rows = math.min(math.ceil(#items / cols), state.opts.max_height - 1, vim.o.lines - 4)
+	local rows = math.min(math.ceil(#items / cols), max_lines - 1)
 	local size = rows * cols
 	local pages = math.ceil(#items / size)
 	active.page = math.min(active.page or 1, pages)
@@ -213,36 +238,22 @@ local function render(active, node)
 		end
 		lines[#lines + 1] = line
 	end
-	if not state.buf or not api.nvim_buf_is_valid(state.buf) then
-		state.buf = api.nvim_create_buf(false, true)
-		vim.bo[state.buf].bufhidden = 'hide'
-		vim.bo[state.buf].filetype = 'which-key'
+	local buf, win = ui2.bufs.dialog, ui2.wins.dialog
+	if not state.dialog_open then
+		state.saved_wrap = api.nvim_get_option_value('wrap', { win = win, scope = 'local' })
+		state.dialog_open = true
 	end
-	api.nvim_buf_set_lines(state.buf, 0, -1, false, lines)
-	api.nvim_buf_clear_namespace(state.buf, ns, 0, -1)
-	api.nvim_buf_set_extmark(state.buf, ns, 0, 0, { end_row = 1, hl_group = 'Title' })
+	-- Disable wrap before set_pos('dialog') so text height counts one row per line.
+	vim._with({ noautocmd = true }, function()
+		api.nvim_set_option_value('wrap', false, { win = win, scope = 'local' })
+	end)
+	api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+	api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+	api.nvim_buf_set_extmark(buf, ns, 0, 0, { end_row = 1, hl_group = 'Title' })
 	for _, hl in ipairs(highlights) do
-		api.nvim_buf_set_extmark(state.buf, ns, hl[1], hl[2], { end_col = hl[3], hl_group = 'Special' })
+		api.nvim_buf_set_extmark(buf, ns, hl[1], hl[2], { end_col = hl[3], hl_group = 'Special' })
 	end
-	local config = {
-		relative = 'editor',
-		row = math.max(0, vim.o.lines - #lines - math.max(1, vim.o.cmdheight) - 1),
-		col = 1,
-		width = width,
-		height = #lines,
-		style = 'minimal',
-		focusable = false,
-		border = 'none',
-		zindex = 60,
-		noautocmd = true,
-	}
-	if state.win and api.nvim_win_is_valid(state.win) then
-		api.nvim_win_set_config(state.win, config)
-	else
-		state.win = api.nvim_open_win(state.buf, false, config)
-		vim.wo[state.win].winhighlight = 'Normal:NormalFloat'
-		vim.wo[state.win].wrap = false
-	end
+	ui2.msg.set_pos 'dialog'
 	vim.cmd.redraw()
 end
 
@@ -287,7 +298,7 @@ function M.refresh()
 		return
 	end
 	local buf = api.nvim_get_current_buf()
-	if buf == state.buf then
+	if ui2.bufs and buf == ui2.bufs.dialog then
 		return
 	end
 	detach(buf)
@@ -409,9 +420,6 @@ function M.disable()
 	end
 	if state.augroup then
 		api.nvim_del_augroup_by_id(state.augroup)
-	end
-	if state.buf and api.nvim_buf_is_valid(state.buf) then
-		api.nvim_buf_delete(state.buf, { force = true })
 	end
 	state = { caches = {}, generation = state.generation + 1 }
 end

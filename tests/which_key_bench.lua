@@ -10,6 +10,7 @@ local ok, err = pcall(function()
 		'nvim_exec_lua',
 		[[
 		vim.opt.rtp:prepend(...)
+		require('vim._core.ui2').enable({ enable = true })
 		local start=vim.uv.hrtime()
 		local wk=require('which_key')
 		local load_ms=(vim.uv.hrtime()-start)/1e6
