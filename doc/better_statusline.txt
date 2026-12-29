@@ -104,6 +104,11 @@ refresh their caches. All return empty strings before setup. winbar() selects
 Neovim's render target, falling back to the current window if no valid target
 is available; terminals and uncached windows return empty strings.
 
+Buffers may opt out of automatic winbar management by setting
+`b:better_statusline_winbar = false` (leaving `winbar` untouched across
+redraws and events) or override the displayed bar by setting
+`b:better_statusline_winbar` to a statusline format string.
+
 ==============================================================================
 AUTOMATIC UPDATES			*better-start-nvim-statusline-updates*
 

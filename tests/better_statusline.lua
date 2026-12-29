@@ -221,6 +221,23 @@ local ok, err = xpcall(function()
 	settle()
 	assert(vim.wo.winbar == '')
 	vim.cmd.enew()
+	-- Buffer-local custom winbar preservation (`false` hands off, string overrides).
+	local custom_buf = api.nvim_create_buf(false, true)
+	api.nvim_set_current_buf(custom_buf)
+	local custom_win = api.nvim_get_current_win()
+	vim.b[custom_buf].better_statusline_winbar = false
+	vim.wo[custom_win].winbar = ' External Winbar '
+	api.nvim_exec_autocmds('BufEnter', { buffer = custom_buf })
+	api.nvim_exec_autocmds('TextChanged', { buffer = custom_buf })
+	m.refresh()
+	settle()
+	assert(vim.wo[custom_win].winbar == ' External Winbar ', 'false must leave winbar untouched')
+	vim.b[custom_buf].better_statusline_winbar = ' Custom String Bar '
+	m.refresh()
+	settle()
+	contains(bar(custom_win), 'Custom String Bar')
+	api.nvim_buf_delete(custom_buf, { force = true })
+	vim.cmd.enew()
 	api.nvim_set_hl(0, 'WinBar', { fg = '#ffffff', bg = '#000000' })
 	api.nvim_set_hl(0, 'WinBarNC', { fg = '#000000', bg = '#ffffff' })
 	api.nvim_exec_autocmds('ColorScheme', {})

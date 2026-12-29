@@ -301,8 +301,15 @@ end
 
 ---@param win integer
 ---@param buf integer
----@return string format Winbar format, or empty for a terminal.
+---@return string? format Winbar format, empty for a terminal, or nil to leave window winbar untouched.
 local function build_winbar(win, buf)
+	local custom = vim.b[buf].better_statusline_winbar
+	if custom == false then
+		return nil
+	end
+	if type(custom) == 'string' then
+		return custom
+	end
 	local bo = vim.bo[buf]
 	if bo.buftype == 'terminal' or bo.filetype == 'terminal' then
 		return ''
@@ -360,10 +367,13 @@ local function refresh_winbars()
 		---@cast relative string
 		if relative == '' then
 			local buf = api.nvim_win_get_buf(win)
-			winbars[win] = build_winbar(win, buf)
-			local expression = winbars[win] == '' and '' or "%!v:lua.require'better_statusline'.winbar()"
-			if vim.wo[win].winbar ~= expression then
-				vim.wo[win].winbar = expression
+			local bar = build_winbar(win, buf)
+			if bar ~= nil then
+				winbars[win] = bar
+				local expression = bar == '' and '' or "%!v:lua.require'better_statusline'.winbar()"
+				if vim.wo[win].winbar ~= expression then
+					vim.wo[win].winbar = expression
+				end
 			end
 		end
 	end
