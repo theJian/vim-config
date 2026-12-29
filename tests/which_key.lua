@@ -97,6 +97,64 @@ test('wiped buffers release their triggers and setup remains usable', function()
 	wk.setup()
 end)
 
+test('buffer-local unsafe-prefix opt-in and group labels stay isolated', function()
+	local special = vim.api.nvim_get_current_buf()
+	vim.b[special].which_key_allow_unsafe = { 'c', 'd', 'r', '1', '"', '<Esc>', '<C-c>' }
+	vim.b[special].which_key_groups = { c = 'Commit', ['<F6>'] = 'LocalGroup' }
+	for _, lhs in ipairs { 'cc', 'da', 'ra', 'ya', '1a', '"x', '<F6>a' } do
+		map(lhs)
+	end
+	wk.setup { groups = { ['<F6>'] = 'GlobalGroup' } }
+	assert(mapping('c').desc == 'Which-key prefix', 'c should be opted in')
+	assert(mapping('d').desc == 'Which-key prefix', 'd should be opted in')
+	assert(mapping('r').desc == 'Which-key prefix', 'r should be opted in')
+	assert(vim.tbl_isempty(mapping 'y'), 'non-listed unsafe key y must stay unmapped')
+	for _, lhs in ipairs { '1', '"', '<Esc>', '<C-c>' } do
+		assert(vim.tbl_isempty(mapping(lhs)), lhs .. ' must never be opted in')
+	end
+
+	-- Verify rendered panel uses buffer-local group names.
+	local orig_getcharstr = vim.fn.getcharstr
+	local calls = 0
+	vim.fn.getcharstr = function(wait)
+		calls = calls + 1
+		if wait == 0 then
+			return ''
+		end
+		return vim.keycode '<Esc>'
+	end
+	local show_ok, show_err = pcall(function()
+		wk.show 'c'
+		local wk_buf
+		for _, b in ipairs(vim.api.nvim_list_bufs()) do
+			if vim.bo[b].filetype == 'which-key' then
+				wk_buf = b
+				break
+			end
+		end
+		assert(wk_buf, 'expected which-key scratch buffer')
+		local title = vim.api.nvim_buf_get_lines(wk_buf, 0, 1, false)[1]
+		assert(title:find('Commit', 1, true), 'expected Commit title, got: ' .. vim.inspect(title))
+
+		wk.show '<F6>'
+		local f6_title = vim.api.nvim_buf_get_lines(wk_buf, 0, 1, false)[1]
+		assert(f6_title:find('LocalGroup', 1, true), 'buffer-local group must override global: ' .. vim.inspect(f6_title))
+	end)
+	vim.fn.getcharstr = orig_getcharstr
+	assert(show_ok, show_err)
+	assert(calls >= 2)
+
+	-- Another buffer without the variable keeps Normal-mode c/d/r unmapped.
+	vim.cmd.enew()
+	for _, lhs in ipairs { 'cc', 'da', 'ra' } do
+		map(lhs)
+	end
+	wk.refresh()
+	for _, lhs in ipairs { 'c', 'd', 'r' } do
+		assert(vim.tbl_isempty(mapping(lhs)), lhs .. ' must remain unmapped in ordinary buffer')
+	end
+end)
+
 if #failures > 0 then
 	error(table.concat(failures, '\n'))
 end

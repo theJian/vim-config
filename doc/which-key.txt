@@ -105,11 +105,22 @@ root. Exact mappings deeper in a menu return to native resolution, retaining
 their timeout and nowait behavior.
 
 Count digits, register selection, cancellation keys, and Normal-mode d, c, y,
-r, q, and @ entry points are excluded from automatic triggers. Insert,
-command-line, terminal-input, Select, and operator-pending modes receive no
-triggers. Temporary Normal commands entered with <C-o> pass through without
-hints. Internal <Plug> and script-local mappings are hidden; user mappings
-targeting <Plug> remain visible.
+r, q, and @ entry points are excluded from automatic triggers by default.
+Read-only buffers may opt specific Normal-mode d, c, y, r, q, or @ keys in
+with the buffer-local variable `b:which_key_allow_unsafe` (a list such as
+`{ 'c', 'd', 'r' }` or a table map such as `{ c = true }`). Count digits, `"`,
+`<Esc>`, and `<C-c>` remain unconditionally excluded.
+
+Buffers may also set `b:which_key_groups` to a table mapping prefixes in Vim
+key notation to group labels (for example `{ c = 'Commit' }`). Buffer-local
+group labels take precedence over global `groups` passed to `setup()`. Call
+|better-start-nvim-which-key-refresh()| after setting these variables on an
+already-active buffer.
+
+Insert, command-line, terminal-input, Select, and operator-pending modes
+receive no triggers. Temporary Normal commands entered with <C-o> pass through
+without hints. Internal <Plug> and script-local mappings are hidden; user
+mappings targeting <Plug> remain visible.
 
 Completed input is replayed through native mapping resolution, preserving
 counts, registers, selections, recursive mappings, expression mappings, and
