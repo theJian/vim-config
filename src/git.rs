@@ -7,15 +7,16 @@
 
 use git2::{
     Branch, BranchType, Commit, Delta, DiffFindOptions, DiffOptions, Error, ErrorCode, FileMode,
-    ObjectType, Oid, Patch, Repository, Sort, Status, StatusOptions,
+    ObjectType, Oid, Patch, Repository, RepositoryState, Sort, Status, StatusOptions,
 };
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
 const DEFAULT_MAX_REVWALK: usize = 500;
+const DEFAULT_MAX_COMMIT_MESSAGES: usize = 50;
 const DEFAULT_MAX_DIFF_BYTES: usize = 256 * 1024;
 const BINARY_SNIFF_BYTES: usize = 8000;
 
@@ -1063,4 +1064,108 @@ pub(crate) fn diff_file(
         total_lines,
         hunks,
     })
+}
+
+#[derive(Serialize)]
+struct RepoStateInfo {
+    state: &'static str,
+    merge_head: bool,
+    #[serde(skip_serializing_if = "Option::is_none", with = "serde_bytes")]
+    merge_msg: Option<Vec<u8>>,
+}
+
+#[derive(Serialize)]
+struct CommitMessageEntry {
+    oid: String,
+    #[serde(with = "serde_bytes")]
+    short_oid: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    subject: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    message: Vec<u8>,
+}
+
+fn repository_state_name(state: RepositoryState) -> &'static str {
+    match state {
+        RepositoryState::Clean => "clean",
+        RepositoryState::Merge => "merge",
+        RepositoryState::Revert => "revert",
+        RepositoryState::RevertSequence => "revert_sequence",
+        RepositoryState::CherryPick => "cherry_pick",
+        RepositoryState::CherryPickSequence => "cherry_pick_sequence",
+        RepositoryState::Bisect => "bisect",
+        RepositoryState::Rebase => "rebase",
+        RepositoryState::RebaseInteractive => "rebase_interactive",
+        RepositoryState::RebaseMerge => "rebase_merge",
+        RepositoryState::ApplyMailbox => "apply_mailbox",
+        RepositoryState::ApplyMailboxOrRebase => "apply_mailbox_or_rebase",
+    }
+}
+
+pub(crate) fn config(directory: &Path, keys: &[&str]) -> Result<Vec<u8>, Error> {
+    let repo = Repository::discover(directory)?;
+    let snapshot = repo.config()?.snapshot()?;
+    let mut map = BTreeMap::new();
+    for key in keys {
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(value) = snapshot.get_string(trimmed) {
+            map.insert(trimmed.to_string(), value);
+        }
+    }
+    encode(&map)
+}
+
+pub(crate) fn repo_state(directory: &Path) -> Result<Vec<u8>, Error> {
+    let repo = Repository::discover(directory)?;
+    let git_dir = repo.path();
+    let merge_head = git_dir.join("MERGE_HEAD").exists();
+    let merge_msg = std::fs::read(git_dir.join("MERGE_MSG")).ok();
+    encode(&RepoStateInfo {
+        state: repository_state_name(repo.state()),
+        merge_head,
+        merge_msg,
+    })
+}
+
+pub(crate) fn commit_messages(directory: &Path, limit: usize) -> Result<Vec<u8>, Error> {
+    let repo = Repository::discover(directory)?;
+    let head_oid = match repo.head() {
+        Ok(head) => match head.peel(ObjectType::Commit).ok().map(|obj| obj.id()) {
+            Some(oid) => oid,
+            None => return encode(&Vec::<CommitMessageEntry>::new()),
+        },
+        Err(err) if err.code() == ErrorCode::UnbornBranch => {
+            return encode(&Vec::<CommitMessageEntry>::new());
+        }
+        Err(err) => return Err(err),
+    };
+
+    let max_items = if limit == 0 {
+        DEFAULT_MAX_COMMIT_MESSAGES
+    } else {
+        limit
+    };
+    let mut walk = repo.revwalk()?;
+    walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
+    walk.push(head_oid)?;
+
+    let mut entries = Vec::new();
+    for item in walk.take(max_items) {
+        let Ok(oid) = item else {
+            break;
+        };
+        let Ok(commit) = repo.find_commit(oid) else {
+            continue;
+        };
+        entries.push(CommitMessageEntry {
+            oid: oid.to_string(),
+            short_oid: short_oid(&repo, oid),
+            subject: commit_summary_bytes(&commit),
+            message: commit.message_bytes().to_vec(),
+        });
+    }
+    encode(&entries)
 }
