@@ -235,6 +235,69 @@ local function test_unexpected_close_and_only_window()
 	assert(wait_git2() == 0, 'finish after <C-w>o must succeed without E444')
 	assert(git('log', '-n', '1', '--format=%s') == 'after only')
 	assert(api.nvim_get_current_buf() == origin_buf, 'return_buf restored after last-window finish')
+
+	-- :bd -> Keep editing preserves draft and keymaps; <C-c><C-c> commits it.
+	vim.fn.writefile({ 'x', 'y', 'bd-keep' }, repo .. '/x.txt')
+	git('add', 'x.txt')
+	choice_queue = { 'Keep editing' }
+	vim.ui.select = function(items, opts, cb)
+		prompts[#prompts + 1] = { items = items, prompt = opts.prompt }
+		cb(table.remove(choice_queue, 1))
+	end
+	local sess3, wait_git3 = run_git_with_editor(repo, { 'commit' }, {
+		repo = repo,
+		label = 'commit',
+		return_buf = origin_buf,
+	})
+	api.nvim_set_current_win(sess3.win)
+	api.nvim_buf_set_lines(sess3.buf, 0, 1, false, { 'survives bd keep' })
+	vim.bo[sess3.buf].modified = false
+	vim.cmd 'bd'
+	wait_for(function()
+		return sess3.win ~= nil and api.nvim_win_is_valid(sess3.win) and api.nvim_buf_is_loaded(sess3.buf)
+	end, 'Keep editing after :bd must reopen loaded editor buffer')
+	assert(api.nvim_buf_get_lines(sess3.buf, 0, 1, false)[1] == 'survives bd keep', 'draft must survive :bd')
+	api.nvim_set_current_win(sess3.win)
+	api.nvim_feedkeys(vim.keycode '<C-c><C-c>', 'mx', false)
+	assert(wait_git3() == 0, 'finish after :bd -> Keep editing must succeed')
+	assert(git('log', '-n', '1', '--format=%s') == 'survives bd keep')
+
+	-- :bd -> Finish commit writes the snapshotted draft rather than an empty message.
+	vim.fn.writefile({ 'x', 'y', 'bd-keep', 'bd-fin' }, repo .. '/x.txt')
+	git('add', 'x.txt')
+	choice_queue = { 'Finish commit' }
+	local sess4, wait_git4 = run_git_with_editor(repo, { 'commit' }, {
+		repo = repo,
+		label = 'commit',
+		return_buf = origin_buf,
+	})
+	api.nvim_set_current_win(sess4.win)
+	api.nvim_buf_set_lines(sess4.buf, 0, 1, false, { 'survives bd finish' })
+	vim.bo[sess4.buf].modified = false
+	vim.cmd 'bd'
+	assert(wait_git4() == 0, ':bd -> Finish commit must commit snapshotted draft')
+	assert(git('log', '-n', '1', '--format=%s') == 'survives bd finish')
+
+	-- <C-w>o followed by :bd in sole window prompts and aborts cleanly without hanging.
+	vim.fn.writefile({ 'x', 'y', 'bd-keep', 'bd-fin', 'bd-only' }, repo .. '/x.txt')
+	git('add', 'x.txt')
+	choice_queue = { 'Abort commit' }
+	local sess5, wait_git5 = run_git_with_editor(repo, { 'commit' }, {
+		repo = repo,
+		label = 'commit',
+		return_buf = origin_buf,
+	})
+	api.nvim_set_current_win(sess5.win)
+	vim.cmd 'only'
+	wait_for(function()
+		return #api.nvim_list_wins() == 1
+	end, 'expected single window after :only')
+	api.nvim_buf_set_lines(sess5.buf, 0, 1, false, { 'sole window bd abort' })
+	vim.bo[sess5.buf].modified = false
+	vim.cmd 'bd'
+	assert(wait_git5() ~= 0, 'sole-window :bd -> Abort commit must exit non-zero')
+	assert(git('log', '-n', '1', '--format=%s') == 'survives bd finish')
+	vim.ui.select = orig_select
 end
 
 local function test_non_commit_flow_annotated_tag()

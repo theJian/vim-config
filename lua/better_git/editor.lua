@@ -24,7 +24,7 @@ local function sh_quote(value)
 end
 
 local function make_session_dir(id)
-	local dir = ('/tmp/bg-ed-%d-%d'):format(vim.fn.getpid(), id)
+	local dir = ('%s-bg-ed-%d'):format(vim.fn.tempname(), id)
 	vim.fn.delete(dir, 'rf')
 	vim.fn.mkdir(dir, 'p', tonumber('700', 8))
 	return dir
@@ -191,6 +191,9 @@ function M.start(opts)
 		resolved = false,
 		aborted = false,
 		closing_internally = false,
+		prompting_close = false,
+		reopening = false,
+		last_lines = nil,
 		wrote_in_tick = false,
 		finish_in_tick = false,
 		abort_in_tick = false,
@@ -286,13 +289,20 @@ function M.start(opts)
 		end
 	end
 
+	local function snapshot_lines(buf)
+		if buf and api.nvim_buf_is_valid(buf) and api.nvim_buf_is_loaded(buf) then
+			session.last_lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+		end
+	end
+
 	function session.save()
 		local buf = session.buf
 		local target = session.target_path
-		if not buf or not api.nvim_buf_is_valid(buf) or not target then
+		if not buf or not api.nvim_buf_is_valid(buf) or not api.nvim_buf_is_loaded(buf) or not target then
 			return false
 		end
 		local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+		session.last_lines = lines
 		local ok, err = write_target_lines(target, lines)
 		if not ok then
 			vim.notify('Failed to write ' .. label .. ' file: ' .. tostring(err), vim.log.levels.ERROR)
@@ -310,16 +320,19 @@ function M.start(opts)
 		local buf = session.buf
 		local target = session.target_path
 		local lines = {}
-		if buf and api.nvim_buf_is_valid(buf) then
+		if buf and api.nvim_buf_is_valid(buf) and api.nvim_buf_is_loaded(buf) then
 			lines = api.nvim_buf_get_lines(buf, 0, -1, false)
-			if target then
-				local ok, err = write_target_lines(target, lines)
-				if not ok then
-					vim.notify('Failed to write ' .. label .. ' file: ' .. tostring(err), vim.log.levels.ERROR)
-					return
-				end
-			end
+			session.last_lines = lines
 			vim.bo[buf].modified = false
+		elseif session.last_lines then
+			lines = session.last_lines
+		end
+		if target then
+			local ok, err = write_target_lines(target, lines)
+			if not ok then
+				vim.notify('Failed to write ' .. label .. ' file: ' .. tostring(err), vim.log.levels.ERROR)
+				return
+			end
 		end
 		session.resolved = true
 		session.aborted = false
@@ -382,6 +395,50 @@ function M.start(opts)
 		return win
 	end
 
+	local setup_editor_buffer
+
+	local function prompt_unexpected_close()
+		if session.resolved or session.closing_internally or session.prompting_close then
+			return
+		end
+		session.prompting_close = true
+		-- Window closed or buffer unloaded via :q, :close, :bd, <C-w>q, <C-w>c, etc. Ask the user.
+		vim.schedule(function()
+			session.prompting_close = false
+			if session.resolved then
+				return
+			end
+			local keep = 'Keep editing'
+			local fin = 'Finish ' .. label
+			local abt = 'Abort ' .. label
+			vim.ui.select({ keep, fin, abt }, { prompt = 'Editor window closed:' }, function(choice)
+				if session.resolved then
+					return
+				end
+				if choice == fin then
+					session.finish()
+				elseif choice == abt then
+					session.abort()
+				elseif session.buf and api.nvim_buf_is_valid(session.buf) and api.nvim_buf_is_loaded(session.buf) then
+					open_editor_window(session.buf, true)
+				else
+					local saved = session.last_lines or { '' }
+					session.reopening = true
+					local new_buf = setup_editor_buffer(saved, session.target_path, true)
+					local win = open_editor_window(new_buf, true)
+					if opts.on_open then
+						opts.on_open(new_buf, win, session.target_path, session)
+					end
+					if api.nvim_buf_is_valid(new_buf) then
+						api.nvim_buf_set_lines(new_buf, 0, -1, false, saved)
+						vim.bo[new_buf].modified = true
+					end
+					session.reopening = false
+				end
+			end)
+		end)
+	end
+
 	local function install_buffer_hooks(buf)
 		local aug = api.nvim_create_augroup('BetterGitEditor_' .. tostring(id), { clear = true })
 		session.augroup = aug
@@ -427,6 +484,7 @@ function M.start(opts)
 				if not closed_win or closed_win ~= session.win then
 					return
 				end
+				snapshot_lines(buf)
 				session.win = nil
 				if session.finish_in_tick or session.wrote_in_tick then
 					session.finish()
@@ -436,27 +494,30 @@ function M.start(opts)
 					session.abort()
 					return
 				end
-				-- Window closed via :q, :close, <C-w>q, <C-w>c, etc. Ask the user.
-				vim.schedule(function()
-					if session.resolved then
-						return
-					end
-					local keep = 'Keep editing'
-					local fin = 'Finish ' .. label
-					local abt = 'Abort ' .. label
-					vim.ui.select({ keep, fin, abt }, { prompt = 'Editor window closed:' }, function(choice)
-						if session.resolved then
-							return
-						end
-						if choice == fin then
-							session.finish()
-						elseif choice == abt then
-							session.abort()
-						elseif session.buf and api.nvim_buf_is_valid(session.buf) then
-							open_editor_window(session.buf, true)
-						end
-					end)
-				end)
+				prompt_unexpected_close()
+			end,
+		})
+
+		api.nvim_create_autocmd('BufUnload', {
+			group = aug,
+			buffer = buf,
+			callback = function()
+				if session.resolved or session.closing_internally then
+					return
+				end
+				snapshot_lines(buf)
+				if session.abort_in_tick then
+					session.abort()
+					return
+				end
+				if session.finish_in_tick or session.wrote_in_tick then
+					session.finish()
+					return
+				end
+				if session.win and api.nvim_win_is_valid(session.win) and api.nvim_win_get_buf(session.win) == buf then
+					session.win = nil
+				end
+				prompt_unexpected_close()
 			end,
 		})
 
@@ -465,7 +526,7 @@ function M.start(opts)
 			buffer = buf,
 			once = true,
 			callback = function()
-				if session.resolved or session.closing_internally then
+				if session.resolved or session.closing_internally or session.prompting_close then
 					return
 				end
 				if session.abort_in_tick then
@@ -490,16 +551,19 @@ function M.start(opts)
 		vim.keymap.set({ 'n', 'i' }, '<C-c><C-k>', abort_rhs, { buffer = buf, silent = true, desc = 'Abort ' .. label })
 	end
 
-	local function open_for_target(target_path)
-		if session.resolved then
-			reply(1)
-			return
+	setup_editor_buffer = function(lines, target_path, reopening)
+		local buf_name = ('bettergit://%s/Edit/%d'):format(repo, id)
+		if reopening then
+			local existing = vim.fn.bufnr(buf_name)
+			if existing ~= -1 and api.nvim_buf_is_valid(existing) then
+				local prev = session.closing_internally
+				session.closing_internally = true
+				pcall(api.nvim_buf_delete, existing, { force = true })
+				session.closing_internally = prev
+			end
 		end
-		session.target_path = target_path
-		local lines = read_target_lines(target_path)
-
 		local buf = api.nvim_create_buf(false, true)
-		api.nvim_buf_set_name(buf, ('bettergit://%s/Edit/%d'):format(repo, id))
+		api.nvim_buf_set_name(buf, buf_name)
 		-- `acwrite` keeps lua/autocmds.lua auto-save from firing on InsertLeave/TextChanged
 		-- and routes explicit `:w` through BufWriteCmd so drafts save without finishing.
 		vim.bo[buf].buftype = 'acwrite'
@@ -512,15 +576,28 @@ function M.start(opts)
 		vim.b[buf].better_statusline_winbar = false
 
 		api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+		session.last_lines = lines
 		vim.bo[buf].modified = false
 		session.buf = buf
+		session.target_path = target_path
 
 		install_buffer_hooks(buf)
+		return buf
+	end
+
+	local function open_for_target(target_path)
+		if session.resolved then
+			reply(1)
+			return
+		end
+		local lines = read_target_lines(target_path)
+		local buf = setup_editor_buffer(lines, target_path, false)
 		local win = open_editor_window(buf, false)
 		if opts.on_open then
 			opts.on_open(buf, win, target_path, session)
 		end
 		if api.nvim_buf_is_valid(buf) then
+			session.last_lines = api.nvim_buf_get_lines(buf, 0, -1, false)
 			vim.bo[buf].modified = false
 		end
 	end
