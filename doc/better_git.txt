@@ -15,6 +15,7 @@ CONTENTS
     Commands and entry		|better-start-nvim-better-git-commands|
     Interaction contract	|better-start-nvim-better-git-contract|
     Status buffer		|better-start-nvim-better-git-status|
+    Commit			|better-start-nvim-better-git-commit|
     Process log			|better-start-nvim-better-git-process|
     Run git command (!)		|better-start-nvim-better-git-run|
     Verification		|better-start-nvim-better-git-verification|
@@ -53,6 +54,16 @@ Better Git buffers are read-only special buffers (`buftype=nofile`,
 Buffers are unlisted, use `bettergit*` filetypes, and are named
 `bettergit://<repo>/<View>`. Long lines do not wrap (`nowrap`) so `zh`/`zl`
 horizontal scrolling remains usable.
+
+The commit message editor is the sole editable Better Git buffer
+(`buftype=acwrite`, `filetype=gitcommit`, `bufhidden=hide`, named
+`bettergit://<repo>/Edit/<id>`) so auto-save never finishes a commit by
+accident.
+
+Read-only Better Git buffers opt Normal-mode `c`, `d`, and `r` into
+|better-start-nvim-which-key| via `b:which_key_allow_unsafe` and register
+buffer-local group labels via `b:which_key_groups` (for example `c` ->
+`Commit`), leaving ordinary file buffers unchanged.
 
 Never mapped by Better Git ~
 
@@ -215,6 +226,78 @@ Cursor position (same section, file, hunk, or diff line, or nearest neighbour)
 and fold states survive refreshes.
 
 ==============================================================================
+COMMIT					*better-start-nvim-better-git-commit*
+
+From the Status buffer, the `c` prefix (`which_key` group `Commit`) provides
+direct two-key commit chords:
+
+- `cc`		Commit staged changes (opens editor and staged-diff companion).
+- `ce`		Extend `HEAD` with staged changes (keeps message, no editor).
+- `ca`		Amend `HEAD` with staged changes and edit the message.
+- `cw`		Reword `HEAD` message only (`--only`, ignores staged changes,
+		omits the staged-diff companion).
+- `cf`		Create a `fixup!` commit targeting the commit at point (or a
+		picker of recent commits when not on a commit row).
+- `cs`		Create a `squash!` commit targeting the commit at point (or a
+		picker), opening the editor and staged-diff companion.
+
+Set `vim.g.better_git_defaults = { commit = { '--signoff' } }` to append extra
+flags to commit invocations (for example `'--signoff'` or `'--verbose'`). Use
+`!` for rare one-off flags such as `--no-verify`, `--allow-empty`, `--author`,
+`--gpg-sign`, or `--reset-author`.
+
+Commit message editor and companion diff ~
+
+Git's own editor flow is routed back into the current Neovim instance over a
+private temp-directory mailbox (`lua/better_git/editor.lua` and
+`lua/better_git/editor_client.lua`) with no nested Neovim UI. The editor opens
+below Status (honoring `splitbelow`, never opening a tab) with a winbar
+showing finish and abort keys (preserved by |better-start-nvim-statusline|
+via `b:better_statusline_winbar = false`).
+
+For `cc`, `ca`, and `cs` (including when `commit.verbose` is active), a
+read-only, foldable staged-diff companion (`bettergit://<repo>/CommitDiff`,
+filetype `bettergitdiff`, supporting `<Tab>`, `<S-Tab>`, `]]`/`[[`, `]c`/`[c`,
+`yy`, `?`, and `q`) opens beside the editor and closes with it.
+
+Editor keys:
+- `:wq`, `ZZ`, `<C-c><C-c>` (Normal/Insert)	Finish commit.
+- `:q!`, `ZQ`, `<C-c><C-k>` (Normal/Insert)	Abort commit.
+- `:w`						Save draft without finishing.
+- `<M-p>` / `<M-n>` (Normal/Insert)		Cycle session history and
+						recent repository commits
+						without touching comments.
+- `<C-c><C-s>` (Normal/Insert)			Insert `Signed-off-by`
+						idempotently above comments.
+- `<C-c><C-t>` (Normal/Insert)			Prompt for `Key: Value` and
+						insert trailer above comments.
+
+Closing the editor window in any other way prompts with `Keep editing` first,
+then `Finish commit` and `Abort commit`. Using `<C-w>o` closes other windows
+without aborting and still allows finishing or aborting cleanly.
+
+Safety, history, and edge cases ~
+
+- Nothing staged: `cc` (when no merge is in progress) offers `Cancel`,
+  `Stage all and commit`, or `Allow empty commit`. `ce`, `cf`, and `cs` offer
+  to stage all when unstaged/untracked changes exist, or notify when clean.
+- Already-pushed `HEAD`: `ce`, `ca`, and `cw` show a non-blocking warning
+  notification (and `[ALREADY PUSHED]` in the editor winbar for `ca`/`cw`).
+- Failed commits (for example rejecting hooks): full output is recorded in `$`,
+  and the submitted message is kept in `<M-p>` history and automatically
+  pre-filled on the next `cc` (unless completing a merge with `MERGE_MSG`).
+- Respects `core.commentChar` (including `auto`), `core.commentString`, and
+  `commit.verbose` scissors lines.
+- Handles unborn repositories (`cc` creates the initial commit; amend/fixup
+  chords warn), bare repositories, empty messages, and active merges
+  (`MERGE_HEAD` / `MERGE_MSG`).
+- If non-interactive commit execution fails with a GPG/pinentry/TTY error,
+  Better Git retries in a bottom terminal split (never a tab) reusing the
+  written message, logs the outcome in `$`, and refreshes Status.
+- After a successful commit, Status refreshes with the cursor at line 1 so the
+  new commit appears in `Recent commits`.
+
+==============================================================================
 PROCESS LOG			       *better-start-nvim-better-git-process*
 
 Buffer name: `bettergit://<repo>/Process`, filetype `bettergitprocess`.
@@ -263,6 +346,8 @@ Run from the repository root after `cargo build --release`:
     nvim --headless -u NONE -i NONE -l tests/better_git_patch.lua
     nvim --headless -u NONE -i NONE -l tests/better_git_staging.lua
     nvim --headless -u NONE -i NONE -l tests/better_git_run.lua
+    nvim --headless -u NONE -i NONE -l tests/better_git_editor.lua
+    nvim --headless -u NONE -i NONE -l tests/better_git_commit.lua
     nvim --headless -u NONE -i NONE -l tests/better_git.lua
     nvim --headless -u NONE -i NONE -l tests/better_statusline.lua
     nvim --headless -u NONE -i NONE -c 'helptags doc' -c 'qa'
