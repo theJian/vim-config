@@ -135,8 +135,23 @@ local function run_in_terminal(root, argv, label, tmpfile, submitted_msg, status
 	vim.bo[term_buf].bufhidden = 'wipe'
 	vim.bo[term_buf].swapfile = false
 
+	local function close_term_win()
+		pcall(vim.cmd, 'stopinsert')
+		if api.nvim_win_is_valid(term_win) then
+			local tab = api.nvim_win_get_tabpage(term_win)
+			if #api.nvim_tabpage_list_wins(tab) > 1 then
+				pcall(api.nvim_win_close, term_win, true)
+			elseif return_buf and api.nvim_buf_is_valid(return_buf) then
+				pcall(api.nvim_win_set_buf, term_win, return_buf)
+			end
+		end
+		if status_win and api.nvim_win_is_valid(status_win) then
+			pcall(api.nvim_set_current_win, status_win)
+		end
+	end
+
 	local finished = false
-	vim.fn.jobstart(argv, {
+	local job_id = vim.fn.jobstart(argv, {
 		cwd = root,
 		term = true,
 		on_exit = function(_, code)
@@ -155,17 +170,7 @@ local function run_in_terminal(root, argv, label, tmpfile, submitted_msg, status
 					error = (not ok) and ('Exited with code ' .. tostring(code)) or nil,
 					notify = false,
 				})
-				if api.nvim_win_is_valid(term_win) then
-					local tab = api.nvim_win_get_tabpage(term_win)
-					if #api.nvim_tabpage_list_wins(tab) > 1 then
-						pcall(api.nvim_win_close, term_win, true)
-					elseif return_buf and api.nvim_buf_is_valid(return_buf) then
-						pcall(api.nvim_win_set_buf, term_win, return_buf)
-					end
-				end
-				if status_win and api.nvim_win_is_valid(status_win) then
-					pcall(api.nvim_set_current_win, status_win)
-				end
+				close_term_win()
 				if ok then
 					commit_msg.clear_failed(root)
 					if submitted_msg and submitted_msg ~= '' then
@@ -180,6 +185,24 @@ local function run_in_terminal(root, argv, label, tmpfile, submitted_msg, status
 			end)
 		end,
 	})
+	if job_id <= 0 then
+		if tmpfile then
+			pcall(vim.uv.fs_unlink, tmpfile)
+		end
+		close_term_win()
+		process.record_native(root, label .. ' (terminal)', {
+			ok = false,
+			error = 'Failed to start terminal job',
+			notify = false,
+		})
+		if submitted_msg and submitted_msg ~= '' then
+			commit_msg.set_failed(root, submitted_msg)
+		end
+		notify('Failed to start terminal for GPG signing', vim.log.levels.ERROR)
+		emit_changed(root)
+		return
+	end
+	pcall(vim.cmd, 'startinsert')
 end
 
 local function gather_context(root, include_messages, cb)
@@ -317,7 +340,14 @@ local function execute_commit(st, ctx, spec)
 		if M.is_gpg_tty_error(combined) then
 			local tmpfile
 			if spec.use_editor and submitted_msg ~= '' then
-				tmpfile = write_temp_message(submitted_msg)
+				local werr
+				tmpfile, werr = write_temp_message(submitted_msg)
+				if not tmpfile then
+					commit_msg.set_failed(root, submitted_msg)
+					notify('Failed to write temporary commit message: ' .. tostring(werr), vim.log.levels.ERROR)
+					emit_changed(root)
+					return
+				end
 			end
 			local retry_argv = build_retry_argv(args, tmpfile)
 			notify('Signing requires a TTY — retrying in terminal split', vim.log.levels.INFO)
@@ -355,7 +385,7 @@ local function execute_commit(st, ctx, spec)
 		open_companion = spec.show_companion and function(ewin)
 			return commit_diff.open(root, ewin)
 		end or nil,
-		on_open = function(buf)
+		on_open = function(buf, _, _, s)
 			local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
 			comment_prefix = commit_msg.resolve_comment_prefix(lines, ctx.config)
 			commit_msg.attach(buf, {
@@ -364,7 +394,7 @@ local function execute_commit(st, ctx, spec)
 				config = ctx.config,
 				repo_commits = ctx.messages,
 			})
-			if spec.restore_failed and not is_merge then
+			if spec.restore_failed and not is_merge and not (s and s.reopening) then
 				local failed = commit_msg.peek_failed(root)
 				if failed and failed ~= '' then
 					commit_msg.set_message(buf, failed, comment_prefix)
