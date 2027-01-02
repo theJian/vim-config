@@ -386,6 +386,19 @@ local ok, err = xpcall(function()
 	local clean_state, cs_err = await_call(git_ffi.repo_state, meta_repo)
 	assert(not cs_err and clean_state.state == 'clean' and clean_state.merge_head == false and clean_state.merge_msg == nil)
 
+	-- Config respects GIT_CONFIG_GLOBAL=/dev/null and GIT_CONFIG_SYSTEM=/dev/null.
+	local isolated_cfg, iso_err = await_call(git_ffi.config, meta_repo, {
+		'core.commentChar',
+		'commit.verbose',
+		'user.name',
+		'user.email',
+	})
+	assert(not iso_err, iso_err)
+	assert(isolated_cfg['core.commentChar'] == nil)
+	assert(isolated_cfg['commit.verbose'] == nil)
+	assert(isolated_cfg['user.name'] == nil)
+	assert(isolated_cfg['user.email'] == nil)
+
 	-- Config reads present keys and omits missing keys.
 	git(meta_repo, 'config', 'core.commentChar', ';')
 	git(meta_repo, 'config', 'commit.verbose', 'true')
@@ -403,6 +416,28 @@ local ok, err = xpcall(function()
 	assert(cfg['does.not.exist'] == nil)
 	assert(not pcall(git_ffi.config, meta_repo, { 'bad\nkey' }, function() end))
 	assert(not pcall(git_ffi.config, meta_repo, { 'bad\0key' }, function() end))
+
+	-- Config honors custom GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM precedence.
+	local custom_global = temp .. '/custom.gitconfig'
+	local custom_system = temp .. '/custom.systemconfig'
+	write_bytes(custom_global, '[user]\n\tname = Env Global User\n\temail = env@example.com\n[core]\n\tcommentChar = @\n')
+	write_bytes(custom_system, '[user]\n\temail = sys@example.com\n[commit]\n\ttemplate = /tmp/sys-template\n')
+	vim.env.GIT_CONFIG_GLOBAL = custom_global
+	vim.env.GIT_CONFIG_SYSTEM = custom_system
+	local env_ok, env_cfg, env_err = pcall(await_call, git_ffi.config, meta_repo, {
+		'core.commentChar',
+		'user.name',
+		'user.email',
+		'commit.template',
+	})
+	vim.env.GIT_CONFIG_GLOBAL = '/dev/null'
+	vim.env.GIT_CONFIG_SYSTEM = '/dev/null'
+	assert(env_ok, env_cfg)
+	assert(not env_err, env_err)
+	assert(env_cfg['core.commentChar'] == ';')
+	assert(env_cfg['user.name'] == 'Jane Dev')
+	assert(env_cfg['user.email'] == 'env@example.com')
+	assert(env_cfg['commit.template'] == '/tmp/sys-template')
 
 	-- Multi-line commit messages and limit.
 	write_bytes(meta_repo .. '/a.txt', 'base\n')

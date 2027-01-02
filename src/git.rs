@@ -6,11 +6,13 @@
 //! plain `nil` instead of `vim.NIL` and using `serde_bytes` for raw byte fields).
 
 use git2::{
-    Branch, BranchType, Commit, Delta, DiffFindOptions, DiffOptions, Error, ErrorCode, FileMode,
-    ObjectType, Oid, Patch, Repository, RepositoryState, Sort, Status, StatusOptions,
+    Branch, BranchType, Commit, Config, ConfigLevel, Delta, DiffFindOptions, DiffOptions, Error,
+    ErrorCode, FileMode, ObjectType, Oid, Patch, Repository, RepositoryState, Sort, Status,
+    StatusOptions,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -1102,9 +1104,85 @@ fn repository_state_name(state: RepositoryState) -> &'static str {
     }
 }
 
+fn is_null_config_path(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        path == Path::new("/dev/null")
+    }
+    #[cfg(windows)]
+    {
+        path.to_str().is_some_and(|s| s.eq_ignore_ascii_case("NUL"))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn is_git_env_bool_true(value: Option<&OsStr>) -> bool {
+    let Some(raw) = value.and_then(|v| v.to_str()) else {
+        return false;
+    };
+    let trimmed = raw.trim().to_ascii_lowercase();
+    match trimmed.as_str() {
+        "1" | "true" | "yes" | "on" => true,
+        "" | "0" | "false" | "no" | "off" => false,
+        _ => trimmed.parse::<i64>().map(|n| n != 0).unwrap_or(false),
+    }
+}
+
+fn open_repo_config(repo: &Repository) -> Result<Config, Error> {
+    let env_global = std::env::var_os("GIT_CONFIG_GLOBAL");
+    let env_system = std::env::var_os("GIT_CONFIG_SYSTEM");
+    let env_nosystem = std::env::var_os("GIT_CONFIG_NOSYSTEM");
+    if env_global.is_none() && env_system.is_none() && env_nosystem.is_none() {
+        return repo.config();
+    }
+
+    let mut cfg = Config::new()?;
+    // Layer files in Git's precedence order (System < XDG < Global < Local < Worktree).
+    if let Some(path) = env_system {
+        if !path.is_empty() && !is_null_config_path(Path::new(&path)) {
+            cfg.add_file(Path::new(&path), ConfigLevel::System, false)?;
+        }
+    } else if !is_git_env_bool_true(env_nosystem.as_deref())
+        && let Ok(path) = Config::find_system()
+    {
+        let _ = cfg.add_file(&path, ConfigLevel::System, false);
+    }
+
+    if let Some(path) = env_global {
+        if !path.is_empty() && !is_null_config_path(Path::new(&path)) {
+            cfg.add_file(Path::new(&path), ConfigLevel::Global, false)?;
+        }
+    } else {
+        if let Ok(path) = Config::find_xdg() {
+            let _ = cfg.add_file(&path, ConfigLevel::XDG, false);
+        }
+        if let Ok(path) = Config::find_global() {
+            let _ = cfg.add_file(&path, ConfigLevel::Global, false);
+        }
+    }
+
+    let local_path = repo.commondir().join("config");
+    if local_path.exists() {
+        cfg.add_file(&local_path, ConfigLevel::Local, false)?;
+    }
+
+    if cfg.get_bool("extensions.worktreeConfig").unwrap_or(false) {
+        let worktree_path = repo.path().join("config.worktree");
+        if worktree_path.exists() {
+            cfg.add_file(&worktree_path, ConfigLevel::Worktree, false)?;
+        }
+    }
+
+    Ok(cfg)
+}
+
 pub(crate) fn config(directory: &Path, keys: &[&str]) -> Result<Vec<u8>, Error> {
     let repo = Repository::discover(directory)?;
-    let snapshot = repo.config()?.snapshot()?;
+    let snapshot = open_repo_config(&repo)?.snapshot()?;
     let mut map = BTreeMap::new();
     for key in keys {
         let trimmed = key.trim();
