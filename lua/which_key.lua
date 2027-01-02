@@ -154,10 +154,55 @@ local function label(map)
 	return map.desc or (map.rhs and map.rhs ~= '' and map.rhs) or 'Lua callback'
 end
 
-local function entries(node, prefix)
+local function buf_groups(buf)
+	local raw_groups = buf and api.nvim_buf_is_valid(buf) and vim.b[buf].which_key_groups or nil
+	if type(raw_groups) ~= 'table' then
+		return nil
+	end
+	local normalized = {}
+	for key, name in pairs(raw_groups) do
+		if type(key) == 'string' and type(name) == 'string' then
+			normalized[raw(key)] = name
+		end
+	end
+	return normalized
+end
+
+local function group_name(buf, prefix)
+	local local_groups = buf_groups(buf)
+	if local_groups and local_groups[prefix] then
+		return local_groups[prefix]
+	end
+	return state.groups[prefix]
+end
+
+local function allowed_unsafe(buf)
+	local opt = buf and api.nvim_buf_is_valid(buf) and vim.b[buf].which_key_allow_unsafe or nil
+	if type(opt) ~= 'table' then
+		return {}
+	end
+	local allowed = {}
+	if vim.islist(opt) then
+		for i = 1, #opt do
+			local key = opt[i]
+			if type(key) == 'string' and key:match '^[dcyrq@]$' then
+				allowed[key] = true
+			end
+		end
+	else
+		for key, enabled in pairs(opt) do
+			if enabled and type(key) == 'string' and key:match '^[dcyrq@]$' then
+				allowed[key] = true
+			end
+		end
+	end
+	return allowed
+end
+
+local function entries(node, prefix, buf)
 	local result = {}
 	for key, child in pairs(node.children) do
-		local group = state.groups[prefix .. key]
+		local group = group_name(buf, prefix .. key)
 		result[#result + 1] = {
 			key = fn.keytrans(key),
 			text = child.map and label(child.map) or ('+ ' .. (group or (child.count .. ' mappings'))),
@@ -194,7 +239,7 @@ end
 
 local function render(active, node)
 	assert(ui2.msg and ui2.cfg.enable, "enable require('vim._core.ui2').enable({}) before using which_key")
-	local items = entries(node, active.prefix)
+	local items = entries(node, active.prefix, active.buf)
 	local max_lines = math.min(state.opts.max_height, dialog_max_height(), vim.o.lines - math.max(1, vim.o.cmdheight) - 2)
 	if #items == 0 or max_lines < 2 or vim.o.columns < 10 then
 		hide()
@@ -213,8 +258,9 @@ local function render(active, node)
 	active.down = not node.children[raw(state.opts.page_down)] and raw(state.opts.page_down) or nil
 	active.up = not node.children[raw(state.opts.page_up)] and raw(state.opts.page_up) or nil
 	local title = fn.keytrans(active.prefix)
-	if state.groups[active.prefix] then
-		title = title .. ' — ' .. state.groups[active.prefix]
+	local heading = group_name(active.buf, active.prefix)
+	if heading then
+		title = title .. ' — ' .. heading
 	end
 	if pages > 1 then
 		title = title .. ('  [%d/%d]'):format(active.page, pages)
@@ -258,9 +304,12 @@ local function render(active, node)
 end
 
 local function attach(buf, mapping_mode, index)
+	local allow = mapping_mode == 'n' and allowed_unsafe(buf) or {}
 	for key, child in pairs(index.root.children) do
-		-- Counts, registers, operators and cancellation keep their native entry points.
-		local unsafe = key:match '^[0-9"\27]$' or key == raw '<C-c>' or (mapping_mode == 'n' and key:match '^[dcyrq@]$')
+		-- Counts, registers, operators and cancellation keep their native entry points
+		-- unless a buffer explicitly opts in specific Normal-mode operator letters.
+		local op_unsafe = mapping_mode == 'n' and key:match '^[dcyrq@]$' and not allow[key]
+		local unsafe = key:match '^[0-9"\27]$' or key == raw '<C-c>' or op_unsafe
 		if not child.map and next(child.children) and not unsafe then
 			local callback = function()
 				if api.nvim_get_mode().mode:match '^ni' then

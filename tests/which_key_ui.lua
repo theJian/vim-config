@@ -554,6 +554,25 @@ local ok, err = pcall(function()
 		assert(not popup())
 	end)
 
+	test('buffer-local unsafe-prefix opt-in and group labels render in ui2 dialog', function()
+		lua [[
+			local buf = vim.api.nvim_get_current_buf()
+			vim.b[buf].which_key_allow_unsafe = { 'c' }
+			vim.b[buf].which_key_groups = { c = 'Commit', ['<F6>'] = 'LocalGroup' }
+			vim.keymap.set('n', 'cc', '<Nop>', { buffer = buf, desc = 'Commit changes' })
+			vim.keymap.set('n', '<F6>a', '<Nop>', { buffer = buf, desc = 'F6 action' })
+			setup_wk { groups = { ['<F6>'] = 'GlobalGroup' } }
+		]]
+		vim.wait(30)
+		input('c', 120)
+		has 'c — Commit'
+		has 'Commit changes'
+		input '<Esc>'
+		input('<F6>', 120)
+		has '<F6> — LocalGroup'
+		input '<Esc>'
+	end)
+
 	test('disabled ui2 reports clear error without hanging', function()
 		lua [[
 			require('vim._core.ui2').enable({ enable = false })

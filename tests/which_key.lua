@@ -97,6 +97,33 @@ test('wiped buffers release their triggers and setup remains usable', function()
 	wk.setup()
 end)
 
+test('buffer-local unsafe-prefix opt-in and group labels stay isolated', function()
+	local special = vim.api.nvim_get_current_buf()
+	vim.b[special].which_key_allow_unsafe = { 'c', 'd', 'r', '1', '"', '<Esc>', '<C-c>' }
+	vim.b[special].which_key_groups = { c = 'Commit', ['<F6>'] = 'LocalGroup' }
+	for _, lhs in ipairs { 'cc', 'da', 'ra', 'ya', '1a', '"x', '<F6>a' } do
+		map(lhs)
+	end
+	wk.setup { groups = { ['<F6>'] = 'GlobalGroup' } }
+	assert(mapping('c').desc == 'Which-key prefix', 'c should be opted in')
+	assert(mapping('d').desc == 'Which-key prefix', 'd should be opted in')
+	assert(mapping('r').desc == 'Which-key prefix', 'r should be opted in')
+	assert(vim.tbl_isempty(mapping 'y'), 'non-listed unsafe key y must stay unmapped')
+	for _, lhs in ipairs { '1', '"', '<Esc>', '<C-c>' } do
+		assert(vim.tbl_isempty(mapping(lhs)), lhs .. ' must never be opted in')
+	end
+
+	-- Another buffer without the variable keeps Normal-mode c/d/r unmapped.
+	vim.cmd.enew()
+	for _, lhs in ipairs { 'cc', 'da', 'ra' } do
+		map(lhs)
+	end
+	wk.refresh()
+	for _, lhs in ipairs { 'c', 'd', 'r' } do
+		assert(vim.tbl_isempty(mapping(lhs)), lhs .. ' must remain unmapped in ordinary buffer')
+	end
+end)
+
 if #failures > 0 then
 	error(table.concat(failures, '\n'))
 end
